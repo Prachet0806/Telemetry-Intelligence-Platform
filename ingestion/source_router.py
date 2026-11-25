@@ -35,30 +35,28 @@ from typing import Any
 import pandas as pd
 import yaml
 
-from ingestion.load_logs import events_to_frame, load_telemetry
 from ingestion.cloudwatch_connector import (
     fetch_cloudwatch_events,
     is_cloudwatch_available,
 )
 from ingestion.cloudwatch_normalizer import normalize_cloudtrail_batch
+from ingestion.load_logs import events_to_frame, load_telemetry
 
 logger = logging.getLogger(__name__)
 
 
 class NormalizedCloudWatchBatch(list):
     """Normalized events with raw provider count for provenance metadata."""
+
     def __init__(self, events, raw_count: int):
         super().__init__(events)
         self.raw_count = raw_count
         self.normalization_skipped = max(0, raw_count - len(events))
 
+
 _PROJECT_ROOT = Path(__file__).resolve().parents[1]
 _CW_CONFIG_PATH = _PROJECT_ROOT / "config" / "cloudwatch.yaml"
 
-
-# ---------------------------------------------------------------------------
-# Config helpers
-# ---------------------------------------------------------------------------
 
 def _load_cw_config() -> dict[str, Any]:
     """Load cloudwatch.yaml, returning sensible defaults if absent."""
@@ -95,12 +93,25 @@ def _load_cw_config() -> dict[str, Any]:
     for key in ("lookback_hours", "max_events"):
         v = merged.get(key)
         if not isinstance(v, (int, float)) or isinstance(v, bool) or v <= 0:
-            raise ValueError(f"[CONFIG] cloudwatch.yaml: {key} must be a positive number")
+            raise ValueError(
+                f"[CONFIG] cloudwatch.yaml: {key} must be a positive number"
+            )
     overlap = merged.get("watermark_overlap_minutes", 10)
-    if not isinstance(overlap, (int, float)) or isinstance(overlap, bool) or overlap < 0:
-        raise ValueError("[CONFIG] cloudwatch.yaml: watermark_overlap_minutes must be non-negative")
-    if not isinstance(merged.get("log_group_name", ""), str) or not merged["log_group_name"]:
-        raise ValueError("[CONFIG] cloudwatch.yaml: log_group_name must be a non-empty string")
+    if (
+        not isinstance(overlap, (int, float))
+        or isinstance(overlap, bool)
+        or overlap < 0
+    ):
+        raise ValueError(
+            "[CONFIG] cloudwatch.yaml: watermark_overlap_minutes must be non-negative"
+        )
+    if (
+        not isinstance(merged.get("log_group_name", ""), str)
+        or not merged["log_group_name"]
+    ):
+        raise ValueError(
+            "[CONFIG] cloudwatch.yaml: log_group_name must be a non-empty string"
+        )
     return merged
 
 
@@ -145,22 +156,23 @@ def _read_cache_meta(raw_path: str) -> dict | None:
     return data if isinstance(data, dict) else None
 
 
-# ---------------------------------------------------------------------------
-# CloudWatch ingestion path
-# ---------------------------------------------------------------------------
-
 def _watermark_start_time(source: str = "cloudwatch", overlap_minutes: int = 10):
     """Best-effort watermark read for incremental fetch; None → use lookback."""
     try:
         from reporting.history_store import get_watermark
+
         wm = get_watermark(source)
         if wm:
             from datetime import timedelta
+
             start = datetime.fromisoformat(str(wm).replace("Z", "+00:00"))
             if start.tzinfo is None:
                 start = start.replace(tzinfo=timezone.utc)
             start -= timedelta(minutes=max(0, int(overlap_minutes)))
-            logger.info("[SOURCE] Using overlapping watermark window from %s.", start.isoformat())
+            logger.info(
+                "[SOURCE] Using overlapping watermark window from %s.",
+                start.isoformat(),
+            )
             return start.isoformat()
     except Exception as exc:
         logger.debug("Watermark read failed, using lookback: %s", exc)
@@ -178,12 +190,13 @@ def _fetch_and_normalize(cfg: dict[str, Any]) -> list[dict] | None:
     returns zero events.
     """
     log_group = cfg["log_group_name"]
-    region    = cfg["region"]
+    region = cfg["region"]
 
     if not is_cloudwatch_available(log_group, region):
         logger.info(
             "CloudWatch log group '%s' not reachable in '%s'. Using local fallback.",
-            log_group, region,
+            log_group,
+            region,
         )
         return None
 
@@ -194,8 +207,11 @@ def _fetch_and_normalize(cfg: dict[str, Any]) -> list[dict] | None:
         region=region,
         filter_pattern=cfg["filter_pattern"],
         start_time=(
-            None if cfg.get("_skip_checkpoint") else
-            _watermark_start_time(overlap_minutes=cfg.get("watermark_overlap_minutes", 10))
+            None
+            if cfg.get("_skip_checkpoint")
+            else _watermark_start_time(
+                overlap_minutes=cfg.get("watermark_overlap_minutes", 10)
+            )
         ),
     )
 
@@ -221,10 +237,6 @@ def _cache_events(events: list[dict], raw_path: str) -> None:
     logger.info("Cached %d CloudWatch events → %s", len(events), raw_path)
     _write_cache_meta(raw_path, len(events))
 
-
-# ---------------------------------------------------------------------------
-# Public API
-# ---------------------------------------------------------------------------
 
 def load_telemetry_auto(
     raw_path: str,
@@ -265,10 +277,6 @@ def load_telemetry_auto(
     cloudwatch_raw_count = 0
     cache_age_hours = None
 
-    # ------------------------------------------------------------------
-    # Attempt 1: CloudWatch (uses live events directly — never discards
-    # them in favour of a stale local file).
-    # ------------------------------------------------------------------
     cw_events = None
     if cfg.get("enabled", True):
         try:
@@ -291,40 +299,44 @@ def load_telemetry_auto(
         cache_age_hours = 0.0
         logger.info(
             "[SOURCE] CloudWatch -> %d live events (cached=%s).",
-            cloudwatch_raw_count, bool(cfg.get("cache_to_local", True)),
+            cloudwatch_raw_count,
+            bool(cfg.get("cache_to_local", True)),
         )
         prior_duplicates = 0
         if not dry_run:
             try:
                 from reporting.history_store import processed_event_ids
+
                 ids = [str(event.get("event_id")) for event in cw_events]
                 seen = processed_event_ids("cloudwatch", ids)
-                fresh_events = [event for event in cw_events if str(event.get("event_id")) not in seen]
+                fresh_events = [
+                    event
+                    for event in cw_events
+                    if str(event.get("event_id")) not in seen
+                ]
                 prior_duplicates = len(cw_events) - len(fresh_events)
                 raw_count = getattr(cw_events, "raw_count", len(cw_events))
                 normalization_skipped = getattr(cw_events, "normalization_skipped", 0)
-                cw_events = NormalizedCloudWatchBatch(
-                    fresh_events, raw_count=raw_count
-                )
+                cw_events = NormalizedCloudWatchBatch(fresh_events, raw_count=raw_count)
                 cw_events.normalization_skipped = normalization_skipped
             except Exception as exc:
-                raise RuntimeError("Unable to verify CloudWatch event idempotency") from exc
+                raise RuntimeError(
+                    "Unable to verify CloudWatch event idempotency"
+                ) from exc
         df, stats = events_to_frame(cw_events, rejected_path=reject_output)
         stats["duplicates_from_prior_runs"] = prior_duplicates
-        stats["cloudwatch_normalization_skipped"] = getattr(cw_events, "normalization_skipped", 0)
+        stats["cloudwatch_normalization_skipped"] = getattr(
+            cw_events, "normalization_skipped", 0
+        )
     else:
-        if (
-            os.getenv("APP_ENV", "development").lower() == "production"
-            and cfg.get("enabled", True)
+        if os.getenv("APP_ENV", "development").lower() == "production" and cfg.get(
+            "enabled", True
         ):
             raise RuntimeError(
                 "CloudWatch did not return usable events; production fallback to cached or mock data is disabled."
             )
         logger.info("[SOURCE] Using local fallback data.")
 
-        # ------------------------------------------------------------------
-        # Attempt 2 / 3: Local file (or generate mock if missing)
-        # ------------------------------------------------------------------
         if not Path(raw_path).exists():
             if dry_run or os.getenv("APP_ENV", "development").lower() == "production":
                 raise FileNotFoundError(
@@ -332,6 +344,7 @@ def load_telemetry_auto(
                 )
             logger.info("[SOURCE] Local file missing — generating mock dataset.")
             from scripts.generate_mock_telemetry import generate_dataset
+
             Path(generated_path).parent.mkdir(parents=True, exist_ok=True)
             generate_dataset(output_path=generated_path)
             raw_path = generated_path
@@ -363,6 +376,7 @@ def load_telemetry_auto(
             # Corrupt local file must not break the chain — fall back to mock
             logger.warning("Local telemetry unreadable (%s); generating mock.", exc)
             from scripts.generate_mock_telemetry import generate_dataset
+
             Path(generated_path).parent.mkdir(parents=True, exist_ok=True)
             generate_dataset(output_path=generated_path)
             raw_path = generated_path
@@ -376,8 +390,10 @@ def load_telemetry_auto(
         stats["cache_age_hours"] = round(cache_age_hours, 1)
     if data_source == "cloudwatch":
         stats["cloudwatch_log_group"] = cfg["log_group_name"]
-        stats["cloudwatch_region"]    = cfg["region"]
+        stats["cloudwatch_region"] = cfg["region"]
         stats["cloudwatch_lookback_hours"] = cfg["lookback_hours"]
-        stats["cloudwatch_watermark_overlap_minutes"] = cfg.get("watermark_overlap_minutes", 10)
+        stats["cloudwatch_watermark_overlap_minutes"] = cfg.get(
+            "watermark_overlap_minutes", 10
+        )
 
     return df, stats

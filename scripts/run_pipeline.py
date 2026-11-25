@@ -37,21 +37,21 @@ PROJECT_ROOT = Path(__file__).resolve().parents[1]
 if str(PROJECT_ROOT) not in sys.path:
     sys.path.insert(0, str(PROJECT_ROOT))
 
-from ingestion.source_router import load_telemetry_auto
-from processing.feature_engineering import engineer_features
-from processing.baseline_rules import apply_baseline_rules
-from ml.supervised import train_supervised_model
-from ml.unsupervised import train_unsupervised_model
-from ml.evaluation import evaluate_models_on_holdout
-from explainability.genai_explainer import generate_explanation
+from decision.action_recommender import recommend_actions
+from decision.config_validation import validate_configs
 
 # Decision Intelligence Layer
 from decision.decision_context import DecisionContext
-from decision.severity_engine import determine_severity, score_severity
 from decision.impact_estimator import estimate_impact, estimate_impact_detailed
-from decision.action_recommender import recommend_actions
 from decision.playbook_registry import get_enriched_actions
-from decision.config_validation import validate_configs
+from decision.severity_engine import determine_severity, score_severity
+from explainability.genai_explainer import generate_explanation
+from ingestion.source_router import load_telemetry_auto
+from ml.evaluation import evaluate_models_on_holdout
+from ml.supervised import train_supervised_model
+from ml.unsupervised import train_unsupervised_model
+from processing.baseline_rules import apply_baseline_rules
+from processing.feature_engineering import engineer_features
 from reporting.client_brief_builder import build_client_brief
 
 # -------------------------------------------------------------------
@@ -112,7 +112,9 @@ def _git_commit() -> str | None:
     try:
         result = subprocess.run(
             ["git", "rev-parse", "--short", "HEAD"],
-            capture_output=True, text=True, timeout=5,
+            capture_output=True,
+            text=True,
+            timeout=5,
         )
         return result.stdout.strip() or None
     except Exception:
@@ -135,12 +137,24 @@ def _parse_args(argv: list[str] | None = None):
     import argparse
 
     p = argparse.ArgumentParser(description="Run the decision-intelligence pipeline.")
-    p.add_argument("--skip-alerts", action="store_true", help="Do not dispatch webhooks.")
-    p.add_argument("--output-dir", default=None, help="Override data/processed output dir.")
-    p.add_argument("--dry-run", action="store_true", help="Compute without writing artifacts.")
-    p.add_argument("--offline", action="store_true", help="Skip CloudWatch even if configured.")
+    p.add_argument(
+        "--skip-alerts", action="store_true", help="Do not dispatch webhooks."
+    )
+    p.add_argument(
+        "--output-dir", default=None, help="Override data/processed output dir."
+    )
+    p.add_argument(
+        "--dry-run", action="store_true", help="Compute without writing artifacts."
+    )
+    p.add_argument(
+        "--offline", action="store_true", help="Skip CloudWatch even if configured."
+    )
     p.add_argument("--json-logs", action="store_true", help="Structured JSON logging.")
-    p.add_argument("--retrain", action="store_true", help="Force reference-stats refresh + model selection.")
+    p.add_argument(
+        "--retrain",
+        action="store_true",
+        help="Force reference-stats refresh + model selection.",
+    )
     return p.parse_args(sys.argv[1:] if argv is None else argv)
 
 
@@ -153,10 +167,12 @@ def main(argv: list[str] | None = None) -> int:
     if getattr(args, "json_logs", False):
         try:
             from reporting.json_logging import setup_json_logging
+
             setup_json_logging()
         except Exception:
             pass
     import uuid as _uuid
+
     run_id = run_started_wall.strftime("%Y%m%dT%H%M%S") + "-" + _uuid.uuid4().hex[:6]
 
     # ---------------------------------------------------------------
@@ -173,7 +189,9 @@ def main(argv: list[str] | None = None) -> int:
     if args.output_dir:
         os.environ["AI_TELEMETRY_DB_PATH"] = str(out_dir / "history.db")
     rejected_path = out_dir / "rejected_events.json"
-    mock_output_path = out_dir / "raw" / "mock_telemetry.json" if args.output_dir else None
+    mock_output_path = (
+        out_dir / "raw" / "mock_telemetry.json" if args.output_dir else None
+    )
 
     # ---------------------------------------------------------------
     # Ingestion (offline flag forces local/mock path)
@@ -200,7 +218,9 @@ def main(argv: list[str] | None = None) -> int:
             and int(ingest_stats.get("duplicates_from_prior_runs", 0)) > 0
             and int(ingest_stats.get("cloudwatch_normalization_skipped", 0)) == 0
         ):
-            print("[INFO] No new CloudWatch events after event-ID deduplication; no run published.")
+            print(
+                "[INFO] No new CloudWatch events after event-ID deduplication; no run published."
+            )
             return 0
         print("[ERROR] Pipeline aborted: no valid events after schema validation.")
         return 1
@@ -254,7 +274,9 @@ def main(argv: list[str] | None = None) -> int:
         X, y, time_values=df["timestamp"]
     )
     unsup_model, unsup_flags = train_unsupervised_model(
-        X, contamination=contamination, random_state=random_state,
+        X,
+        contamination=contamination,
+        random_state=random_state,
         time_values=df["timestamp"],
     )
     unsup_eval_idx = getattr(unsup_model, "evaluation_indices_", None)
@@ -302,7 +324,7 @@ def main(argv: list[str] | None = None) -> int:
             "anomaly_rate": unsup_anomaly_rate,
             "contamination": contamination,
             "evaluation_strategy": "chronological_holdout",
-            "evaluation_events": int(len(unsup_eval_flags)),
+            "evaluation_events": len(unsup_eval_flags),
         },
         "supervised": sup_report,
     }
@@ -371,10 +393,7 @@ def main(argv: list[str] | None = None) -> int:
         )
     else:
         metrics["baseline_evaluation"] = {
-            "warning": (
-                "Supervised model unavailable; "
-                "held-out comparison skipped."
-            )
+            "warning": ("Supervised model unavailable; held-out comparison skipped.")
         }
 
     # ---------------------------------------------------------------
@@ -382,6 +401,7 @@ def main(argv: list[str] | None = None) -> int:
     # ---------------------------------------------------------------
     try:
         from ml.model_selection import select_best_model
+
         if sup_split is None:
             raise ValueError("chronological training split unavailable")
         _X_train = sup_split["X_train"]
@@ -402,14 +422,18 @@ def main(argv: list[str] | None = None) -> int:
     # Drift monitoring (#8) + reference snapshot
     # ---------------------------------------------------------------
     try:
-        from ml.drift import save_reference, check_drift
         from pathlib import Path as _P
+
+        from ml.drift import check_drift, save_reference
+
         _ref = _P(out_dir) / "reference_stats.json"
         if not args.dry_run and (getattr(args, "retrain", False) or not _ref.exists()):
             save_reference(X, y, reference_path=_ref)
             metrics["drift"] = {"drift": False, "reason": "reference_refreshed"}
         elif not _ref.exists():
-            metrics["drift"] = {"warning": "reference unavailable; dry run skipped reference creation"}
+            metrics["drift"] = {
+                "warning": "reference unavailable; dry run skipped reference creation"
+            }
         else:
             metrics["drift"] = check_drift(X, y, reference_path=_ref)
         if metrics["drift"].get("drift"):
@@ -422,6 +446,7 @@ def main(argv: list[str] | None = None) -> int:
     # ---------------------------------------------------------------
     try:
         from explainability.attribution import top_features
+
         if sup_model is not None and sup_split is not None:
             metrics["attribution"] = top_features(
                 sup_model, sup_split["X_train"], sup_split["y_train"]
@@ -436,9 +461,7 @@ def main(argv: list[str] | None = None) -> int:
 
     # Positive-class ("high risk") metrics -- weighted averages hide the
     # minority class this system exists to detect.
-    positive_report = (
-        sup_report.get("1", {}) if isinstance(sup_report, dict) else {}
-    )
+    positive_report = sup_report.get("1", {}) if isinstance(sup_report, dict) else {}
     positive_support = positive_report.get("support")
 
     admin_scope_rate = None
@@ -471,12 +494,24 @@ def main(argv: list[str] | None = None) -> int:
     metrics["severity_weighted"] = sev_scored
     # Richer impact (#12): breakdown by event_type / region
     try:
-        _cat = df["event_type"].value_counts().to_dict() if "event_type" in df.columns else None
+        _cat = (
+            df["event_type"].value_counts().to_dict()
+            if "event_type" in df.columns
+            else None
+        )
         _reg = df["region"].value_counts().to_dict() if "region" in df.columns else None
-        impact_detail = estimate_impact_detailed(ctx, severity=severity, by_category=_cat, by_region=_reg)
+        impact_detail = estimate_impact_detailed(
+            ctx, severity=severity, by_category=_cat, by_region=_reg
+        )
     except Exception:
-        impact_detail = {"point": estimate_impact(ctx, severity=severity), "low": None, "high": None,
-                         "contributions": {}, "by_category": {}, "by_region": {}}
+        impact_detail = {
+            "point": estimate_impact(ctx, severity=severity),
+            "low": None,
+            "high": None,
+            "contributions": {},
+            "by_category": {},
+            "by_region": {},
+        }
     impact = impact_detail["point"]
     metrics["impact_detail"] = impact_detail
     actions = recommend_actions(severity)
@@ -490,12 +525,18 @@ def main(argv: list[str] | None = None) -> int:
     brief["Severity Score"] = sev_scored.get("score")
     brief["Severity Contributions"] = sev_scored.get("contributions", {})
     brief["Weighted Severity Tier"] = sev_scored.get("tier")
-    brief["Severity Basis"] = "Tier follows configured cascade thresholds; weighted score is advisory."
+    brief["Severity Basis"] = (
+        "Tier follows configured cascade thresholds; weighted score is advisory."
+    )
     if impact_detail.get("low") is not None:
-        brief["Estimated Financial Exposure Range"] = f"${impact_detail['low']:,.2f} - ${impact_detail['high']:,.2f}"
-        brief["Impact Breakdown"] = {"by_category": impact_detail.get("by_category", {}),
-                                     "by_region": impact_detail.get("by_region", {}),
-                                     "contributions": impact_detail.get("contributions", {})}
+        brief["Estimated Financial Exposure Range"] = (
+            f"${impact_detail['low']:,.2f} - ${impact_detail['high']:,.2f}"
+        )
+        brief["Impact Breakdown"] = {
+            "by_category": impact_detail.get("by_category", {}),
+            "by_region": impact_detail.get("by_region", {}),
+            "contributions": impact_detail.get("contributions", {}),
+        }
 
     metrics["decision_intelligence"] = brief
 
@@ -510,9 +551,8 @@ def main(argv: list[str] | None = None) -> int:
     if not args.skip_alerts and not args.dry_run:
         try:
             from reporting.notifications import _load_alert_config, should_alert
-            alert_eligible = should_alert(
-                severity, _load_alert_config()
-            )
+
+            alert_eligible = should_alert(severity, _load_alert_config())
         except Exception as exc:
             print(f"[WARN] Alert eligibility check failed: {type(exc).__name__}")
     elif args.dry_run:
@@ -546,10 +586,12 @@ def main(argv: list[str] | None = None) -> int:
         },
         "raw_events_sha256": raw_hash,
         "alert_sent": None,
-        "alert_status": "queued" if alert_eligible else (
-            "dry_run" if args.dry_run else (
-                "skipped" if args.skip_alerts else "not_eligible_or_disabled"
-            )
+        "alert_status": "queued"
+        if alert_eligible
+        else (
+            "dry_run"
+            if args.dry_run
+            else ("skipped" if args.skip_alerts else "not_eligible_or_disabled")
         ),
         "args": {
             "skip_alerts": args.skip_alerts,
@@ -572,15 +614,21 @@ def main(argv: list[str] | None = None) -> int:
                 "generated_at": run_started_wall.isoformat(),
                 "source": ingest_stats.get("data_source", "unknown"),
                 "artifacts": [
-                    "features.parquet", "metrics.json",
-                    "supervised_model.joblib", "unsupervised_model.joblib",
+                    "features.parquet",
+                    "metrics.json",
+                    "supervised_model.joblib",
+                    "unsupervised_model.joblib",
                 ],
             }
             _atomic_json_dump(staging_dir / "manifest.json", manifest)
             from reporting.run_store import publish_run
+
             publish_run(
-                staging_dir, final_run_dir, out_dir,
-                run_id, run_started_wall.isoformat(),
+                staging_dir,
+                final_run_dir,
+                out_dir,
+                run_id,
+                run_started_wall.isoformat(),
             )
             features_path = final_run_dir / "features.parquet"
             metrics_path = final_run_dir / "metrics.json"
@@ -592,25 +640,39 @@ def main(argv: list[str] | None = None) -> int:
             return 1
         if not args.skip_alerts:
             try:
-                from reporting.alert_outbox import enqueue_alert, dispatch_pending
+                from reporting.alert_outbox import dispatch_pending, enqueue_alert
+
                 if alert_eligible:
                     enqueue_alert(run_id, brief)
                 delivered = dispatch_pending()
                 if delivered.get("sent"):
                     print(f"[ALERT] Outbox dispatched {delivered['sent']} alert(s).")
                 elif delivered.get("failed"):
-                    print(f"[WARN] Outbox delivery failed for {delivered['failed']} alert(s).")
+                    print(
+                        f"[WARN] Outbox delivery failed for {delivered['failed']} alert(s)."
+                    )
             except Exception as exc:
-                print(f"[WARN] Could not dispatch through alert outbox: {type(exc).__name__}")
-                post_publish_error = f"alert outbox persistence failed ({type(exc).__name__})"
+                print(
+                    f"[WARN] Could not dispatch through alert outbox: {type(exc).__name__}"
+                )
+                post_publish_error = (
+                    f"alert outbox persistence failed ({type(exc).__name__})"
+                )
         # History + triage persistence (#11, #13) follows publication; failures
         # remain visible and leave the ingestion checkpoint unadvanced.
         try:
-            from reporting.history_store import record_run, commit_ingestion_checkpoint
             from decision.triage_store import init_run as _triage_init
-            record_run(run_id, brief, {"anomaly_rate": float(metrics["unsupervised"]["anomaly_rate"]),
-                                       "high_risk_percentage": summary_payload["high_risk_percentage"],
-                                       "total_events": summary_payload["total_events"]})
+            from reporting.history_store import commit_ingestion_checkpoint, record_run
+
+            record_run(
+                run_id,
+                brief,
+                {
+                    "anomaly_rate": float(metrics["unsupervised"]["anomaly_rate"]),
+                    "high_risk_percentage": summary_payload["high_risk_percentage"],
+                    "total_events": summary_payload["total_events"],
+                },
+            )
             if enriched:
                 _triage_init(run_id, enriched)
             # Advance the checkpoint only after immutable artifacts and history
@@ -627,20 +689,26 @@ def main(argv: list[str] | None = None) -> int:
                     commit_ingestion_checkpoint("cloudwatch", _records, _ts.isoformat())
         except Exception as exc:
             print(f"[WARN] History persist failed (continuing): {exc}")
-            post_publish_error = f"history/checkpoint persistence failed ({type(exc).__name__})"
+            post_publish_error = (
+                f"history/checkpoint persistence failed ({type(exc).__name__})"
+            )
 
     # ---------------------------------------------------------------
     # Completion
     # ---------------------------------------------------------------
     if post_publish_error:
-        print("[WARN] Pipeline artifacts were published with follow-up persistence errors.")
+        print(
+            "[WARN] Pipeline artifacts were published with follow-up persistence errors."
+        )
     else:
         print("[SUCCESS] Pipeline executed successfully")
     print(f"[ARTIFACT] Features      -> {features_path}")
     print(f"[ARTIFACT] Metrics       -> {metrics_path}")
     print(f"[ARTIFACT] Rejected data -> {rejected_path}")
     if post_publish_error:
-        print(f"[ERROR] Run artifacts are published, but {post_publish_error}; retry is safe.")
+        print(
+            f"[ERROR] Run artifacts are published, but {post_publish_error}; retry is safe."
+        )
         return 1
     return 0
 

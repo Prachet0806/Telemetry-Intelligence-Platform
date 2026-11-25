@@ -36,10 +36,7 @@ def generate_explanation(summary: dict) -> str:
         raise ValueError(f"summary missing required keys: {exc}") from exc
 
     if high_risk == 0:
-        factual_block = (
-            f"- Total events analyzed: {total}\n"
-            f"- High-risk events: 0\n"
-        )
+        factual_block = f"- Total events analyzed: {total}\n- High-risk events: 0\n"
     else:
         factual_block = (
             f"- Total events analyzed: {total}\n"
@@ -65,9 +62,9 @@ def generate_explanation(summary: dict) -> str:
             contents=prompt,
         )
         text = (getattr(response, "text", "") or "").strip()
-        return text if text else (
-            "Telemetry analysis completed.\n\n" + factual_block
-        )
+        return text if text else ("Telemetry analysis completed.\n\n" + factual_block)
     except Exception as exc:
-        logger.warning("GenAI explanation failed (%s); using factual fallback.", type(exc).__name__)
+        logger.warning(
+            "GenAI explanation failed (%s); using factual fallback.", type(exc).__name__
+        )
         return "Telemetry analysis completed.\n\n" + factual_block

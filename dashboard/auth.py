@@ -1,5 +1,6 @@
 # dashboard/auth.py
 """Role-based access (#18): simple session-state gate backed by config/roles.yaml + env."""
+
 from __future__ import annotations
 
 import os
@@ -12,19 +13,28 @@ _ROOT = Path(__file__).resolve().parents[1]
 
 def load_roles() -> dict:
     try:
-        return yaml.safe_load((_ROOT / "config" / "roles.yaml").read_text(encoding="utf-8")) or {}
+        return (
+            yaml.safe_load(
+                (_ROOT / "config" / "roles.yaml").read_text(encoding="utf-8")
+            )
+            or {}
+        )
     except Exception:
         return {}
 
 
-_DEV_DEFAULTS = {"operator": "operator123", "analyst": "analyst123",
-                "executive": "executive123", "admin": "admin123"}
+_DEV_DEFAULTS = {
+    "operator": "operator123",
+    "analyst": "analyst123",
+    "executive": "executive123",
+    "admin": "admin123",
+}
 
 
 def check_login(username: str, password: str) -> str | None:
     """Return role on success, None otherwise. Passwords from env (never committed)."""
     cfg = load_roles()
-    users = (cfg.get("users") or {})
+    users = cfg.get("users") or {}
     u = users.get(username)
     if not u:
         return None
@@ -40,7 +50,7 @@ def check_login(username: str, password: str) -> str | None:
 def dev_defaults_in_use() -> list[str]:
     """Return usernames falling back to dev defaults (env var unset/empty)."""
     cfg = load_roles()
-    users = (cfg.get("users") or {})
+    users = cfg.get("users") or {}
     if os.getenv("APP_ENV", "development").lower() == "production":
         return []
     missing = []
@@ -110,7 +120,9 @@ def render_login(st) -> None:
             username = st.text_input("Username", key="login_user")
             password = st.text_input("Password", type="password", key="login_pass")
             if st.button("Login"):
-                role = check_login(username, password) if username and password else None
+                role = (
+                    check_login(username, password) if username and password else None
+                )
                 if role:
                     st.session_state["role"] = role
                     st.session_state["username"] = username

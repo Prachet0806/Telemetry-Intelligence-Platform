@@ -1,4 +1,5 @@
 """Immutable per-run artifact publication with an atomic latest-run pointer."""
+
 from __future__ import annotations
 
 import json
@@ -33,8 +34,13 @@ def latest_artifact_path(name: str, root: str | Path) -> Path:
     return latest_run_dir(root) / name
 
 
-def publish_run(staging_dir: str | Path, final_dir: str | Path,
-                root: str | Path, run_id: str, generated_at: str) -> Path:
+def publish_run(
+    staging_dir: str | Path,
+    final_dir: str | Path,
+    root: str | Path,
+    run_id: str,
+    generated_at: str,
+) -> Path:
     """Commit a completed staging directory, then atomically switch latest.json."""
     stage = Path(staging_dir)
     final = Path(final_dir)

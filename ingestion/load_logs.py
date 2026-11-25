@@ -1,23 +1,24 @@
 # ingestion/load_logs.py
 import json
 from collections import Counter
-from typing import List, Dict, Any, Optional, Tuple
+from typing import Any
 
 import pandas as pd
 
 from ingestion.validate_schema import validate_event
 
+
 def events_to_frame(
-    events: List[Dict],
-    rejected_path: Optional[str] = None,
-) -> Tuple[pd.DataFrame, Dict[str, Any]]:
+    events: list[dict],
+    rejected_path: str | None = None,
+) -> tuple[pd.DataFrame, dict[str, Any]]:
     """Validate/dedup an in-memory event list (CloudWatch path).
 
     Same semantics as load_telemetry() but without re-reading a file,
     so live CloudWatch events are never discarded in favour of stale cache.
     """
-    valid_events: List[Dict] = []
-    rejected_events: List[Dict] = []
+    valid_events: list[dict] = []
+    rejected_events: list[dict] = []
     error_types: Counter = Counter()
 
     for event in events:
@@ -30,10 +31,12 @@ def events_to_frame(
             valid_events.append(event)
         except Exception as exc:
             error_types[type(exc).__name__] += 1
-            rejected_events.append({"event": event, "error": f"{type(exc).__name__}: {exc}"})
+            rejected_events.append(
+                {"event": event, "error": f"{type(exc).__name__}: {exc}"}
+            )
 
     seen_ids: set[str] = set()
-    unique_events: List[Dict] = []
+    unique_events: list[dict] = []
     duplicate_count = 0
     for event in valid_events:
         event_id = event.get("event_id")
@@ -63,14 +66,18 @@ def events_to_frame(
     return df, stats
 
 
-def _write_rejects(rejected_path: str, rejected_events: List[Dict]) -> None:
+def _write_rejects(rejected_path: str, rejected_events: list[dict]) -> None:
     import os
     from pathlib import Path as _Path
 
     path = _Path(rejected_path)
     if path.parent and str(path.parent) not in ("", "."):
         path.parent.mkdir(parents=True, exist_ok=True)
-    tmp = path.with_suffix(path.suffix + ".tmp") if path.suffix else _Path(str(path) + ".tmp")
+    tmp = (
+        path.with_suffix(path.suffix + ".tmp")
+        if path.suffix
+        else _Path(str(path) + ".tmp")
+    )
     with open(tmp, "w", encoding="utf-8") as f:
         json.dump(rejected_events, f, indent=2)
     os.replace(tmp, path)
@@ -78,8 +85,8 @@ def _write_rejects(rejected_path: str, rejected_events: List[Dict]) -> None:
 
 def load_telemetry(
     path: str,
-    rejected_path: Optional[str] = None,
-) -> Tuple[pd.DataFrame, Dict[str, Any]]:
+    rejected_path: str | None = None,
+) -> tuple[pd.DataFrame, dict[str, Any]]:
     try:
         with open(path, "r", encoding="utf-8") as f:
             events = json.load(f)

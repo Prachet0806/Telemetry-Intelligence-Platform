@@ -3,7 +3,6 @@
 # Multi-stakeholder pages are in dashboard/pages/
 
 import json
-import os
 import subprocess
 import sys
 from pathlib import Path
@@ -21,20 +20,20 @@ PIPELINE_SCRIPT = PROJECT_ROOT / "scripts" / "run_pipeline.py"
 if str(PROJECT_ROOT) not in sys.path:
     sys.path.insert(0, str(PROJECT_ROOT))
 
-from dashboard.components.severity_card import render_severity_card
-from dashboard.components.impact_card import render_impact_card
-from dashboard.components.action_panel import render_urgent_actions
 from dashboard.auth import render_login, require_page
+from dashboard.components.action_panel import render_urgent_actions
+from dashboard.components.impact_card import render_impact_card
+from dashboard.components.severity_card import render_severity_card
 from reporting.run_store import latest_run_dir
 
 # -------------------------------------------------------------------
 # Paths
 # -------------------------------------------------------------------
 
-DATA_DIR      = PROJECT_ROOT / "data" / "processed"
-RUN_DIR       = latest_run_dir(DATA_DIR)
+DATA_DIR = PROJECT_ROOT / "data" / "processed"
+RUN_DIR = latest_run_dir(DATA_DIR)
 FEATURES_PATH = RUN_DIR / "features.parquet"
-METRICS_PATH  = RUN_DIR / "metrics.json"
+METRICS_PATH = RUN_DIR / "metrics.json"
 
 # -------------------------------------------------------------------
 # Streamlit setup
@@ -52,6 +51,7 @@ require_page(st, "Home")
 # -------------------------------------------------------------------
 # Helper: run pipeline
 # -------------------------------------------------------------------
+
 
 def run_pipeline():
     return subprocess.run(
@@ -72,13 +72,13 @@ def render_source_badge(data_source: str, cache_age_hours: float | None = None) 
         badge_html = (
             '<span style="background:#16a34a;color:white;padding:3px 10px;'
             'border-radius:999px;font-size:0.82rem;font-weight:600;">'
-            '🟢 Live Data &nbsp;|&nbsp; AWS CloudWatch</span>'
+            "🟢 Live Data &nbsp;|&nbsp; AWS CloudWatch</span>"
         )
     elif data_source == "mock":
         badge_html = (
             '<span style="background:#6b7280;color:white;padding:3px 10px;'
             'border-radius:999px;font-size:0.82rem;font-weight:600;">'
-            '⚪ Mock Data &nbsp;|&nbsp; Auto-generated</span>'
+            "⚪ Mock Data &nbsp;|&nbsp; Auto-generated</span>"
         )
     else:
         # Local fallback — show cache age if we have it
@@ -87,19 +87,20 @@ def render_source_badge(data_source: str, cache_age_hours: float | None = None) 
             badge_html = (
                 f'<span style="background:#ca8a04;color:white;padding:3px 10px;'
                 f'border-radius:999px;font-size:0.82rem;font-weight:600;">'
-                f'🟡 Local Data &nbsp;|&nbsp; Cached from CloudWatch ({age_str})</span>'
+                f"🟡 Local Data &nbsp;|&nbsp; Cached from CloudWatch ({age_str})</span>"
             )
         else:
             badge_html = (
                 '<span style="background:#ca8a04;color:white;padding:3px 10px;'
                 'border-radius:999px;font-size:0.82rem;font-weight:600;">'
-                '🟡 Local Data &nbsp;|&nbsp; Cached / fallback</span>'
+                "🟡 Local Data &nbsp;|&nbsp; Cached / fallback</span>"
             )
     st.markdown(badge_html, unsafe_allow_html=True)
     with st.sidebar:
         st.markdown("**Data Source**")
         st.markdown(badge_html, unsafe_allow_html=True)
         st.divider()
+
 
 # -------------------------------------------------------------------
 # First-run handling
@@ -114,7 +115,9 @@ if not FEATURES_PATH.exists() or not METRICS_PATH.exists():
     )
     st.code("python scripts/run_pipeline.py")
 
-    if st.session_state.get("role") in ("operator", "admin") and st.button("▶ Run Pipeline Now", type="primary"):
+    if st.session_state.get("role") in ("operator", "admin") and st.button(
+        "▶ Run Pipeline Now", type="primary"
+    ):
         with st.spinner("Running pipeline…"):
             try:
                 result = run_pipeline()
@@ -172,18 +175,25 @@ st.divider()
 
 if di:
     severity = di.get("Severity", "Low")
-    impact   = di.get("Estimated Financial Exposure Raw", 0.0)
-    actions  = di.get("Recommended Actions", [])
-    signals  = di.get("Signal Summary", {})
+    impact = di.get("Estimated Financial Exposure Raw", 0.0)
+    actions = di.get("Recommended Actions", [])
+    signals = di.get("Signal Summary", {})
 
     # KPI row
     c1, c2, c3, c4 = st.columns(4)
-    c1.metric("🔴 Risk Level",        severity)
-    c2.metric("💰 Est. Exposure",     di.get("Estimated Financial Exposure", "N/A"))
-    c3.metric("📡 Anomaly Rate",      signals.get("Anomaly Rate", "N/A"))
+    c1.metric("🔴 Risk Level", severity)
+    c2.metric("💰 Est. Exposure", di.get("Estimated Financial Exposure", "N/A"))
+    c3.metric("📡 Anomaly Rate", signals.get("Anomaly Rate", "N/A"))
     c4.metric("⚠️ Events Labeled High Risk", signals.get("High-Risk Event %", "N/A"))
-    st.caption(f"Label basis: {di.get('High-Risk Label Basis', 'Unknown; independent review not established.')}")
-    st.caption(di.get("Impact Basis", "Exposure estimate is not calibrated against realized losses."))
+    st.caption(
+        f"Label basis: {di.get('High-Risk Label Basis', 'Unknown; independent review not established.')}"
+    )
+    st.caption(
+        di.get(
+            "Impact Basis",
+            "Exposure estimate is not calibrated against realized losses.",
+        )
+    )
 
     st.divider()
 
@@ -209,7 +219,9 @@ else:
         st.metric("High-Risk Events (%)", high_risk_pct)
     else:
         st.info("No label column found in features.")
-    st.info("⚠️ Decision Intelligence data not found. Re-run the pipeline to upgrade the dashboard.")
+    st.info(
+        "⚠️ Decision Intelligence data not found. Re-run the pipeline to upgrade the dashboard."
+    )
 
 # -------------------------------------------------------------------
 # Navigation callout
@@ -235,7 +247,10 @@ st.markdown(
 # -------------------------------------------------------------------
 
 st.divider()
-if st.session_state.get("role") in ("operator", "admin") and st.button("🔄 Re-run Pipeline", help="Re-run the full analytics pipeline to refresh decision intelligence"):
+if st.session_state.get("role") in ("operator", "admin") and st.button(
+    "🔄 Re-run Pipeline",
+    help="Re-run the full analytics pipeline to refresh decision intelligence",
+):
     with st.spinner("Running pipeline…"):
         try:
             result = run_pipeline()

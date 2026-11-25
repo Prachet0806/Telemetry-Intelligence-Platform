@@ -15,35 +15,72 @@ def _write(tmp_path, relative, content):
 
 def _skeleton(tmp_path):
     """Minimal valid config set; individual tests break one piece."""
-    _write(tmp_path, "config/severity_thresholds.yaml", {
-        "thresholds": {
-            "critical": {"high_risk_percentage": 20, "anomaly_rate": 0.15, "admin_scope_rate": None},
-            "high": {"high_risk_percentage": 10, "admin_scope_rate": None},
-            "moderate": {"high_risk_percentage": None, "anomaly_rate": 0.08, "admin_scope_rate": 0.20},
-        }
-    })
-    _write(tmp_path, "config/impact_model.yaml", {
-        "impact_model": {
-            "base_cost": 100000,
-            "multipliers": {k: 1.0 for k in (
-                "high_risk_pct_threshold", "high_risk_pct_multiplier",
-                "anomaly_rate_threshold", "anomaly_rate_multiplier",
-                "large_event_volume", "large_event_multiplier",
-                "admin_scope_threshold", "admin_scope_multiplier",
-            )},
-            "impact_caps": {"critical": None, "high": 2000000,
-                            "moderate": 750000, "low": 250000},
-        }
-    })
-    _write(tmp_path, "config/playbooks.yaml", {
-        "playbooks": {t: ["do a thing"] for t in ("Critical", "High", "Moderate", "Low")}
-    })
-    _write(tmp_path, "config/alerts.yaml", {
-        "alerts": {"enabled": True, "min_severity": "High", "webhook_url": ""}
-    })
-    _write(tmp_path, "config/detection.yaml", {
-        "detection": {"contamination": 0.05, "random_state": 42}
-    })
+    _write(
+        tmp_path,
+        "config/severity_thresholds.yaml",
+        {
+            "thresholds": {
+                "critical": {
+                    "high_risk_percentage": 20,
+                    "anomaly_rate": 0.15,
+                    "admin_scope_rate": None,
+                },
+                "high": {"high_risk_percentage": 10, "admin_scope_rate": None},
+                "moderate": {
+                    "high_risk_percentage": None,
+                    "anomaly_rate": 0.08,
+                    "admin_scope_rate": 0.20,
+                },
+            }
+        },
+    )
+    _write(
+        tmp_path,
+        "config/impact_model.yaml",
+        {
+            "impact_model": {
+                "base_cost": 100000,
+                "multipliers": {
+                    k: 1.0
+                    for k in (
+                        "high_risk_pct_threshold",
+                        "high_risk_pct_multiplier",
+                        "anomaly_rate_threshold",
+                        "anomaly_rate_multiplier",
+                        "large_event_volume",
+                        "large_event_multiplier",
+                        "admin_scope_threshold",
+                        "admin_scope_multiplier",
+                    )
+                },
+                "impact_caps": {
+                    "critical": None,
+                    "high": 2000000,
+                    "moderate": 750000,
+                    "low": 250000,
+                },
+            }
+        },
+    )
+    _write(
+        tmp_path,
+        "config/playbooks.yaml",
+        {
+            "playbooks": {
+                t: ["do a thing"] for t in ("Critical", "High", "Moderate", "Low")
+            }
+        },
+    )
+    _write(
+        tmp_path,
+        "config/alerts.yaml",
+        {"alerts": {"enabled": True, "min_severity": "High", "webhook_url": ""}},
+    )
+    _write(
+        tmp_path,
+        "config/detection.yaml",
+        {"detection": {"contamination": 0.05, "random_state": 42}},
+    )
 
 
 def _run_on(tmp_path):
@@ -92,7 +129,7 @@ def test_unreachable_anomaly_tier_rejected(tmp_path):
     # ...while a threshold far above contamination passes (with a warning).
     _skeleton(tmp_path)
     det = yaml.safe_load((tmp_path / "config/detection.yaml").read_text())
-    det["detection"]["contamination"] = 0.09   # moderate tier needs >= 0.08
+    det["detection"]["contamination"] = 0.09  # moderate tier needs >= 0.08
     _write(tmp_path, "config/detection.yaml", det)
     _run_on(tmp_path)  # must not raise
 

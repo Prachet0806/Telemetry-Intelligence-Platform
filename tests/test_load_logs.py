@@ -34,6 +34,7 @@ def test_dedup_keeps_first_and_reports(tmp_path):
     assert df["timestamp"].dtype.name.startswith("datetime64")
 
     import json as j
+
     rejected_events = j.loads(rejected.read_text(encoding="utf-8"))
     assert len(rejected_events) == 1
 

@@ -11,24 +11,20 @@ PROJECT_ROOT = Path(__file__).resolve().parents[2]
 if str(PROJECT_ROOT) not in sys.path:
     sys.path.insert(0, str(PROJECT_ROOT))
 
-from dashboard.components.severity_card import render_severity_card
-from dashboard.components.impact_card import render_impact_card
+from dashboard.auth import require_page
 from dashboard.components.action_panel import render_urgent_actions
+from dashboard.components.impact_card import render_impact_card
+from dashboard.components.severity_card import render_severity_card
 from reporting.narrative_generator import generate_decision_narrative
+from reporting.run_store import latest_artifact_path
 from reporting.stakeholder_views import (
     executive_view,
     render_common_header,
     render_confidence,
 )
-from dashboard.auth import require_page
-from reporting.run_store import latest_artifact_path
 
 st.set_page_config(page_title="Executive | Decision Intelligence", layout="wide")
 require_page(st, "Executive")
-
-# ---------------------------------------------------------------------------
-# Load data
-# ---------------------------------------------------------------------------
 
 METRICS_PATH = latest_artifact_path("metrics.json", PROJECT_ROOT / "data" / "processed")
 
@@ -47,10 +43,6 @@ if not di:
 
 view = executive_view(di)
 
-# ---------------------------------------------------------------------------
-# Render
-# ---------------------------------------------------------------------------
-
 render_common_header(view)
 
 # Risk posture + exposure — hero row
@@ -60,7 +52,10 @@ with col1:
 with col2:
     st.metric("Estimated Financial Exposure", view["Estimated Financial Exposure"])
 with col3:
-    st.metric("Events Analyzed", di.get("Signal Summary", {}).get("Total Events Analyzed", "N/A"))
+    st.metric(
+        "Events Analyzed",
+        di.get("Signal Summary", {}).get("Total Events Analyzed", "N/A"),
+    )
 
 st.divider()
 

@@ -5,10 +5,10 @@ from tests.conftest import make_ctx
 def _inflated_ctx() -> object:
     """Background admin activity + volume inflate the multiplier product."""
     return make_ctx(
-        high_risk_percentage=0.3,     # below 15 -> no multiplier
-        anomaly_rate=0.05,            # below 0.10 -> no multiplier
-        total_events=10000,           # x1.5
-        admin_scope_rate=0.06,        # x4
+        high_risk_percentage=0.3,  # below 15 -> no multiplier
+        anomaly_rate=0.05,  # below 0.10 -> no multiplier
+        total_events=10000,  # x1.5
+        admin_scope_rate=0.06,  # x4
     )
 
 
@@ -28,10 +28,10 @@ def test_low_severity_cap_keeps_brief_coherent():
 
 def test_caps_widen_with_severity():
     ctx = make_ctx(
-        high_risk_percentage=30,   # x3
-        anomaly_rate=0.20,         # x2
-        total_events=5000,         # x1.5
-        admin_scope_rate=0.10,     # x4
+        high_risk_percentage=30,  # x3
+        anomaly_rate=0.20,  # x2
+        total_events=5000,  # x1.5
+        admin_scope_rate=0.10,  # x4
     )
     raw = estimate_impact(ctx, severity="Critical")  # 100k * 36 = 3.6M uncapped
     assert raw == 3600000.0

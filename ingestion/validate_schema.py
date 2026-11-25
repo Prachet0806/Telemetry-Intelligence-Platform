@@ -6,10 +6,10 @@ Raises ValueError/TypeError for any violation so the ingestion pipeline
 can reject bad events at the boundary (fail-fast).
 """
 
+import re
 from datetime import datetime, timedelta, timezone
 from ipaddress import ip_address
-import re
-from typing import Any, Dict
+from typing import Any
 
 MAX_STRING_LEN = 512
 
@@ -61,7 +61,9 @@ def _parse_iso_timestamp(value: str) -> datetime:
         value = value[:-1] + "+00:00"
     dt = datetime.fromisoformat(value)
     if dt.tzinfo is None:
-        raise ValueError(f"timestamp '{raw}' must include timezone info (e.g. Z or +00:00)")
+        raise ValueError(
+            f"timestamp '{raw}' must include timezone info (e.g. Z or +00:00)"
+        )
     now = datetime.now(timezone.utc)
     if dt > now + timedelta(minutes=5):
         raise ValueError(f"timestamp '{raw}' is in the future")
@@ -86,7 +88,7 @@ def _is_source_address(value: str) -> bool:
         )
 
 
-def validate_event(event: Dict[str, Any], strict: bool = False) -> None:
+def validate_event(event: dict[str, Any], strict: bool = False) -> None:
     """
     Validate a single telemetry event against the internal schema.
 

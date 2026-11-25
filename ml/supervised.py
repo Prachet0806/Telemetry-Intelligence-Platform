@@ -1,5 +1,5 @@
 # ml/supervised.py
-from typing import Any, Dict, Tuple
+from typing import Any
 
 import numpy as np
 import pandas as pd
@@ -14,7 +14,7 @@ MIN_POSITIVE_SUPPORT_WARN = 30
 
 def train_supervised_model(
     X, y, time_values=None
-) -> Tuple[Any, Dict[str, Any], Dict[str, Any] | None]:
+) -> tuple[Any, dict[str, Any], dict[str, Any] | None]:
     """
     Train the logistic risk classifier on a chronological hold-out split.
 
@@ -33,7 +33,11 @@ def train_supervised_model(
     """
     if isinstance(X, pd.DataFrame) and "label_high_risk" in X.columns:
         raise ValueError("X must not contain the 'label_high_risk' label column")
-    X_arr = X.to_numpy(dtype=float) if isinstance(X, pd.DataFrame) else np.asarray(X, dtype=float)
+    X_arr = (
+        X.to_numpy(dtype=float)
+        if isinstance(X, pd.DataFrame)
+        else np.asarray(X, dtype=float)
+    )
     y_arr = y.to_numpy() if isinstance(y, pd.Series) else np.asarray(y)
     if len(X_arr) != len(y_arr):
         raise ValueError("X and y length mismatch")
@@ -42,33 +46,51 @@ def train_supervised_model(
 
     counts = pd.Series(y_arr).value_counts()
     if len(counts) < 2:
-        return None, {
-            "warning": "Insufficient class variety for supervised training.",
-            "class_counts": {str(k): int(v) for k, v in counts.items()},
-        }, None
+        return (
+            None,
+            {
+                "warning": "Insufficient class variety for supervised training.",
+                "class_counts": {str(k): int(v) for k, v in counts.items()},
+            },
+            None,
+        )
     if int(counts.min()) < MIN_POSITIVE_FOR_STRATIFY:
-        return None, {
-            "warning": "Minority class too small for stratified split.",
-            "class_counts": {str(k): int(v) for k, v in counts.items()},
-        }, None
+        return (
+            None,
+            {
+                "warning": "Minority class too small for stratified split.",
+                "class_counts": {str(k): int(v) for k, v in counts.items()},
+            },
+            None,
+        )
 
     if time_values is not None:
         times = pd.to_datetime(pd.Series(time_values), utc=True, errors="coerce")
         if len(times) != len(y_arr) or times.isna().all():
             raise ValueError("time_values must contain one parseable timestamp per row")
         if len(times) < 3:
-            return None, {
-                "warning": "At least three timestamped events are required for a chronological split.",
-                "class_counts": {str(k): int(v) for k, v in counts.items()},
-            }, None
-        order = sorted(range(len(times)), key=lambda i: (pd.isna(times.iloc[i]), times.iloc[i]))
+            return (
+                None,
+                {
+                    "warning": "At least three timestamped events are required for a chronological split.",
+                    "class_counts": {str(k): int(v) for k, v in counts.items()},
+                },
+                None,
+            )
+        order = sorted(
+            range(len(times)), key=lambda i: (pd.isna(times.iloc[i]), times.iloc[i])
+        )
         split_at = max(1, min(len(order) - 1, int(len(order) * 0.7)))
         train_idx, test_idx = order[:split_at], order[split_at:]
         if len(np.unique(y_arr[train_idx])) < 2:
-            return None, {
-                "warning": "Chronological training window contains only one class; model not trained.",
-                "class_counts": {str(k): int(v) for k, v in counts.items()},
-            }, None
+            return (
+                None,
+                {
+                    "warning": "Chronological training window contains only one class; model not trained.",
+                    "class_counts": {str(k): int(v) for k, v in counts.items()},
+                },
+                None,
+            )
         if isinstance(X, (pd.DataFrame, pd.Series)):
             X_train, X_test = X.iloc[train_idx], X.iloc[test_idx]
             y_train, y_test = y.iloc[train_idx], y.iloc[test_idx]
@@ -99,7 +121,10 @@ def train_supervised_model(
         output_dict=True,
         zero_division=0,
     )
-    if isinstance(y_test, pd.Series) and int((y_test == 1).sum()) < MIN_POSITIVE_SUPPORT_WARN:
+    if (
+        isinstance(y_test, pd.Series)
+        and int((y_test == 1).sum()) < MIN_POSITIVE_SUPPORT_WARN
+    ):
         report["warning"] = (
             f"Only {int((y_test == 1).sum())} positives in holdout; "
             "treat minority-class metrics as indicative only."

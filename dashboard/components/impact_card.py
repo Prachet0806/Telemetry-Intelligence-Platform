@@ -16,9 +16,9 @@ def render_impact_card(impact: float, severity: str) -> None:
     """
     delta_map = {
         "Critical": "Critical exposure — immediate containment recommended",
-        "High":     "High exposure — urgent review required",
+        "High": "High exposure — urgent review required",
         "Moderate": "Moderate exposure — monitor and schedule review",
-        "Low":      "Low exposure — within acceptable operational range",
+        "Low": "Low exposure — within acceptable operational range",
     }
     delta_text = delta_map.get(severity, "")
 

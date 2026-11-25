@@ -1,8 +1,8 @@
+from unittest.mock import MagicMock, patch
+
 import pytest
-from unittest.mock import patch, MagicMock
 
-from reporting.notifications import should_alert, send_severity_alert
-
+from reporting.notifications import send_severity_alert, should_alert
 
 _CFG = {
     "enabled": True,
@@ -133,6 +133,7 @@ def test_payload_format_slack():
     }
     # Import the private function to test
     from reporting.notifications import _build_payload
+
     payload = _build_payload(brief, "slack")
     assert "text" in payload
     assert "High" in payload["text"]
@@ -150,6 +151,7 @@ def test_payload_format_teams():
         "Signal Summary": {},
     }
     from reporting.notifications import _build_payload
+
     payload = _build_payload(brief, "teams")
     assert payload["type"] == "message"
     assert "attachments" in payload
@@ -167,6 +169,7 @@ def test_payload_format_pagerduty():
         "Signal Summary": {},
     }
     from reporting.notifications import _build_payload
+
     payload = _build_payload(brief, "pagerduty")
     assert payload["event_action"] == "trigger"
     # PagerDuty v2 accepts critical/error/warning/info — High maps to error.

@@ -1,5 +1,6 @@
 # reporting/export_utils.py
 """Export & API helpers (#16): CSV/PDF report generation from a brief."""
+
 from __future__ import annotations
 
 import csv
@@ -9,6 +10,7 @@ import io
 def brief_to_csv(brief: dict) -> str:
     buf = io.StringIO()
     w = csv.writer(buf)
+
     def safe(value):
         text = str(value if value is not None else "")
         if text.lstrip().startswith(("=", "+", "-", "@", "\t", "\r")):
@@ -32,6 +34,7 @@ def brief_to_pdf_bytes(brief: dict) -> bytes:
     try:
         from reportlab.lib.pagesizes import letter  # type: ignore
         from reportlab.pdfgen import canvas  # type: ignore
+
         buf = io.BytesIO()
         c = canvas.Canvas(buf, pagesize=letter)
         y = 750
@@ -39,12 +42,14 @@ def brief_to_pdf_bytes(brief: dict) -> bytes:
         c.drawString(50, y, "Decision Intelligence Brief")
         y -= 24
         c.setFont("Helvetica", 10)
-        for line in [f"Severity: {brief.get('Severity')}",
-                     f"Exposure: {brief.get('Estimated Financial Exposure')}",
-                     f"Confidence: {brief.get('Confidence Level')}",
-                     f"Generated: {brief.get('Generated At')}",
-                     "", "Recommended Actions:"] + \
-                    [f"- {a}" for a in (brief.get("Recommended Actions", []) or [])]:
+        for line in [
+            f"Severity: {brief.get('Severity')}",
+            f"Exposure: {brief.get('Estimated Financial Exposure')}",
+            f"Confidence: {brief.get('Confidence Level')}",
+            f"Generated: {brief.get('Generated At')}",
+            "",
+            "Recommended Actions:",
+        ] + [f"- {a}" for a in (brief.get("Recommended Actions", []) or [])]:
             c.drawString(50, y, str(line)[:100])
             y -= 14
             if y < 50:

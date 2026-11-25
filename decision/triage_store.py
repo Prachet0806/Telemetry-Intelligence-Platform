@@ -1,9 +1,10 @@
 # decision/triage_store.py
 """Persisted action triage & status (#13). SQLite-backed, shared DB with history."""
+
 from __future__ import annotations
 
-import sqlite3
 import os
+import sqlite3
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -43,9 +44,18 @@ def init_run(run_id: str, actions: list[dict], db_path=None) -> None:
     now = datetime.now(timezone.utc).isoformat()
     with _conn(db_path) as c:
         for a in actions:
-            c.execute("INSERT OR IGNORE INTO triage(run_id,action_id,title,owner,priority,status,updated_at)"
-                      " VALUES(?,?,?,?,?,'open',?)",
-                      (run_id, a.get("id"), a.get("title"), a.get("owner"), a.get("priority"), now))
+            c.execute(
+                "INSERT OR IGNORE INTO triage(run_id,action_id,title,owner,priority,status,updated_at)"
+                " VALUES(?,?,?,?,?,'open',?)",
+                (
+                    run_id,
+                    a.get("id"),
+                    a.get("title"),
+                    a.get("owner"),
+                    a.get("priority"),
+                    now,
+                ),
+            )
 
 
 def allowed_transitions(status: str) -> list[str]:
@@ -58,8 +68,14 @@ def allowed_transitions(status: str) -> list[str]:
     return transitions.get(status, [])
 
 
-def set_status(run_id: str, action_id: str, status: str, db_path=None,
-               actor: str = "unknown", reason: str = "") -> None:
+def set_status(
+    run_id: str,
+    action_id: str,
+    status: str,
+    db_path=None,
+    actor: str = "unknown",
+    reason: str = "",
+) -> None:
     if status not in ("open", "in_progress", "done", "skipped"):
         raise ValueError(f"bad status {status!r}")
     now = datetime.now(timezone.utc).isoformat()
@@ -78,10 +94,20 @@ def set_status(run_id: str, action_id: str, status: str, db_path=None,
         c.execute(
             "INSERT INTO triage_events(run_id,action_id,old_status,new_status,actor,reason,changed_at) "
             "VALUES(?,?,?,?,?,?,?)",
-            (run_id, action_id, old_status, status, str(actor)[:128], str(reason)[:1000], now),
+            (
+                run_id,
+                action_id,
+                old_status,
+                status,
+                str(actor)[:128],
+                str(reason)[:1000],
+                now,
+            ),
         )
-        c.execute("UPDATE triage SET status=?, updated_at=? WHERE run_id=? AND action_id=?",
-                  (status, now, run_id, action_id))
+        c.execute(
+            "UPDATE triage SET status=?, updated_at=? WHERE run_id=? AND action_id=?",
+            (status, now, run_id, action_id),
+        )
 
 
 def get_run(run_id: str, db_path=None) -> list[dict]:
@@ -90,7 +116,9 @@ def get_run(run_id: str, db_path=None) -> list[dict]:
         return []
     try:
         c.row_factory = sqlite3.Row
-        rows = c.execute("SELECT * FROM triage WHERE run_id=? ORDER BY action_id", (run_id,)).fetchall()
+        rows = c.execute(
+            "SELECT * FROM triage WHERE run_id=? ORDER BY action_id", (run_id,)
+        ).fetchall()
         return [dict(r) for r in rows]
     except sqlite3.OperationalError:
         return []

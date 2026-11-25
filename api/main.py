@@ -1,9 +1,10 @@
 # api/main.py
 """FastAPI service (#16): briefs, runs, health, export."""
+
 from __future__ import annotations
 
-import json
 import hmac
+import json
 import os
 from pathlib import Path
 
@@ -17,7 +18,9 @@ app = FastAPI(title="Decision Intelligence API", version="1.0.0")
 _bearer = HTTPBearer(auto_error=False)
 
 
-def _require_api_key(creds: HTTPAuthorizationCredentials | None = Depends(_bearer)) -> None:
+def _require_api_key(
+    creds: HTTPAuthorizationCredentials | None = Depends(_bearer),
+) -> None:
     """Require bearer credentials for data routes; allow open access only in development."""
     expected = os.getenv("API_KEY", "").strip()
     if not expected:
@@ -31,6 +34,7 @@ def _require_api_key(creds: HTTPAuthorizationCredentials | None = Depends(_beare
 
 def _latest_brief() -> dict:
     from reporting.run_store import latest_artifact_path
+
     mp = latest_artifact_path("metrics.json", PROJECT_ROOT / "data" / "processed")
     if not mp.exists():
         raise HTTPException(404, "No pipeline run yet")
@@ -42,8 +46,11 @@ def _latest_brief() -> dict:
 def health(response: Response):
     from reporting.history_store import storage_status
     from reporting.run_store import latest_artifact_path
+
     try:
-        latest = latest_artifact_path("metrics.json", PROJECT_ROOT / "data" / "processed")
+        latest = latest_artifact_path(
+            "metrics.json", PROJECT_ROOT / "data" / "processed"
+        )
         has_snapshot = latest.is_file()
     except Exception:
         has_snapshot = False
@@ -68,6 +75,7 @@ def brief_latest():
 @app.get("/brief/{run_id}", dependencies=[Depends(_require_api_key)])
 def brief_by_id(run_id: str):
     from reporting.history_store import get_brief
+
     b = get_brief(run_id)
     if not b:
         raise HTTPException(404, f"run {run_id} not found")
@@ -77,22 +85,31 @@ def brief_by_id(run_id: str):
 @app.get("/runs", dependencies=[Depends(_require_api_key)])
 def runs(limit: int = Query(default=20, ge=1, le=200)):
     from reporting.history_store import list_runs
+
     return list_runs(limit=limit)
 
 
 @app.get("/export/csv", dependencies=[Depends(_require_api_key)])
 def export_csv():
     from reporting.export_utils import brief_to_csv
-    return Response(brief_to_csv(_latest_brief()), media_type="text/csv",
-                    headers={"Content-Disposition": "attachment; filename=brief.csv"})
+
+    return Response(
+        brief_to_csv(_latest_brief()),
+        media_type="text/csv",
+        headers={"Content-Disposition": "attachment; filename=brief.csv"},
+    )
 
 
 @app.get("/export/pdf", dependencies=[Depends(_require_api_key)])
 def export_pdf():
     from reporting.export_utils import brief_to_pdf_bytes
+
     try:
         content = brief_to_pdf_bytes(_latest_brief())
     except RuntimeError as exc:
         raise HTTPException(503, str(exc)) from exc
-    return Response(content, media_type="application/pdf",
-                    headers={"Content-Disposition": "attachment; filename=brief.pdf"})
+    return Response(
+        content,
+        media_type="application/pdf",
+        headers={"Content-Disposition": "attachment; filename=brief.pdf"},
+    )

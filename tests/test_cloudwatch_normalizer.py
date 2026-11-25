@@ -13,7 +13,9 @@ def _cloudtrail_record(event_id="ct-123", **overrides):
         "eventTime": "2026-08-20T14:00:00Z",
         "eventID": event_id,
         "userIdentity": {"type": "IAMUser", "userName": "alice"},
-        "requestParameters": {"policyArn": "arn:aws:iam::aws:policy/AdministratorAccess"},
+        "requestParameters": {
+            "policyArn": "arn:aws:iam::aws:policy/AdministratorAccess"
+        },
     }
     record.update(overrides)
     return record
@@ -40,9 +42,7 @@ def test_error_code_sets_login_failure():
         _cloudtrail_record(eventName="ConsoleLogin", errorCode="AccessDenied")
     )
     assert event["metadata"]["login_success"] is False
-    non_login = normalize_cloudtrail_event(
-        _cloudtrail_record(errorCode="AccessDenied")
-    )
+    non_login = normalize_cloudtrail_event(_cloudtrail_record(errorCode="AccessDenied"))
     assert non_login["metadata"]["login_success"] is True
 
 
@@ -70,8 +70,12 @@ def test_risk_label_not_pure_function_of_features():
     fields but different ids can receive different risk labels because of
     the deterministic hash jitter.
     """
-    base = dict(eventName="CreateUser", eventSource="iam.amazonaws.com",
-                userIdentity={"type": "IAMUser"}, requestParameters={})
+    base = dict(
+        eventName="CreateUser",
+        eventSource="iam.amazonaws.com",
+        userIdentity={"type": "IAMUser"},
+        requestParameters={},
+    )
     labels = set()
     for i in range(200):
         event = normalize_cloudtrail_event(

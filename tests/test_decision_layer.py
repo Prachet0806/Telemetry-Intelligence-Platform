@@ -1,7 +1,6 @@
+import decision.decision_context as dc
 from decision.action_recommender import recommend_actions
 from decision.config_validation import validate_configs
-from decision.decision_context import DecisionContext
-import decision.decision_context as dc
 
 
 def test_playbook_lookup_per_tier():

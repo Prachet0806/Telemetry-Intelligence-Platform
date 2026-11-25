@@ -17,24 +17,44 @@ from typing import Any
 
 logger = logging.getLogger(__name__)
 
-# ---------------------------------------------------------------------------
-# CloudTrail eventName → platform event_type
-# ---------------------------------------------------------------------------
-
 _IAM_ACTIONS = {
-    "AttachRolePolicy", "DetachRolePolicy", "CreateRole", "DeleteRole",
-    "UpdateRole", "UpdateAssumeRolePolicy", "CreateUser", "DeleteUser",
-    "AttachUserPolicy", "DetachUserPolicy", "PutRolePolicy", "PutUserPolicy",
-    "DeleteRolePolicy", "DeleteUserPolicy", "CreateAccessKey",
-    "UpdateAccessKey", "DeleteAccessKey", "CreateGroup", "AddUserToGroup",
-    "RemoveUserFromGroup", "CreatePolicy", "DeletePolicy", "AttachGroupPolicy",
-    "DetachGroupPolicy", "EnableMFADevice", "DeactivateMFADevice",
-    "UpdateLoginProfile", "DeleteLoginProfile",
+    "AttachRolePolicy",
+    "DetachRolePolicy",
+    "CreateRole",
+    "DeleteRole",
+    "UpdateRole",
+    "UpdateAssumeRolePolicy",
+    "CreateUser",
+    "DeleteUser",
+    "AttachUserPolicy",
+    "DetachUserPolicy",
+    "PutRolePolicy",
+    "PutUserPolicy",
+    "DeleteRolePolicy",
+    "DeleteUserPolicy",
+    "CreateAccessKey",
+    "UpdateAccessKey",
+    "DeleteAccessKey",
+    "CreateGroup",
+    "AddUserToGroup",
+    "RemoveUserFromGroup",
+    "CreatePolicy",
+    "DeletePolicy",
+    "AttachGroupPolicy",
+    "DetachGroupPolicy",
+    "EnableMFADevice",
+    "DeactivateMFADevice",
+    "UpdateLoginProfile",
+    "DeleteLoginProfile",
 }
 
 _AUTH_ACTIONS = {
-    "ConsoleLogin", "AssumeRole", "AssumeRoleWithSAML",
-    "AssumeRoleWithWebIdentity", "GetSessionToken", "GetFederationToken",
+    "ConsoleLogin",
+    "AssumeRole",
+    "AssumeRoleWithSAML",
+    "AssumeRoleWithWebIdentity",
+    "GetSessionToken",
+    "GetFederationToken",
 }
 
 
@@ -46,26 +66,25 @@ def _derive_event_type(event_name: str) -> str:
     return "api_call"
 
 
-# ---------------------------------------------------------------------------
-# actor_type mapping
-# ---------------------------------------------------------------------------
-
 def _derive_actor_type(user_identity: dict | None) -> str:
     """Map CloudTrail userIdentity.type to platform actor_type."""
     if not isinstance(user_identity, dict):
         return "human"
     identity_type = str(user_identity.get("type", "")).lower()
-    if identity_type in ("role", "assumerole", "assumedrole", "federateduser", "webidentityuser",
-                         "awsservice", "awsaccount"):
+    if identity_type in (
+        "role",
+        "assumerole",
+        "assumedrole",
+        "federateduser",
+        "webidentityuser",
+        "awsservice",
+        "awsaccount",
+    ):
         return "service"
     if identity_type == "root":
         return "human"  # root is a human-privileged identity, scored via admin scope
     return "human"
 
-
-# ---------------------------------------------------------------------------
-# Heuristic risk_level from CloudTrail fields
-# ---------------------------------------------------------------------------
 
 def _label_jitter(event_id: str) -> int:
     """
@@ -111,17 +130,16 @@ def _derive_risk_level(
     return "low"
 
 
-# ---------------------------------------------------------------------------
-# policy_scope inference
-# ---------------------------------------------------------------------------
-
 def _derive_policy_scope(event_name: str, request_params: dict | None) -> str:
     """Infer policy scope from action name and request parameters."""
     rp = request_params if isinstance(request_params, dict) else {}
     policy_arn = str(rp.get("policyArn", "")).lower()
 
     if "administrat" in policy_arn or event_name in {
-        "CreateRole", "AttachRolePolicy", "PutRolePolicy", "CreatePolicy",
+        "CreateRole",
+        "AttachRolePolicy",
+        "PutRolePolicy",
+        "CreatePolicy",
         "UpdateAssumeRolePolicy",
     }:
         return "admin"
@@ -134,18 +152,14 @@ def _derive_policy_scope(event_name: str, request_params: dict | None) -> str:
     return "write"
 
 
-# ---------------------------------------------------------------------------
-# Resource type mapping
-# ---------------------------------------------------------------------------
-
 _SOURCE_TO_RESOURCE = {
-    "iam.amazonaws.com":          "iam_role",
-    "s3.amazonaws.com":           "s3_bucket",
-    "ec2.amazonaws.com":          "ec2_instance",
-    "lambda.amazonaws.com":       "lambda_function",
-    "sts.amazonaws.com":          "iam_role",
-    "cloudtrail.amazonaws.com":   "cloudtrail",
-    "logs.amazonaws.com":         "cloudwatch_logs",
+    "iam.amazonaws.com": "iam_role",
+    "s3.amazonaws.com": "s3_bucket",
+    "ec2.amazonaws.com": "ec2_instance",
+    "lambda.amazonaws.com": "lambda_function",
+    "sts.amazonaws.com": "iam_role",
+    "cloudtrail.amazonaws.com": "cloudtrail",
+    "logs.amazonaws.com": "cloudwatch_logs",
 }
 
 
@@ -154,8 +168,16 @@ def _derive_resource_type(event_source: str) -> str:
 
 
 _ARRAY_PARAM_KEYS = (
-    "resources", "items", "members", "roles", "users", "groups",
-    "policyArnList", "userNameList", "groupNameList", "roleNameList",
+    "resources",
+    "items",
+    "members",
+    "roles",
+    "users",
+    "groups",
+    "policyArnList",
+    "userNameList",
+    "groupNameList",
+    "roleNameList",
 )
 
 
@@ -178,16 +200,19 @@ def _extract_resource_count(request_params: dict | list | None) -> int:
         if isinstance(value, list) and value:
             return min(len(value), 1_000_000)
     # Explicit single-resource fields
-    for key in ("roleName", "userName", "groupName", "policyArn", "bucketName",
-                "instanceId", "functionName"):
+    for key in (
+        "roleName",
+        "userName",
+        "groupName",
+        "policyArn",
+        "bucketName",
+        "instanceId",
+        "functionName",
+    ):
         if request_params.get(key):
             return 1
     return 1
 
-
-# ---------------------------------------------------------------------------
-# Public API
-# ---------------------------------------------------------------------------
 
 def normalize_cloudtrail_event(raw: dict[str, Any]) -> dict[str, Any] | None:
     """
@@ -208,10 +233,10 @@ def normalize_cloudtrail_event(raw: dict[str, Any]) -> dict[str, Any] | None:
     try:
         if not isinstance(raw, dict):
             return None
-        event_name    = raw.get("eventName", "")
-        event_source  = raw.get("eventSource", "")
-        aws_region    = raw.get("awsRegion", "us-east-1")
-        source_ip     = raw.get("sourceIPAddress", "0.0.0.0")
+        event_name = raw.get("eventName", "")
+        event_source = raw.get("eventSource", "")
+        aws_region = raw.get("awsRegion", "us-east-1")
+        source_ip = raw.get("sourceIPAddress", "0.0.0.0")
         timestamp_str = raw.get("eventTime", "")
         user_identity = raw.get("userIdentity", {})
         if not isinstance(user_identity, dict):
@@ -227,11 +252,13 @@ def normalize_cloudtrail_event(raw: dict[str, Any]) -> dict[str, Any] | None:
         # canonical record (not just ts+name+ip, which collides on bulk calls).
         event_id = raw.get("eventID")
         if not event_id:
-            canonical = json.dumps(raw, sort_keys=True, separators=(",", ":"), default=str)
+            canonical = json.dumps(
+                raw, sort_keys=True, separators=(",", ":"), default=str
+            )
             event_id = hashlib.sha256(canonical.encode()).hexdigest()[:36]
 
         actor_type = _derive_actor_type(user_identity)
-        actor_id   = (
+        actor_id = (
             user_identity.get("userName")
             or user_identity.get("principalId")
             or user_identity.get("accountId")
@@ -240,7 +267,7 @@ def normalize_cloudtrail_event(raw: dict[str, Any]) -> dict[str, Any] | None:
         if not isinstance(actor_id, str) or not actor_id:
             actor_id = "unknown"
 
-        event_type    = _derive_event_type(event_name)
+        event_type = _derive_event_type(event_name)
         resource_type = _derive_resource_type(event_source)
 
         # Extract resource count from request parameters heuristically
@@ -250,9 +277,8 @@ def normalize_cloudtrail_event(raw: dict[str, Any]) -> dict[str, Any] | None:
         # events with unparseable timestamps rather than hiding signal).
         try:
             from datetime import datetime
-            ts_hour = datetime.fromisoformat(
-                timestamp_str.replace("Z", "+00:00")
-            ).hour
+
+            ts_hour = datetime.fromisoformat(timestamp_str.replace("Z", "+00:00")).hour
         except (ValueError, AttributeError):
             return None
 
@@ -261,7 +287,11 @@ def normalize_cloudtrail_event(raw: dict[str, Any]) -> dict[str, Any] | None:
         )
 
         risk_level = _derive_risk_level(
-            event_name, actor_type, policy_scope, resource_count, ts_hour,
+            event_name,
+            actor_type,
+            policy_scope,
+            resource_count,
+            ts_hour,
             event_id=event_id,
         )
 
@@ -271,27 +301,30 @@ def normalize_cloudtrail_event(raw: dict[str, Any]) -> dict[str, Any] | None:
             response = raw.get("responseElements")
             response_status = (
                 str(response.get("ConsoleLogin", "")).strip().lower()
-                if isinstance(response, dict) else ""
+                if isinstance(response, dict)
+                else ""
             )
-            login_success = raw.get("errorCode") is None and response_status != "failure"
+            login_success = (
+                raw.get("errorCode") is None and response_status != "failure"
+            )
         else:
             login_success = True
 
         return {
-            "event_id":      event_id,
-            "timestamp":     timestamp_str,
-            "event_type":    event_type,
-            "actor_type":    actor_type,
-            "actor_id":      actor_id,
-            "source_ip":     source_ip,
-            "region":        aws_region,
+            "event_id": event_id,
+            "timestamp": timestamp_str,
+            "event_type": event_type,
+            "actor_type": actor_type,
+            "actor_id": actor_id,
+            "source_ip": source_ip,
+            "region": aws_region,
             "resource_type": resource_type,
-            "action":        event_name,
-            "risk_level":    risk_level,
+            "action": event_name,
+            "risk_level": risk_level,
             "metadata": {
-                "policy_scope":   policy_scope,
+                "policy_scope": policy_scope,
                 "resource_count": resource_count,
-                "login_success":  login_success,
+                "login_success": login_success,
             },
         }
 

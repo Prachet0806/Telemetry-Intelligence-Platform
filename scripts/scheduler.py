@@ -1,5 +1,6 @@
 # scripts/scheduler.py
 """Scheduled / incremental runner (#2): APScheduler loop with watermark catch-up."""
+
 from __future__ import annotations
 
 import subprocess
@@ -19,8 +20,10 @@ def _cfg() -> dict:
 
 
 def run_once() -> int:
-    r = subprocess.run([sys.executable, str(PROJECT_ROOT / "scripts" / "run_pipeline.py")],
-                       cwd=str(PROJECT_ROOT))
+    r = subprocess.run(
+        [sys.executable, str(PROJECT_ROOT / "scripts" / "run_pipeline.py")],
+        cwd=str(PROJECT_ROOT),
+    )
     if r.returncode:
         print(f"[SCHEDULER] pipeline failed with exit code {r.returncode}")
     return r.returncode
@@ -28,6 +31,7 @@ def run_once() -> int:
 
 def main() -> int:
     from decision.config_validation import validate_configs
+
     validate_configs()
     cfg = _cfg()
     if not cfg.get("enabled", False):
@@ -40,10 +44,15 @@ def main() -> int:
         run_once()
     try:
         from apscheduler.schedulers.blocking import BlockingScheduler  # type: ignore
+
         s = BlockingScheduler()
         s.add_job(
-            run_once, "interval", hours=interval_hours,
-            max_instances=1, coalesce=True, misfire_grace_time=misfire_grace,
+            run_once,
+            "interval",
+            hours=interval_hours,
+            max_instances=1,
+            coalesce=True,
+            misfire_grace_time=misfire_grace,
         )
         print(f"[SCHEDULER] every {interval_hours:g}h (APScheduler)")
         s.start()

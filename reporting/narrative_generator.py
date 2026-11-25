@@ -17,9 +17,8 @@ except Exception:
     pass
 
 GENAI_NARRATIVE_MODEL = (
-    (os.getenv("GOOGLE_GENAI_MODEL") or "").strip()
-    or DEFAULT_GENAI_NARRATIVE_MODEL
-)
+    os.getenv("GOOGLE_GENAI_MODEL") or ""
+).strip() or DEFAULT_GENAI_NARRATIVE_MODEL
 
 
 def _sanitize(value, limit: int = 2000) -> str:
@@ -71,8 +70,9 @@ def generate_decision_narrative(brief: dict) -> str:
     # GenAI narrative (consulting-grade)
     # -----------------------------------------------------------------------
     try:
-        from explainability.prompt_templates import DECISION_NARRATIVE_PROMPT
         from google import genai  # lazy import inside try so missing dep falls back
+
+        from explainability.prompt_templates import DECISION_NARRATIVE_PROMPT
     except ImportError as exc:
         logger.warning("GenAI narrative unavailable (missing dependency): %s", exc)
         return fallback
@@ -95,5 +95,7 @@ def generate_decision_narrative(brief: dict) -> str:
         )
         return (getattr(response, "text", "") or "").strip() or fallback
     except Exception as exc:
-        logger.warning("GenAI narrative failed (%s); using fallback.", type(exc).__name__)
+        logger.warning(
+            "GenAI narrative failed (%s); using fallback.", type(exc).__name__
+        )
         return fallback

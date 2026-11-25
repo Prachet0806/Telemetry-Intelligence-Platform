@@ -50,8 +50,11 @@ def test_labels_are_not_a_function_of_features(tmp_path):
     for event in events:
         by_features.setdefault(_feature_tuple(event), set()).add(event["risk_level"])
 
-    repeated = {k: v for k, v in by_features.items() if sum(
-        1 for e in events if _feature_tuple(e) == k) >= 5}
+    repeated = {
+        k: v
+        for k, v in by_features.items()
+        if sum(1 for e in events if _feature_tuple(e) == k) >= 5
+    }
     mixed = [k for k, labels in repeated.items() if {"high", "low"} <= labels]
     assert mixed, (
         "Label leakage regression: every repeated feature tuple maps to a "

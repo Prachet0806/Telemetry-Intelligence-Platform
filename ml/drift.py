@@ -1,5 +1,6 @@
 # ml/drift.py
 """Drift monitoring (#8): PSI + KS + label-rate vs reference snapshot."""
+
 from __future__ import annotations
 
 import json
@@ -39,6 +40,7 @@ def _psi(expected: np.ndarray, actual: np.ndarray, bins: int = 10) -> float:
 def _ks(a: np.ndarray, b: np.ndarray) -> float:
     try:
         from scipy.stats import ks_2samp  # type: ignore
+
         return round(float(ks_2samp(a, b).statistic), 4)
     except Exception:
         # Fallback empirical CDF distance
@@ -48,13 +50,26 @@ def _ks(a: np.ndarray, b: np.ndarray) -> float:
         return round(float(np.max(np.abs(ca - cb))), 4)
 
 
-def save_reference(X: pd.DataFrame, y=None, reference_path: str | Path | None = None) -> dict:
-    Xa = X.to_numpy(dtype=float) if isinstance(X, pd.DataFrame) else np.asarray(X, dtype=float)
-    cols = list(X.columns) if isinstance(X, pd.DataFrame) else [f"f{i}" for i in range(Xa.shape[1])]
-    ref = {"columns": cols, "means": Xa.mean(axis=0).tolist(),
-           "samples": Xa[:2000].tolist(),
-           "label_rate": float(np.asarray(y).mean()) if y is not None else None,
-           "n": int(len(Xa))}
+def save_reference(
+    X: pd.DataFrame, y=None, reference_path: str | Path | None = None
+) -> dict:
+    Xa = (
+        X.to_numpy(dtype=float)
+        if isinstance(X, pd.DataFrame)
+        else np.asarray(X, dtype=float)
+    )
+    cols = (
+        list(X.columns)
+        if isinstance(X, pd.DataFrame)
+        else [f"f{i}" for i in range(Xa.shape[1])]
+    )
+    ref = {
+        "columns": cols,
+        "means": Xa.mean(axis=0).tolist(),
+        "samples": Xa[:2000].tolist(),
+        "label_rate": float(np.asarray(y).mean()) if y is not None else None,
+        "n": len(Xa),
+    }
     path = Path(reference_path) if reference_path is not None else REF_PATH
     path.parent.mkdir(parents=True, exist_ok=True)
     tmp = path.with_name(f".{path.name}.{os.getpid()}.tmp")
@@ -71,19 +86,27 @@ def save_reference(X: pd.DataFrame, y=None, reference_path: str | Path | None = 
 
 def _drift_thresholds() -> dict:
     from decision.config_validation import _load_config
+
     try:
         return _load_config("config/drift.yaml").get("drift", {})
     except Exception:
         return {}
 
 
-def check_drift(X: pd.DataFrame, y=None, psi_th: float | None = None,
-                ks_th: float | None = None, label_delta: float | None = None,
-                reference_path: str | Path | None = None) -> dict:
+def check_drift(
+    X: pd.DataFrame,
+    y=None,
+    psi_th: float | None = None,
+    ks_th: float | None = None,
+    label_delta: float | None = None,
+    reference_path: str | Path | None = None,
+) -> dict:
     thresholds = _drift_thresholds()
     psi_th = float(thresholds.get("psi_threshold", 0.2) if psi_th is None else psi_th)
     ks_th = float(thresholds.get("ks_threshold", 0.1) if ks_th is None else ks_th)
-    label_delta = float(thresholds.get("label_rate_delta", 0.05) if label_delta is None else label_delta)
+    label_delta = float(
+        thresholds.get("label_rate_delta", 0.05) if label_delta is None else label_delta
+    )
     min_events = int(thresholds.get("min_reference_events", 500))
     path = Path(reference_path) if reference_path is not None else REF_PATH
     if not path.exists():
@@ -94,13 +117,17 @@ def check_drift(X: pd.DataFrame, y=None, psi_th: float | None = None,
             "drift": False,
             "reason": "insufficient_events",
             "reference_events": int(ref.get("n", 0)),
-            "current_events": int(len(X)),
+            "current_events": len(X),
             "minimum_events": min_events,
             "features": {},
         }
     cols = ref.get("columns", [])
     ref_samples = np.asarray(ref.get("samples", []), dtype=float)
-    Xa = X.to_numpy(dtype=float) if isinstance(X, pd.DataFrame) else np.asarray(X, dtype=float)
+    Xa = (
+        X.to_numpy(dtype=float)
+        if isinstance(X, pd.DataFrame)
+        else np.asarray(X, dtype=float)
+    )
     cur_cols = list(X.columns) if isinstance(X, pd.DataFrame) else []
     feats = {}
     flagged = []
@@ -119,5 +146,9 @@ def check_drift(X: pd.DataFrame, y=None, psi_th: float | None = None,
         lr = float(np.asarray(y).mean())
         if abs(lr - float(ref["label_rate"])) > label_delta:
             label_flag = True
-    return {"drift": bool(flagged or label_flag), "flagged_features": flagged,
-            "label_drift": label_flag, "features": feats}
+    return {
+        "drift": bool(flagged or label_flag),
+        "flagged_features": flagged,
+        "label_drift": label_flag,
+        "features": feats,
+    }

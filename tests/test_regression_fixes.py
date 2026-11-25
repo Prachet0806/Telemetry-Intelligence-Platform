@@ -64,8 +64,10 @@ def test_impact_always_capped_without_severity():
     from decision.impact_estimator import estimate_impact
 
     ctx = make_ctx(
-        high_risk_percentage=30, anomaly_rate=0.20,
-        total_events=5000, admin_scope_rate=0.10,
+        high_risk_percentage=30,
+        anomaly_rate=0.20,
+        total_events=5000,
+        admin_scope_rate=0.10,
     )
     assert estimate_impact(ctx) == 250000.0  # Low-cap default, not 3.6M
     assert estimate_impact(ctx, severity="Critical") == 3600000.0
@@ -84,8 +86,10 @@ def test_severity_boundary_inclusive_and_units_validated():
 def test_context_range_validation():
     with pytest.raises(ValueError, match="anomaly_rate"):
         DecisionContext(
-            baseline_flag_rate=0.1, anomaly_rate=5.0,
-            high_risk_percentage=5.0, total_events=10,
+            baseline_flag_rate=0.1,
+            anomaly_rate=5.0,
+            high_risk_percentage=5.0,
+            total_events=10,
         ).validate_ranges()
 
 
@@ -125,11 +129,19 @@ def test_router_uses_live_events_when_cache_disabled(monkeypatch, tmp_path):
 
     live = [make_valid_event(event_id=f"live-{i}", risk_level="high") for i in range(5)]
     monkeypatch.setattr(router, "_fetch_and_normalize", lambda cfg: live)
-    monkeypatch.setattr(router, "_load_cw_config", lambda: {
-        "log_group_name": "g", "lookback_hours": 1, "max_events": 100,
-        "filter_pattern": "", "region": "us-east-1",
-        "cache_to_local": False, "enabled": True,
-    })
+    monkeypatch.setattr(
+        router,
+        "_load_cw_config",
+        lambda: {
+            "log_group_name": "g",
+            "lookback_hours": 1,
+            "max_events": 100,
+            "filter_pattern": "",
+            "region": "us-east-1",
+            "cache_to_local": False,
+            "enabled": True,
+        },
+    )
 
     df, stats = router.load_telemetry_auto(raw_path)
     assert stats["data_source"] == "cloudwatch"

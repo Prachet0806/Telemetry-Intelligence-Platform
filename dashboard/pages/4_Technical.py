@@ -12,23 +12,18 @@ PROJECT_ROOT = Path(__file__).resolve().parents[2]
 if str(PROJECT_ROOT) not in sys.path:
     sys.path.insert(0, str(PROJECT_ROOT))
 
-from dashboard.components.metrics_table import (
-    render_ingestion_metrics,
-    render_detection_metrics,
-    render_supervised_report,
-    render_baseline_comparison,
-)
-from decision.decision_context import DecisionContext
-from reporting.stakeholder_views import build_context_from_brief, technical_view
 from dashboard.auth import require_page
+from dashboard.components.metrics_table import (
+    render_baseline_comparison,
+    render_detection_metrics,
+    render_ingestion_metrics,
+    render_supervised_report,
+)
 from reporting.run_store import latest_run_dir
+from reporting.stakeholder_views import build_context_from_brief, technical_view
 
 st.set_page_config(page_title="Technical | Decision Intelligence", layout="wide")
 require_page(st, "Technical")
-
-# ---------------------------------------------------------------------------
-# Load data
-# ---------------------------------------------------------------------------
 
 RUN_DIR = latest_run_dir(PROJECT_ROOT / "data" / "processed")
 METRICS_PATH = RUN_DIR / "metrics.json"
@@ -57,10 +52,6 @@ ctx = build_context_from_brief(di, metrics)
 
 view = technical_view(di, ctx, metrics)
 
-# ---------------------------------------------------------------------------
-# Render
-# ---------------------------------------------------------------------------
-
 st.title(view["page_title"])
 st.caption(view["page_caption"])
 st.divider()
@@ -77,7 +68,9 @@ render_detection_metrics(metrics)
 # Label distribution
 st.divider()
 st.subheader("🏷️ Label Distribution")
-label_counts = df["label_high_risk"].value_counts().rename({0: "Normal", 1: "High Risk"})
+label_counts = (
+    df["label_high_risk"].value_counts().rename({0: "Normal", 1: "High Risk"})
+)
 st.bar_chart(label_counts)
 
 # Supervised model report
@@ -97,7 +90,11 @@ sig = di.get("Signal Summary", {})
 c1, c2, c3, c4 = st.columns(4)
 c1.metric("Anomaly Rate", sig.get("Anomaly Rate", "N/A"))
 c2.metric("High-Risk Label Rate", sig.get("High-Risk Event %", "N/A"))
-st.caption(metrics.get("supervised_evaluation", {}).get("interpretation", "Label provenance is unverified."))
+st.caption(
+    metrics.get("supervised_evaluation", {}).get(
+        "interpretation", "Label provenance is unverified."
+    )
+)
 c3.metric("Baseline Rate", sig.get("Baseline Flag Rate", "N/A"))
 c4.metric("Severity", di.get("Severity", "N/A"))
 st.metric("Estimated Exposure", view["Estimated Exposure"])
@@ -113,7 +110,9 @@ with st.expander("🧾 Pipeline Metadata (audit trail)"):
     if meta:
         st.json(meta)
     else:
-        st.info("run_metadata not present — re-run the pipeline to capture an audit trail.")
+        st.info(
+            "run_metadata not present — re-run the pipeline to capture an audit trail."
+        )
 
 # Feature dataframe
 with st.expander("📋 Engineered Features DataFrame"):

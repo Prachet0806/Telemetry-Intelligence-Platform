@@ -12,7 +12,7 @@ RESOURCE_TYPES = ["iam_role", "s3_bucket", "ec2_instance"]
 ACTIONS = {
     "auth": ["Login", "Logout"],
     "iam_change": ["AttachPolicy", "DetachPolicy", "CreateRole"],
-    "api_call": ["StartInstance", "StopInstance", "ListBuckets"]
+    "api_call": ["StartInstance", "StopInstance", "ListBuckets"],
 }
 
 
@@ -26,11 +26,13 @@ def choose_actor(rng: random.Random) -> str:
     return rng.choices(
         ACTOR_TYPES,
         weights=[0.75, 0.25],  # humans more common
-        k=1
+        k=1,
     )[0]
 
 
-def _observable_score(event_type, actor_type, policy_scope, resource_count, hour) -> int:
+def _observable_score(
+    event_type, actor_type, policy_scope, resource_count, hour
+) -> int:
     """Risk evidence visible in the exported event fields."""
     score = 0
 
@@ -55,7 +57,11 @@ def _actor_pool(rng: random.Random, size: int = 500) -> dict[str, float]:
     which is what makes the downstream supervised-learning problem genuine
     rather than a lookup of a deterministic formula.
     """
-    return {f"{a}_{i}": rng.random() for i in range(1, size + 1) for a in ("human", "service")}
+    return {
+        f"{a}_{i}": rng.random()
+        for i in range(1, size + 1)
+        for a in ("human", "service")
+    }
 
 
 def assign_risk(
@@ -75,7 +81,9 @@ def assign_risk(
     can therefore receive different labels, so no classifier can reach 100%
     by construction -- evaluation metrics reflect real signal, not leakage.
     """
-    score = _observable_score(event_type, actor_type, policy_scope, resource_count, hour)
+    score = _observable_score(
+        event_type, actor_type, policy_scope, resource_count, hour
+    )
 
     p_high = min(0.01 + 0.03 * score + 0.12 * latent_propensity, 0.90)
     p_medium = min(0.08 + 0.04 * score, max(0.90 - p_high, 0.0))
@@ -97,14 +105,11 @@ def generate_event(
     actor_type = choose_actor(rng)
     action = rng.choice(ACTIONS[event_type])
     policy_scope = rng.choices(
-        ["read", "write", "admin"],
-        weights=[0.6, 0.3, 0.1],
-        k=1
+        ["read", "write", "admin"], weights=[0.6, 0.3, 0.1], k=1
     )[0]
 
     resource_count = max(0, min(1000, int(rng.gauss(5, 6))))
-    if resource_count < 1:
-        resource_count = 1
+    resource_count = max(resource_count, 1)
     hour = rng.randint(0, 23)
     actor_id = f"{actor_type}_{rng.randint(1, 500)}"
     latent = actor_propensity.get(actor_id, rng.random())
@@ -115,19 +120,24 @@ def generate_event(
         "event_type": event_type,
         "actor_type": actor_type,
         "actor_id": actor_id,
-        "source_ip": f"192.168.{rng.randint(0,255)}.{rng.randint(0,255)}",
+        "source_ip": f"192.168.{rng.randint(0, 255)}.{rng.randint(0, 255)}",
         "region": rng.choice(REGIONS),
         "resource_type": rng.choice(RESOURCE_TYPES),
         "action": action,
         "risk_level": assign_risk(
-            event_type, actor_type, policy_scope, resource_count, hour,
-            latent_propensity=latent, rng=rng,
+            event_type,
+            actor_type,
+            policy_scope,
+            resource_count,
+            hour,
+            latent_propensity=latent,
+            rng=rng,
         ),
         "metadata": {
             "policy_scope": policy_scope,
             "resource_count": resource_count,
-            "login_success": rng.random() > 0.05
-        }
+            "login_success": rng.random() > 0.05,
+        },
     }
 
 
@@ -173,6 +183,7 @@ def generate_dataset(
                 e["region"] = "eu-west-1"
 
     import os
+
     if n_events <= 0:
         raise ValueError("n_events must be a positive integer")
     os.makedirs(os.path.dirname(output_path) or ".", exist_ok=True)
@@ -188,12 +199,21 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description="Generate mock telemetry.")
     parser.add_argument("--n-events", type=int, default=10000)
     parser.add_argument("--output-path", default="data/raw/telemetry_logs.json")
-    parser.add_argument("--seed", type=int, default=None,
-                        help="RNG seed for reproducible datasets.")
-    parser.add_argument("--now", type=str, default=None,
-                        help="Anchor ISO timestamp (e.g. 2026-01-01T00:00:00Z) for reproducible timestamps.")
-    parser.add_argument("--scenario", type=str, default="baseline",
-                        choices=["baseline", "attack", "drift", "spike"])
+    parser.add_argument(
+        "--seed", type=int, default=None, help="RNG seed for reproducible datasets."
+    )
+    parser.add_argument(
+        "--now",
+        type=str,
+        default=None,
+        help="Anchor ISO timestamp (e.g. 2026-01-01T00:00:00Z) for reproducible timestamps.",
+    )
+    parser.add_argument(
+        "--scenario",
+        type=str,
+        default="baseline",
+        choices=["baseline", "attack", "drift", "spike"],
+    )
     args = parser.parse_args()
 
     anchor = None

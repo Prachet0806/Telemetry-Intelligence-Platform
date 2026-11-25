@@ -1,7 +1,7 @@
 # dashboard/components/metrics_table.py
 
-import streamlit as st
 import pandas as pd
+import streamlit as st
 
 
 def _fmt_rate(value) -> str:
@@ -110,4 +110,6 @@ def render_baseline_comparison(metrics: dict) -> None:
         t2.metric("Best F1", _fmt_score(sel.get("best_f1")))
         t3.metric("Best Precision", _fmt_score(sel.get("best_precision")))
         t4.metric("Best Recall", _fmt_score(sel.get("best_recall")))
-        st.caption(f"PR-AUC: {_fmt_score(sel.get('pr_auc'))} (advisory — edit threshold in code/config, not auto-applied)")
+        st.caption(
+            f"PR-AUC: {_fmt_score(sel.get('pr_auc'))} (advisory — edit threshold in code/config, not auto-applied)"
+        )

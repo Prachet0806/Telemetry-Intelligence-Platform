@@ -38,7 +38,11 @@ def train_unsupervised_model(
     if isinstance(X, pd.DataFrame) and "label_high_risk" in X.columns:
         raise ValueError("X must not contain the 'label_high_risk' label column")
 
-    X_arr = X.to_numpy(dtype=float) if isinstance(X, pd.DataFrame) else np.asarray(X, dtype=float)
+    X_arr = (
+        X.to_numpy(dtype=float)
+        if isinstance(X, pd.DataFrame)
+        else np.asarray(X, dtype=float)
+    )
     if X_arr.size == 0:
         raise ValueError("X is empty")
     if not np.isfinite(X_arr).all():
@@ -55,7 +59,9 @@ def train_unsupervised_model(
         split_at = max(1, min(n - 1, int(n * 0.7)))
         idx_train, idx_eval = np.asarray(order[:split_at]), np.asarray(order[split_at:])
         if len(idx_eval) == 0:
-            raise ValueError("At least two events are required for chronological anomaly scoring")
+            raise ValueError(
+                "At least two events are required for chronological anomaly scoring"
+            )
         X_train = X_arr[idx_train]
     elif n >= 10:
         idx_train, idx_eval = train_test_split(

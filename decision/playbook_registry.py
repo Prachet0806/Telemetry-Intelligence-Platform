@@ -1,6 +1,7 @@
 # decision/playbook_registry.py
 
 from __future__ import annotations
+
 from functools import lru_cache
 from pathlib import Path
 
@@ -27,7 +28,12 @@ def _normalize_severity(severity: str) -> str:
     if not isinstance(severity, str) or not severity.strip():
         raise ValueError(f"severity must be a non-empty string, got {severity!r}")
     key = severity.strip().lower()
-    mapping = {"critical": "Critical", "high": "High", "moderate": "Moderate", "low": "Low"}
+    mapping = {
+        "critical": "Critical",
+        "high": "High",
+        "moderate": "Moderate",
+        "low": "Low",
+    }
     if key not in mapping:
         raise ValueError(
             f"Unknown severity tier {severity!r}; expected one of {sorted(mapping.values())}"
@@ -57,10 +63,18 @@ def get_enriched_actions(severity: str) -> list[dict]:
     enriched = []
     for i, a in enumerate(actions, 1):
         if isinstance(a, str):
-            enriched.append({"id": f"{norm[:3].upper()}-{i}", "title": a,
-                             "owner": "on-call", "priority": "P2" if norm in ("Critical", "High") else "P3",
-                             "sla_hours": 1 if norm == "Critical" else (4 if norm == "High" else 24),
-                             "depends_on": []})
+            enriched.append(
+                {
+                    "id": f"{norm[:3].upper()}-{i}",
+                    "title": a,
+                    "owner": "on-call",
+                    "priority": "P2" if norm in ("Critical", "High") else "P3",
+                    "sla_hours": 1
+                    if norm == "Critical"
+                    else (4 if norm == "High" else 24),
+                    "depends_on": [],
+                }
+            )
         elif isinstance(a, dict):
             a = dict(a)
             a.setdefault("id", f"{norm[:3].upper()}-{i}")
@@ -90,7 +104,9 @@ def get_enriched_actions(severity: str) -> list[dict]:
             raise ValueError(f"depends_on for {action_id!r} must be a list")
         for dep in dependencies:
             if dep not in by_id:
-                raise ValueError(f"Unknown dependency {dep!r} referenced by {action_id!r}")
+                raise ValueError(
+                    f"Unknown dependency {dep!r} referenced by {action_id!r}"
+                )
             visit(dep)
         stack.pop()
         state[action_id] = 2

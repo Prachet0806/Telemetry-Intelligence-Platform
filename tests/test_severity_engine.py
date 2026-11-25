@@ -1,5 +1,3 @@
-import json
-
 from decision.severity_engine import determine_severity
 from tests.conftest import make_ctx
 

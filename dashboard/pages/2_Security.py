@@ -12,16 +12,12 @@ PROJECT_ROOT = Path(__file__).resolve().parents[2]
 if str(PROJECT_ROOT) not in sys.path:
     sys.path.insert(0, str(PROJECT_ROOT))
 
-from reporting.stakeholder_views import build_context_from_brief, security_view
 from dashboard.auth import require_page
 from reporting.run_store import latest_run_dir
+from reporting.stakeholder_views import build_context_from_brief, security_view
 
 st.set_page_config(page_title="Security | Decision Intelligence", layout="wide")
 require_page(st, "Security")
-
-# ---------------------------------------------------------------------------
-# Load data
-# ---------------------------------------------------------------------------
 
 RUN_DIR = latest_run_dir(PROJECT_ROOT / "data" / "processed")
 METRICS_PATH = RUN_DIR / "metrics.json"
@@ -51,10 +47,6 @@ ctx = build_context_from_brief(di, metrics)
 
 view = security_view(di, ctx, metrics)
 
-# ---------------------------------------------------------------------------
-# Render
-# ---------------------------------------------------------------------------
-
 st.title(view["page_title"])
 st.caption(view["page_caption"])
 st.divider()
@@ -64,7 +56,9 @@ st.subheader("🔍 Detection Signals")
 c1, c2, c3, c4 = st.columns(4)
 c1.metric("Anomaly Rate", f"{view['Anomaly Rate']:.1%}")
 c2.metric("Events Labeled High Risk", f"{view['High-Risk Event %']:.1f}%")
-st.caption(di.get("High-Risk Label Basis", "Independent label review is not established."))
+st.caption(
+    di.get("High-Risk Label Basis", "Independent label review is not established.")
+)
 c3.metric("Baseline Flag Rate", f"{view['Baseline Flag Rate']:.1%}")
 c4.metric("Severity", view["Severity"])
 
@@ -95,11 +89,15 @@ if sup:
     ]
     if rows:
         report_df = pd.DataFrame(rows).set_index("Class")
-        st.dataframe(report_df.style.format("{:.3f}", na_rep="—"), use_container_width=True)
+        st.dataframe(
+            report_df.style.format("{:.3f}", na_rep="—"), use_container_width=True
+        )
     else:
         st.json(sup)
 else:
-    st.info("Supervised model not available — insufficient label variety in training data.")
+    st.info(
+        "Supervised model not available — insufficient label variety in training data."
+    )
 
 # Baseline vs Supervised comparison
 st.divider()
@@ -129,7 +127,9 @@ if df[selected_feature].nunique() > 20:
         st.bar_chart(df[selected_feature].value_counts())
     else:
         hist_df = hist.value_counts().sort_index()
-        hist_df.index = [f"{bins[i]:.1f}–{bins[i+1]:.1f}" for i in range(len(bins) - 1)]
+        hist_df.index = [
+            f"{bins[i]:.1f}–{bins[i + 1]:.1f}" for i in range(len(bins) - 1)
+        ]
         st.bar_chart(hist_df)
 else:
     st.bar_chart(df[selected_feature].value_counts())

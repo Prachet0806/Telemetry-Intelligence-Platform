@@ -26,6 +26,7 @@ class EventLimitExceeded(ValueError):
 def pd_to_ms(v) -> float:
     """Parse ISO str / datetime to epoch ms."""
     from datetime import datetime as _dt
+
     if isinstance(v, (int, float)):
         return float(v)
     if isinstance(v, str):
@@ -103,7 +104,9 @@ def fetch_cloudwatch_events(
         logger.warning("Invalid log_group %r — using local fallback.", log_group)
         return []
     if not isinstance(lookback_hours, (int, float)) or lookback_hours <= 0:
-        logger.warning("Invalid lookback_hours %r — using local fallback.", lookback_hours)
+        logger.warning(
+            "Invalid lookback_hours %r — using local fallback.", lookback_hours
+        )
         return []
     if not isinstance(max_events, (int, float)) or int(max_events) <= 0:
         logger.warning("Invalid max_events %r — using local fallback.", max_events)
@@ -118,7 +121,8 @@ def fetch_cloudwatch_events(
         client = session.client("logs")
 
         start_ms = int(
-            (datetime.now(timezone.utc) - timedelta(hours=lookback_hours)).timestamp() * 1000
+            (datetime.now(timezone.utc) - timedelta(hours=lookback_hours)).timestamp()
+            * 1000
         )
         end_ms = int(datetime.now(timezone.utc).timestamp() * 1000)
         # Incremental watermark override (#2): explicit window wins over lookback
@@ -142,7 +146,9 @@ def fetch_cloudwatch_events(
 
         logger.info(
             "Fetching CloudWatch events from '%s' (last %d hours, max %d)...",
-            log_group, lookback_hours, max_events,
+            log_group,
+            lookback_hours,
+            max_events,
         )
 
         # Paginate through results (break on repeated tokens; backoff on throttle)
@@ -163,7 +169,9 @@ def fetch_cloudwatch_events(
                     continue
                 raise
             for log_event in resp.get("events", []):
-                message = log_event.get("message") if isinstance(log_event, dict) else None
+                message = (
+                    log_event.get("message") if isinstance(log_event, dict) else None
+                )
                 if not isinstance(message, str):
                     continue
                 try:
@@ -217,5 +225,9 @@ def fetch_cloudwatch_events(
         raise
     except Exception as exc:
         # Covers: NoCredentialsError, ClientError, EndpointResolutionError, etc.
-        logger.warning("CloudWatch fetch failed (%s: %s). Using local fallback.", type(exc).__name__, exc)
+        logger.warning(
+            "CloudWatch fetch failed (%s: %s). Using local fallback.",
+            type(exc).__name__,
+            exc,
+        )
         return []

@@ -19,7 +19,7 @@ import time
 import urllib.request
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any, Dict
+from typing import Any
 
 import yaml
 
@@ -80,7 +80,12 @@ def should_alert(severity: str, cfg: dict | None = None) -> bool:
     return _SEVERITY_RANK.get(severity, 0) >= _SEVERITY_RANK.get(min_severity, 3)
 
 
-_PAGERDUTY_SEVERITY = {"Critical": "critical", "High": "error", "Moderate": "warning", "Low": "info"}
+_PAGERDUTY_SEVERITY = {
+    "Critical": "critical",
+    "High": "error",
+    "Moderate": "warning",
+    "Low": "info",
+}
 
 
 def _redact_url(url: str) -> str:
@@ -88,7 +93,7 @@ def _redact_url(url: str) -> str:
     if not isinstance(url, str) or not url:
         return "<no-url>"
     try:
-        from urllib.parse import urlsplit, urlunsplit
+        from urllib.parse import urlsplit
 
         parts = urlsplit(url)
         host = parts.hostname or ""
@@ -118,7 +123,8 @@ def _is_url_allowed(url: str) -> bool:
         return False
     try:
         addresses = socket.getaddrinfo(
-            host, parts.port or (443 if parts.scheme == "https" else 80),
+            host,
+            parts.port or (443 if parts.scheme == "https" else 80),
             type=socket.SOCK_STREAM,
         )
         ips = {ipaddress.ip_address(item[4][0]) for item in addresses}
@@ -127,7 +133,7 @@ def _is_url_allowed(url: str) -> bool:
         return False
 
 
-def _build_payload(brief: dict, fmt: str, cfg: dict | None = None) -> Dict[str, Any]:
+def _build_payload(brief: dict, fmt: str, cfg: dict | None = None) -> dict[str, Any]:
     """Construct the webhook payload in the requested format."""
     severity = brief.get("Severity", "Low")
     exposure = brief.get("Estimated Financial Exposure", "N/A")
@@ -138,7 +144,9 @@ def _build_payload(brief: dict, fmt: str, cfg: dict | None = None) -> Dict[str, 
 
     common = {
         "severity": severity,
-        "estimated_financial_exposure": brief.get("Estimated Financial Exposure Raw", exposure),
+        "estimated_financial_exposure": brief.get(
+            "Estimated Financial Exposure Raw", exposure
+        ),
         "summary": summary,
         "recommended_actions": actions,
         "confidence": confidence,
@@ -160,21 +168,41 @@ def _build_payload(brief: dict, fmt: str, cfg: dict | None = None) -> Dict[str, 
         # MS Teams expects a card structure
         return {
             "type": "message",
-            "attachments": [{
-                "contentType": "application/vnd.microsoft.card.adaptive",
-                "content": {
-                    "$schema": "http://adaptivecards.io/schemas/adaptive-card.json",
-                    "type": "AdaptiveCard",
-                    "version": "1.4",
-                    "body": [
-                        {"type": "TextBlock", "text": f"🚨 Decision Intelligence Alert — {severity}", "weight": "Bolder", "size": "Medium"},
-                        {"type": "TextBlock", "text": f"**Exposure:** {exposure}", "wrap": True},
-                        {"type": "TextBlock", "text": summary, "wrap": True},
-                        {"type": "TextBlock", "text": f"**Actions:**\n" + "\n".join(f"• {a}" for a in actions), "wrap": True},
-                        {"type": "TextBlock", "text": f"Confidence: {confidence}", "isSubtle": True},
-                    ],
-                },
-            }],
+            "attachments": [
+                {
+                    "contentType": "application/vnd.microsoft.card.adaptive",
+                    "content": {
+                        "$schema": "http://adaptivecards.io/schemas/adaptive-card.json",
+                        "type": "AdaptiveCard",
+                        "version": "1.4",
+                        "body": [
+                            {
+                                "type": "TextBlock",
+                                "text": f"🚨 Decision Intelligence Alert — {severity}",
+                                "weight": "Bolder",
+                                "size": "Medium",
+                            },
+                            {
+                                "type": "TextBlock",
+                                "text": f"**Exposure:** {exposure}",
+                                "wrap": True,
+                            },
+                            {"type": "TextBlock", "text": summary, "wrap": True},
+                            {
+                                "type": "TextBlock",
+                                "text": "**Actions:**\n"
+                                + "\n".join(f"• {a}" for a in actions),
+                                "wrap": True,
+                            },
+                            {
+                                "type": "TextBlock",
+                                "text": f"Confidence: {confidence}",
+                                "isSubtle": True,
+                            },
+                        ],
+                    },
+                }
+            ],
         }
     if fmt == "pagerduty":
         # PagerDuty Events API v2 format (v2 only accepts
@@ -194,8 +222,9 @@ def _build_payload(brief: dict, fmt: str, cfg: dict | None = None) -> Dict[str, 
     return common
 
 
-def send_severity_alert(brief: dict, cfg: dict | None = None,
-                        idempotency_key: str | None = None) -> bool:
+def send_severity_alert(
+    brief: dict, cfg: dict | None = None, idempotency_key: str | None = None
+) -> bool:
     """
     Dispatch an alert for the given decision brief if the severity warrants it.
 
@@ -247,6 +276,7 @@ def send_severity_alert(brief: dict, cfg: dict | None = None,
                 },
                 method="POST",
             )
+
             class _NoRedirect(urllib.request.HTTPRedirectHandler):
                 def redirect_request(self, req, fp, code, msg, headers, newurl):
                     return None
@@ -262,13 +292,20 @@ def send_severity_alert(brief: dict, cfg: dict | None = None,
                 raise OSError(f"webhook returned HTTP {status}")
             logger.info(
                 "[ALERT] Severity %s alert dispatched to webhook (HTTP %d, attempt %d/%d).",
-                severity, status, attempt, attempts,
+                severity,
+                status,
+                attempt,
+                attempts,
             )
             return True
         except Exception as exc:
             logger.warning(
                 "[ALERT] Attempt %d/%d failed for %s alert: %s (%s).",
-                attempt, attempts, severity, type(exc).__name__, exc,
+                attempt,
+                attempts,
+                severity,
+                type(exc).__name__,
+                exc,
             )
             if attempt < attempts:
                 time.sleep(backoff * attempt)  # linear backoff
@@ -276,6 +313,8 @@ def send_severity_alert(brief: dict, cfg: dict | None = None,
 
     logger.error(
         "[ALERT] All %d attempts failed for %s alert to %s.",
-        attempts, severity, _redact_url(url),
+        attempts,
+        severity,
+        _redact_url(url),
     )
     return False

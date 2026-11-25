@@ -11,16 +11,11 @@ from __future__ import annotations
 
 from decision.decision_context import DecisionContext
 
-
-# ---------------------------------------------------------------------------
-# Single source of truth for urgency windows
-# ---------------------------------------------------------------------------
-
 _URGENCY_MAP = {
     "Critical": "⏰ Immediate (< 1 hour)",
-    "High":     "🕐 Urgent (< 4 hours)",
+    "High": "🕐 Urgent (< 4 hours)",
     "Moderate": "🗓️ Scheduled (< 24 hours)",
-    "Low":      "✅ Routine (next business day)",
+    "Low": "✅ Routine (next business day)",
 }
 
 
@@ -76,13 +71,18 @@ def _raw_signals(brief: dict) -> dict:
     """Prefer machine-readable Signal Summary Raw; fall back to parsing strings."""
     raw = brief.get("Signal Summary Raw") or {}
     sig = brief.get("Signal Summary", {}) or {}
+
     def _num(key, default=None):
         v = raw.get(key, None)
         return default if v is None else v
+
     return {
-        "anomaly_rate": _num("anomaly_rate", _parse_percent(sig.get("Anomaly Rate", 0))),
+        "anomaly_rate": _num(
+            "anomaly_rate", _parse_percent(sig.get("Anomaly Rate", 0))
+        ),
         "high_risk_percentage": _num(
-            "high_risk_percentage", _parse_high_risk_pct(sig.get("High-Risk Event %", 0))
+            "high_risk_percentage",
+            _parse_high_risk_pct(sig.get("High-Risk Event %", 0)),
         ),
         "baseline_flag_rate": _num(
             "baseline_flag_rate", _parse_percent(sig.get("Baseline Flag Rate", 0))
@@ -92,10 +92,6 @@ def _raw_signals(brief: dict) -> dict:
         "supervised_recall": _num("supervised_recall"),
     }
 
-
-# ---------------------------------------------------------------------------
-# View adapters
-# ---------------------------------------------------------------------------
 
 def build_context_from_brief(brief: dict, metrics: dict) -> DecisionContext:
     """Rebuild a DecisionContext from a persisted brief + metrics.
@@ -128,6 +124,7 @@ def build_context_from_brief(brief: dict, metrics: dict) -> DecisionContext:
         supervised_recall=raw["supervised_recall"],
     )
 
+
 def executive_view(brief: dict) -> dict:
     """
     Board-level view — business risk, financial exposure, top actions.
@@ -139,7 +136,9 @@ def executive_view(brief: dict) -> dict:
         "page_caption": "Enterprise risk posture, estimated financial exposure, and strategic recommendations.",
         "Enterprise Risk Level": brief.get("Severity", "Low"),
         "Risk Summary": brief.get("Executive Summary", ""),
-        "Estimated Financial Exposure": brief.get("Estimated Financial Exposure", "N/A"),
+        "Estimated Financial Exposure": brief.get(
+            "Estimated Financial Exposure", "N/A"
+        ),
         "Exposure Range": brief.get("Estimated Financial Exposure Range", "N/A"),
         "Impact Breakdown": brief.get("Impact Breakdown", {}),
         "Top Recommendations": list(actions)[:3],
@@ -211,13 +210,10 @@ def technical_view(brief: dict, ctx: DecisionContext, metrics: dict) -> dict:
     }
 
 
-# ---------------------------------------------------------------------------
-# Helpers for rendering common elements
-# ---------------------------------------------------------------------------
-
 def render_common_header(view: dict) -> None:
     """Render the standard title + caption + divider used by all pages."""
     import streamlit as st
+
     st.title(view["page_title"])
     st.caption(view["page_caption"])
     st.divider()
@@ -226,6 +222,7 @@ def render_common_header(view: dict) -> None:
 def render_signal_summary(signals: dict) -> None:
     """Render the 4-column signal summary used by Operations/Executive/Technical."""
     import streamlit as st
+
     c1, c2, c3, c4 = st.columns(4)
     c1.metric("Anomaly Rate", signals.get("Anomaly Rate", "N/A"))
     c2.metric("High-Risk Events", signals.get("High-Risk Event %", "N/A"))
@@ -236,5 +233,6 @@ def render_signal_summary(signals: dict) -> None:
 def render_confidence(confidence: str) -> None:
     """Render the confidence caption."""
     import streamlit as st
+
     st.divider()
     st.caption(f"**Confidence:** {confidence}")

@@ -1,5 +1,6 @@
 # dashboard/pages/5_History.py
 """Historical dashboards (#17): time-series of severity, exposure, anomaly rate."""
+
 import json
 import sys
 from pathlib import Path
@@ -18,7 +19,8 @@ require_page(st, "History")
 st.title("History & Trends")
 
 try:
-    from reporting.history_store import list_runs, get_brief
+    from reporting.history_store import get_brief, list_runs
+
     runs = list_runs(limit=100)
 except Exception as exc:
     st.error(f"History unavailable: {exc}")
@@ -39,6 +41,8 @@ if sel:
     csv_path = latest_artifact_path("metrics.json", PROJECT_ROOT / "data" / "processed")
     try:
         m = json.loads(csv_path.read_text(encoding="utf-8"))
-        st.download_button("Download latest metrics.json", json.dumps(m, indent=2), "metrics.json")
+        st.download_button(
+            "Download latest metrics.json", json.dumps(m, indent=2), "metrics.json"
+        )
     except Exception:
         pass

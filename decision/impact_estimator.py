@@ -1,6 +1,7 @@
 # decision/impact_estimator.py
 
 from __future__ import annotations
+
 from functools import lru_cache
 from pathlib import Path
 
@@ -84,9 +85,8 @@ def estimate_impact_detailed(
         contributions["volume"] = mults["large_event_multiplier"]
 
     # Admin scope multiplier (elevated privileged-activity rate)
-    if (
-        ctx.admin_scope_rate is not None
-        and ctx.admin_scope_rate > mults.get("admin_scope_threshold", 0)
+    if ctx.admin_scope_rate is not None and ctx.admin_scope_rate > mults.get(
+        "admin_scope_threshold", 0
     ):
         cost *= mults["admin_scope_multiplier"]
         contributions["admin_scope"] = mults["admin_scope_multiplier"]
@@ -101,6 +101,7 @@ def estimate_impact_detailed(
         raise ValueError("sensitivity_pct must be in [0, 1]")
     low = round(point * (1 - sens), 2)
     high = round(point * (1 + sens), 2)
+
     # Pro-rate point across categories/regions when shares provided
     def _prorate(shares: dict | None) -> dict:
         if not shares:
@@ -110,7 +111,12 @@ def estimate_impact_detailed(
         if tot <= 0:
             return {}
         return {k: round(point * v / tot, 2) for k, v in normalized.items()}
-    return {"point": point, "low": low, "high": high,
-            "contributions": contributions,
-            "by_category": _prorate(by_category),
-            "by_region": _prorate(by_region)}
+
+    return {
+        "point": point,
+        "low": low,
+        "high": high,
+        "contributions": contributions,
+        "by_category": _prorate(by_category),
+        "by_region": _prorate(by_region),
+    }

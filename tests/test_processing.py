@@ -12,6 +12,7 @@ def test_baseline_rules_flag_conditions(events_df):
 
 def test_baseline_rules_quiet_row():
     import pandas as pd
+
     from tests.conftest import make_valid_event
 
     df = pd.json_normalize([make_valid_event()])
@@ -23,10 +24,19 @@ def test_engineer_features_shape_and_label(events_df):
     feats = engineer_features(events_df)
 
     expected = {
-        "hour", "day_of_week", "is_off_hours", "is_service_actor",
-        "is_iam_event", "resource_count", "is_admin_scope", "label_high_risk",
+        "hour",
+        "day_of_week",
+        "is_off_hours",
+        "is_service_actor",
+        "is_iam_event",
+        "resource_count",
+        "is_admin_scope",
+        "label_high_risk",
     }
     assert expected.issubset(set(feats.columns))
     assert len(feats) == len(events_df)
     assert set(feats["label_high_risk"].unique()).issubset({0, 1})
-    assert (feats["is_admin_scope"] == (events_df["metadata.policy_scope"] == "admin").astype(int)).all()
+    assert (
+        feats["is_admin_scope"]
+        == (events_df["metadata.policy_scope"] == "admin").astype(int)
+    ).all()

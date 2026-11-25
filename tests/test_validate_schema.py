@@ -8,9 +8,16 @@ def test_valid_event_passes():
     validate_event(make_valid_event())
 
 
-@pytest.mark.parametrize("missing", [
-    "event_id", "timestamp", "event_type", "actor_type", "metadata",
-])
+@pytest.mark.parametrize(
+    "missing",
+    [
+        "event_id",
+        "timestamp",
+        "event_type",
+        "actor_type",
+        "metadata",
+    ],
+)
 def test_missing_field_rejected(missing):
     event = make_valid_event()
     del event[missing]
@@ -40,6 +47,7 @@ def test_missing_metadata_field_rejected():
 
 
 # --- New enum / timestamp / bool checks ---
+
 
 @pytest.mark.parametrize("bad_type", ["hack", "phish", "sql_injection"])
 def test_invalid_event_type_rejected(bad_type):

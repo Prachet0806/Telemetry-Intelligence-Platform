@@ -1,6 +1,7 @@
 # decision/severity_engine.py
 
 from __future__ import annotations
+
 from functools import lru_cache
 from pathlib import Path
 
@@ -8,7 +9,9 @@ import yaml
 
 from decision.decision_context import DecisionContext
 
-_CONFIG_PATH = Path(__file__).resolve().parents[1] / "config" / "severity_thresholds.yaml"
+_CONFIG_PATH = (
+    Path(__file__).resolve().parents[1] / "config" / "severity_thresholds.yaml"
+)
 _WEIGHTS_PATH = Path(__file__).resolve().parents[1] / "config" / "severity_weights.yaml"
 
 
@@ -30,7 +33,9 @@ def _load_thresholds() -> dict:
         with open(_CONFIG_PATH, "r", encoding="utf-8") as f:
             data = yaml.safe_load(f)
     except (OSError, yaml.YAMLError) as exc:
-        raise ValueError(f"[CONFIG] severity_thresholds.yaml unreadable: {exc}") from exc
+        raise ValueError(
+            f"[CONFIG] severity_thresholds.yaml unreadable: {exc}"
+        ) from exc
     if not isinstance(data, dict) or "thresholds" not in data:
         raise ValueError("[CONFIG] severity_thresholds.yaml: missing 'thresholds' key")
     return data["thresholds"]
@@ -61,7 +66,7 @@ def score_severity(ctx: DecisionContext) -> dict:
     """
     ctx.validate_ranges()
     cfg = _load_weights()
-    weights = (cfg.get("weights") or {})
+    weights = cfg.get("weights") or {}
     w_hr = float(weights.get("high_risk_percentage", 0.35))
     w_an = float(weights.get("anomaly_rate", 0.25))
     w_ad = float(weights.get("admin_scope_rate", 0.25))
@@ -72,10 +77,11 @@ def score_severity(ctx: DecisionContext) -> dict:
     c_ad = w_ad * float(ctx.admin_scope_rate or 0.0)
     c_bl = w_bl * float(ctx.baseline_flag_rate)
     import math
+
     vol_ref = float(cfg.get("volume_reference", 10000) or 10000)
     vol_bonus = float(cfg.get("volume_max_bonus", 5.0) or 0.0)
     bonus = 0.0
-    if ctx.total_events > vol_ref and vol_ref > 0:
+    if ctx.total_events > vol_ref > 0:
         bonus = min(vol_bonus, vol_bonus * math.log10(ctx.total_events / vol_ref + 1))
     score = (c_hr + c_an + c_ad + c_bl) / total_w * 100.0 + bonus
     score = round(max(0.0, min(100.0, score)), 2)
@@ -90,12 +96,17 @@ def score_severity(ctx: DecisionContext) -> dict:
         tier = "High"
     elif score >= b_mod:
         tier = "Moderate"
-    return {"score": score, "tier": tier,
-            "contributions": {"high_risk_percentage": round(c_hr / total_w * 100, 2),
-                              "anomaly_rate": round(c_an / total_w * 100, 2),
-                              "admin_scope_rate": round(c_ad / total_w * 100, 2),
-                              "baseline_flag_rate": round(c_bl / total_w * 100, 2),
-                              "volume_bonus": round(bonus, 2)}}
+    return {
+        "score": score,
+        "tier": tier,
+        "contributions": {
+            "high_risk_percentage": round(c_hr / total_w * 100, 2),
+            "anomaly_rate": round(c_an / total_w * 100, 2),
+            "admin_scope_rate": round(c_ad / total_w * 100, 2),
+            "baseline_flag_rate": round(c_bl / total_w * 100, 2),
+            "volume_bonus": round(bonus, 2),
+        },
+    }
 
 
 def determine_severity(ctx: DecisionContext) -> str:
@@ -135,9 +146,8 @@ def determine_severity(ctx: DecisionContext) -> str:
         return "High"
 
     # Moderate: anomaly rate or sustained elevated privileged activity
-    if (
-        _above(t["moderate"], "anomaly_rate", ctx.anomaly_rate)
-        or _above(t["moderate"], "admin_scope_rate", ctx.admin_scope_rate)
+    if _above(t["moderate"], "anomaly_rate", ctx.anomaly_rate) or _above(
+        t["moderate"], "admin_scope_rate", ctx.admin_scope_rate
     ):
         return "Moderate"
 

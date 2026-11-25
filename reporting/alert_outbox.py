@@ -1,4 +1,5 @@
 """Durable, retryable webhook delivery queue keyed by immutable run ID."""
+
 from __future__ import annotations
 
 import json
@@ -7,14 +8,22 @@ import sqlite3
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
-from reporting.notifications import _load_alert_config, send_severity_alert, should_alert
+from reporting.notifications import (
+    _load_alert_config,
+    send_severity_alert,
+    should_alert,
+)
 
 _DB = Path(__file__).resolve().parents[1] / "data" / "history.db"
 _MAX_ATTEMPTS = 5
 
 
 def _connection(db_path=None):
-    path = Path(db_path) if db_path is not None else Path(os.getenv("AI_TELEMETRY_DB_PATH", str(_DB)))
+    path = (
+        Path(db_path)
+        if db_path is not None
+        else Path(os.getenv("AI_TELEMETRY_DB_PATH", str(_DB)))
+    )
     path.parent.mkdir(parents=True, exist_ok=True)
     conn = sqlite3.connect(str(path), timeout=30)
     conn.execute("PRAGMA busy_timeout=5000")

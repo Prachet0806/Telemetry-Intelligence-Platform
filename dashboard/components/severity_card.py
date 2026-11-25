@@ -3,17 +3,17 @@
 import streamlit as st
 
 _SEVERITY_COLOURS = {
-    "Critical": "#dc2626",   # red-600
-    "High":     "#ea580c",   # orange-600
-    "Moderate": "#ca8a04",   # yellow-600
-    "Low":      "#16a34a",   # green-600
+    "Critical": "#dc2626",  # red-600
+    "High": "#ea580c",  # orange-600
+    "Moderate": "#ca8a04",  # yellow-600
+    "Low": "#16a34a",  # green-600
 }
 
 _SEVERITY_ICONS = {
     "Critical": "🔴",
-    "High":     "🟠",
+    "High": "🟠",
     "Moderate": "🟡",
-    "Low":      "🟢",
+    "Low": "🟢",
 }
 
 
@@ -35,9 +35,9 @@ def render_severity_card(severity: str, show_description: bool = True) -> None:
 
     descriptions = {
         "Critical": "Immediate escalation required. Multi-signal validation indicates elevated threat.",
-        "High":     "Urgent review warranted. Elevated activity detected across key risk indicators.",
+        "High": "Urgent review warranted. Elevated activity detected across key risk indicators.",
         "Moderate": "Scheduled review recommended. Anomalous patterns observed above baseline.",
-        "Low":      "No immediate concern. Signals within expected operational range.",
+        "Low": "No immediate concern. Signals within expected operational range.",
     }
 
     st.markdown(
@@ -52,8 +52,13 @@ def render_severity_card(severity: str, show_description: bool = True) -> None:
             <div style="font-size: 1.1rem; font-weight: 700; color: {colour};">
                 {icon} Operational Risk Level: {severity.upper()}
             </div>
-            {"<div style='margin-top:6px; color:#4b5563; font-size:0.9rem;'>"
-             + descriptions.get(severity, "") + "</div>" if show_description else ""}
+            {
+            "<div style='margin-top:6px; color:#4b5563; font-size:0.9rem;'>"
+            + descriptions.get(severity, "")
+            + "</div>"
+            if show_description
+            else ""
+        }
         </div>
         """,
         unsafe_allow_html=True,

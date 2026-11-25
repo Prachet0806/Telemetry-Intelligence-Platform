@@ -71,6 +71,6 @@ def test_unsupervised_respects_contamination_and_seed():
     _, flags_c = train_unsupervised_model(X, contamination=0.25, random_state=7)
 
     rate = flags_a.mean()
-    assert 0.05 <= rate <= 0.20           # near requested contamination
-    assert (flags_a == flags_b).all()      # reproducible with same seed
-    assert flags_c.mean() > rate           # higher contamination -> more flags
+    assert 0.05 <= rate <= 0.20  # near requested contamination
+    assert (flags_a == flags_b).all()  # reproducible with same seed
+    assert flags_c.mean() > rate  # higher contamination -> more flags

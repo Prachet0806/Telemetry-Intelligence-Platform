@@ -1,5 +1,6 @@
 # reporting/history_store.py
 """Trend / history tracking (#11): SQLite persistence for per-run briefs."""
+
 from __future__ import annotations
 
 import json
@@ -47,14 +48,19 @@ def record_run(run_id: str, brief: dict, signals: dict, db_path=None) -> None:
     now = datetime.now(timezone.utc).isoformat()
     raw = signals
     with _conn(db_path) as c:
-        c.execute("INSERT OR REPLACE INTO runs VALUES(?,?,?,?,?,?,?,?)",
-                  (run_id, brief.get("Generated At", now),
-                   brief.get("Severity", "Low"),
-                   float(brief.get("Estimated Financial Exposure Raw", 0.0) or 0.0),
-                   float(raw.get("anomaly_rate", 0.0) or 0.0),
-                   float(raw.get("high_risk_percentage", 0.0) or 0.0),
-                   int(raw.get("total_events", 0) or 0),
-                   json.dumps(brief, default=str)))
+        c.execute(
+            "INSERT OR REPLACE INTO runs VALUES(?,?,?,?,?,?,?,?)",
+            (
+                run_id,
+                brief.get("Generated At", now),
+                brief.get("Severity", "Low"),
+                float(brief.get("Estimated Financial Exposure Raw", 0.0) or 0.0),
+                float(raw.get("anomaly_rate", 0.0) or 0.0),
+                float(raw.get("high_risk_percentage", 0.0) or 0.0),
+                int(raw.get("total_events", 0) or 0),
+                json.dumps(brief, default=str),
+            ),
+        )
 
 
 def list_runs(limit: int = 50, db_path=None) -> list[dict]:
@@ -63,8 +69,11 @@ def list_runs(limit: int = 50, db_path=None) -> list[dict]:
         return []
     try:
         c.row_factory = sqlite3.Row
-        rows = c.execute("SELECT run_id,timestamp,severity,exposure,anomaly_rate,high_risk_pct,total_events"
-                         " FROM runs ORDER BY timestamp DESC LIMIT ?", (limit,)).fetchall()
+        rows = c.execute(
+            "SELECT run_id,timestamp,severity,exposure,anomaly_rate,high_risk_pct,total_events"
+            " FROM runs ORDER BY timestamp DESC LIMIT ?",
+            (limit,),
+        ).fetchall()
         return [dict(r) for r in rows]
     except sqlite3.OperationalError:
         return []
@@ -78,7 +87,9 @@ def get_brief(run_id: str, db_path=None) -> dict | None:
         return None
     try:
         c.row_factory = sqlite3.Row
-        r = c.execute("SELECT brief_json FROM runs WHERE run_id=?", (run_id,)).fetchone()
+        r = c.execute(
+            "SELECT brief_json FROM runs WHERE run_id=?", (run_id,)
+        ).fetchone()
         return json.loads(r["brief_json"]) if r else None
     except sqlite3.OperationalError:
         return None
@@ -91,7 +102,9 @@ def get_watermark(source: str = "cloudwatch", db_path=None) -> str | None:
     if c is None:
         return None
     try:
-        r = c.execute("SELECT last_event_time FROM watermark WHERE source=?", (source,)).fetchone()
+        r = c.execute(
+            "SELECT last_event_time FROM watermark WHERE source=?", (source,)
+        ).fetchone()
         return r[0] if r else None
     except sqlite3.OperationalError:
         return None
@@ -121,7 +134,7 @@ def processed_event_ids(source: str, event_ids: list[str], db_path=None) -> set[
         return set()
     try:
         for start in range(0, len(event_ids), 900):
-            batch = event_ids[start:start + 900]
+            batch = event_ids[start : start + 900]
             marks = ",".join("?" for _ in batch)
             rows = c.execute(
                 f"SELECT event_id FROM source_events WHERE source=? AND event_id IN ({marks})",
@@ -149,18 +162,21 @@ def storage_status(db_path=None) -> str:
         c.close()
 
 
-def commit_ingestion_checkpoint(source: str, events: list[dict],
-                                last_event_time: str, db_path=None) -> None:
+def commit_ingestion_checkpoint(
+    source: str, events: list[dict], last_event_time: str, db_path=None
+) -> None:
     """Persist processed IDs and monotonic watermark in one SQLite transaction."""
     now = datetime.now(timezone.utc).isoformat()
     records = [
         (source, str(event["event_id"]), str(event.get("timestamp", "")), now)
-        for event in events if event.get("event_id")
+        for event in events
+        if event.get("event_id")
     ]
     with _conn(db_path) as c:
         c.executemany(
             "INSERT OR IGNORE INTO source_events(source,event_id,event_time,first_seen_at) "
-            "VALUES(?,?,?,?)", records,
+            "VALUES(?,?,?,?)",
+            records,
         )
         c.execute(
             "INSERT INTO watermark(source,last_event_time) VALUES(?,?) "

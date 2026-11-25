@@ -8,7 +8,7 @@ PROJECT_ROOT = Path(__file__).resolve().parents[1]
 if str(PROJECT_ROOT) not in sys.path:
     sys.path.insert(0, str(PROJECT_ROOT))
 
-from decision.decision_context import DecisionContext  # noqa: E402
+from decision.decision_context import DecisionContext
 
 
 def make_valid_event(
@@ -54,11 +54,13 @@ def make_ctx(**overrides) -> DecisionContext:
 @pytest.fixture
 def events_df() -> pd.DataFrame:
     rows = [
-        make_valid_event(event_id=f"evt-{i}",
-                         event_type=("iam_change" if i % 2 else "api_call"),
-                         actor_type=("service" if i % 3 == 0 else "human"),
-                         policy_scope=("admin" if i % 5 == 0 else "read"),
-                         resource_count=(30 if i % 7 == 0 else 5))
+        make_valid_event(
+            event_id=f"evt-{i}",
+            event_type=("iam_change" if i % 2 else "api_call"),
+            actor_type=("service" if i % 3 == 0 else "human"),
+            policy_scope=("admin" if i % 5 == 0 else "read"),
+            resource_count=(30 if i % 7 == 0 else 5),
+        )
         for i in range(1, 21)
     ]
     df = pd.json_normalize(rows)

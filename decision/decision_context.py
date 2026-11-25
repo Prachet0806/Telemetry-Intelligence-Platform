@@ -1,12 +1,12 @@
 # decision/decision_context.py
 
 from __future__ import annotations
+
 from dataclasses import dataclass
 
-
 # Confidence gating thresholds for the supervised signal.
-MIN_POSITIVE_SUPPORT = 30   # held-out positives needed before we trust the model
-MIN_POSITIVE_F1 = 0.60      # positive-class F1 needed for "High" confidence
+MIN_POSITIVE_SUPPORT = 30  # held-out positives needed before we trust the model
+MIN_POSITIVE_F1 = 0.60  # positive-class F1 needed for "High" confidence
 
 
 @dataclass
@@ -61,7 +61,9 @@ class DecisionContext:
     def validate_ranges(self) -> None:
         """Fail fast on unit swaps or nonsensical signal values."""
         if not 0 <= self.baseline_flag_rate <= 1:
-            raise ValueError(f"baseline_flag_rate must be in [0, 1], got {self.baseline_flag_rate}")
+            raise ValueError(
+                f"baseline_flag_rate must be in [0, 1], got {self.baseline_flag_rate}"
+            )
         if not 0 <= self.anomaly_rate <= 1:
             raise ValueError(f"anomaly_rate must be in [0, 1], got {self.anomaly_rate}")
         if not 0 <= self.high_risk_percentage <= 100:
@@ -71,7 +73,9 @@ class DecisionContext:
         if self.total_events < 0:
             raise ValueError(f"total_events must be >= 0, got {self.total_events}")
         if self.admin_scope_rate is not None and not 0 <= self.admin_scope_rate <= 1:
-            raise ValueError(f"admin_scope_rate must be in [0, 1], got {self.admin_scope_rate}")
+            raise ValueError(
+                f"admin_scope_rate must be in [0, 1], got {self.admin_scope_rate}"
+            )
 
     def confidence_label(self) -> str:
         """
