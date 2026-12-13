@@ -74,7 +74,7 @@ Plus: land or drop the uncommitted `claude-recommendation-metrics.patch`.
 
 **Demo:** live tool-call timeline from a real agent.
 
-### M2 - Policy context and detection (2 weeks)
+### M2 - Policy context and detection (2 weeks) - **done**
 
 - **Blueprint contract** (`blueprints/*.yaml`): agent -> approved tools, owner,
   version, delegation expiry. Each event records the blueprint version in force

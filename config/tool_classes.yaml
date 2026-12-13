@@ -1,0 +1,10 @@
+# Security classes of MCP tools, keyed by server id then tool name.
+# sensitive_read: returns bulk or personal data. external_write: sends data
+# outside the organisation. A read followed by a write in one execution is the
+# prompt-injection exfiltration pattern (detector AGT-005).
+tool_classes:
+  customer-db:
+    export_all_customers: [sensitive_read]
+    get_customer: [sensitive_read]
+  ticketing:
+    send_email: [external_write]

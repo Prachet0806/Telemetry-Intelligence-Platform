@@ -120,6 +120,8 @@ ai-telemetry-intelligence/
 │ ├── drift.py ← PSI/KS/label-drift vs reference_stats.json (#8)
 │ └── model_selection.py ← LR/RF/XGBoost PR-AUC CV, reporting-only (#24)
 │
+├── blueprints/ ← Per-agent approved tools, owner, delegation expiry (versioned, M2)
+├── detection/ ← Agent detectors AGT-001..007, baselines, runner (M2)
 ├── decision/ ← Decision Intelligence Layer
 │ ├── decision_context.py ← DecisionContext dataclass (signal snapshot)
 │ ├── severity_engine.py ← Cascade + weighted score_severity (#10)
@@ -230,8 +232,23 @@ python -m ingestion.mcp_proxy --server-id customer-db --agent-id claude-code \
   -- python demo/mcp_servers/customer_db.py
 ```
 
-The **Agent Activity** dashboard page shows the tool-call timeline, execution
-chains and the tool catalogue. Demo servers live in `demo/mcp_servers/` and
+### Agent detection
+
+```bash
+python -m detection.run        # evaluates only events not seen before
+```
+
+Seven detectors (catalogue and threat mapping: `docs/detection-catalogue.md`):
+five deterministic rules (unapproved tool, tool-definition drift, expired or
+revoked delegation, failed-call bursts, sensitive read followed by an external
+write) and two behavioral ones (call volume and never-seen tool sequences)
+that compare against persistent per-agent baselines in the history database
+and stay silent until warmed up. Each event is judged against the blueprint
+version in force at its own time. Findings, baseline updates and processed
+events commit in one transaction, so reruns never duplicate anything.
+
+The **Agent Activity** dashboard page shows findings, the tool-call timeline,
+execution chains and the tool catalogue. Demo servers live in `demo/mcp_servers/` and
 need no MCP SDK.
 
 ---
@@ -357,7 +374,7 @@ streamlit run dashboard/app.py
 | ** Security** | SOC / Security Eng | Detection charts, model report, feature explorer |
 | ** Executive** | C-Suite / Board | Risk level, exposure + sensitivity range chart, GenAI consulting narrative labelled with its source and an automatic consistency check |
 | **⚙ Technical** | Engineering / ML | Full metrics, PR-AUC, drift, raw JSON |
-| **Agent Activity** | Security / Engineering | Agent tool-call timeline, execution chains, tool catalogue with definition hashes |
+| **Agent Activity** | Security / Engineering | Detection findings, agent tool-call timeline, execution chains, tool catalogue with definition hashes |
 | **History** | All (RBAC-gated) | Exposure/anomaly time-series, run table, recommendation follow-through, executive-briefing quality, CSV exports, per-run brief inspector |
 
 RBAC lives in `dashboard/auth.py` + `config/roles.yaml` and is enforced before

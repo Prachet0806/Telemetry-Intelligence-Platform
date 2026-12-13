@@ -1,0 +1,11 @@
+# Thresholds for agent detectors (see docs/detection-catalogue.md).
+denied_retry_burst:
+  min_failures: 3        # failed calls by one agent ...
+  window_seconds: 60     # ... within this window
+call_rate:
+  bucket_minutes: 60
+  warmup_buckets: 24     # active buckets of history before the detector fires
+  z_threshold: 3.0
+  min_calls: 20          # ignore spikes smaller than this
+novel_sequence:
+  warmup_executions: 20  # executions of history before the detector fires

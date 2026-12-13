@@ -13,6 +13,7 @@ if str(PROJECT_ROOT) not in sys.path:
     sys.path.insert(0, str(PROJECT_ROOT))
 
 from dashboard.auth import require_page
+from detection.store import read_findings
 from ingestion.agent_events import DEFAULT_EVENTS_PATH, load_agent_events
 
 require_page(st, "Agent Activity")
@@ -48,11 +49,39 @@ agents = sorted(df["agent"].unique())
 agent = st.selectbox("Agent", agents)
 view = df[df["agent"] == agent]
 
-c1, c2, c3, c4 = st.columns(4)
+findings = [f for f in read_findings() if f["agent_id"] == agent]
+
+c1, c2, c3, c4, c5 = st.columns(5)
 c1.metric("Tool calls", len(view))
 c2.metric("Executions", view["execution"].nunique())
 c3.metric("Servers", view["server"].nunique())
 c4.metric("Failed calls", int((view["status"] != "success").sum()))
+c5.metric("Findings", len(findings))
+
+st.subheader("Findings")
+if findings:
+    st.caption("From `python -m detection.run`. Rules: docs/detection-catalogue.md.")
+    st.dataframe(
+        pd.DataFrame(
+            [
+                {
+                    "severity": f["severity"],
+                    "rule": f["rule_id"],
+                    "title": f["title"],
+                    "reason": f["reason"],
+                    "blueprint": f["blueprint_version"],
+                    "executions": len(f["execution_ids"]),
+                    "events": len(f["evidence_event_ids"]),
+                    "last_seen": f["last_seen"],
+                }
+                for f in findings
+            ]
+        ),
+        use_container_width=True,
+        hide_index=True,
+    )
+else:
+    st.caption("No findings for this agent. Run `python -m detection.run` after new traffic.")
 
 st.subheader("Tool-call timeline")
 st.altair_chart(

@@ -1,0 +1,14 @@
+# Blueprint contract for one agent: what it is approved to do.
+# Exported from GenAI IAM Governance (source of truth); TIP only reads it.
+# Versions are kept, never edited in place: each event is judged against the
+# version in force at its event_time.
+agent_id: support-agent-01
+owner: support-team-lead
+versions:
+  - version: 1
+    effective_from: "2026-01-01T00:00:00Z"
+    delegation_expires: "2027-06-30T00:00:00Z"
+    revoked_at: null
+    approved_tools:
+      customer-db: [get_customer, search_customers]
+      ticketing: [create_ticket, list_tickets]
