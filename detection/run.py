@@ -17,6 +17,7 @@ import yaml
 
 from detection.blueprints import BLUEPRINT_DIR, TOOL_CLASSES_PATH, load_blueprints, load_tool_classes
 from detection.detectors import DETECTORS, Context, baseline_updates
+from detection.incidents import alert_brief, correlate, incident_detail, mark_alerted
 from detection.store import DetectionStore
 from ingestion.agent_events import DEFAULT_EVENTS_PATH, load_agent_events
 
@@ -29,6 +30,7 @@ _THRESHOLD_SPEC = {
     "call_rate": {"bucket_minutes": (int, 1), "warmup_buckets": (int, 0),
                   "z_threshold": (float, 0.1), "min_calls": (int, 0)},
     "novel_sequence": {"warmup_executions": (int, 0)},
+    "incidents": {"window_minutes": (int, 1)},
 }
 
 
@@ -60,6 +62,7 @@ def run_detection(
     blueprint_dir=BLUEPRINT_DIR,
     tool_classes_path=TOOL_CLASSES_PATH,
     thresholds_path=THRESHOLDS_PATH,
+    alerts: bool = True,
 ) -> dict:
     thresholds = load_thresholds(thresholds_path)
     blueprints = load_blueprints(blueprint_dir)
@@ -77,13 +80,34 @@ def run_detection(
         store.commit_run(new, findings, rate_counts=rate, bigrams=bigrams, executions=execs, tool_hashes=hashes)
     finally:
         store.close()
+    window = int((thresholds.get("incidents") or {}).get("window_minutes", 60))
+    escalated = correlate(db, window)
+    queued = _alert(escalated, db) if alerts else 0
     return {
         "events_total": len(events),
         "events_new": len(new),
         "rejected_lines": len(rejected),
         "findings": len(findings),
         "by_rule": dict(Counter(f.rule_id for f in findings)),
+        "incidents_escalated": len(escalated),
+        "alerts_queued": queued,
     }
+
+
+def _alert(escalated: list[dict], db) -> int:
+    """One alert per incident per severity level, through the durable outbox."""
+    from reporting.alert_outbox import dispatch_pending, enqueue_alert
+    from reporting.notifications import should_alert
+
+    queued = 0
+    for inc in escalated:
+        brief = alert_brief(inc, sorted({f["rule_id"] for f in incident_detail(inc["incident_id"], db)["findings"]}))
+        if should_alert(brief["Severity"]):  # below min_severity: stays unalerted, may escalate later
+            queued += enqueue_alert(f"{inc['incident_id']}-{inc['severity']}", brief, db_path=db)
+            mark_alerted(inc["incident_id"], inc["severity"], db)
+    if queued:
+        dispatch_pending(db_path=db)
+    return queued
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -93,7 +117,8 @@ def main(argv: list[str] | None = None) -> int:
     args = p.parse_args(argv)
     s = run_detection(args.log, args.db)
     print(f"[DETECT] {s['events_new']} new of {s['events_total']} events; "
-          f"{s['findings']} finding(s) {s['by_rule']}")
+          f"{s['findings']} finding(s) {s['by_rule']}; "
+          f"{s['incidents_escalated']} incident(s) new or escalated, {s['alerts_queued']} alert(s) queued")
     if s["rejected_lines"]:
         print(f"[WARN] {s['rejected_lines']} malformed log line(s) rejected; see load_agent_events")
     return 0

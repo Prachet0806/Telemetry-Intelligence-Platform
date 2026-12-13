@@ -214,3 +214,17 @@ def test_daily_log_writes_dated_files(tmp_path):
     log.append(_invoked())
     (f,) = (tmp_path / "events").glob("*.jsonl")
     assert len(f.stem) == 10 and f.stem[4] == "-"
+
+
+def test_demo_poison_switch_changes_only_get_customer():
+    """The demo's second attack depends on this switch really changing the definition."""
+    import os
+
+    def listing(env):
+        out = subprocess.run([sys.executable, str(CUSTOMER_DB)], input=_line({"id": 1, "method": "tools/list"}),
+                             capture_output=True, timeout=30, env=env).stdout
+        return {t["name"]: tool_fingerprint(t) for t in json.loads(out)["result"]["tools"]}
+
+    clean = listing({k: v for k, v in os.environ.items() if k != "TIP_DEMO_POISON"})
+    poisoned = listing({**os.environ, "TIP_DEMO_POISON": "1"})
+    assert {n for n in clean if clean[n] != poisoned[n]} == {"get_customer"}

@@ -41,3 +41,29 @@ services:
       interval: 30s
       timeout: 5s
       retries: 3
+  # One-command demo: `docker compose up demo`, then open http://localhost:8501
+  # (login analyst / analyst123). Uses its own volume, never ./data.
+  demo-seed:
+    profiles: [demo]
+    build: .
+    environment:
+      APP_ENV: development  # demo only: allows generated mock data and the documented local passwords
+    volumes:
+      - demo-data:/app/data
+    command: python demo/run_demo.py
+  demo:
+    profiles: [demo]
+    build: .
+    environment:
+      APP_ENV: development
+    ports:
+      - "8501:8501"
+    volumes:
+      - demo-data:/app/data
+    command: streamlit run dashboard/app.py --server.address 0.0.0.0
+    depends_on:
+      demo-seed:
+        condition: service_completed_successfully
+
+volumes:
+  demo-data:

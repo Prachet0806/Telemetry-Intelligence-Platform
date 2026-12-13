@@ -34,9 +34,10 @@ SERVERS = {
 class McpClient:
     """Tiny line-delimited JSON-RPC client over a subprocess."""
 
-    def __init__(self, cmd: list[str]):
+    def __init__(self, cmd: list[str], env: dict | None = None):
         self.proc = subprocess.Popen(
-            cmd, cwd=ROOT, stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True, encoding="utf-8", bufsize=1
+            cmd, cwd=ROOT, stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True, encoding="utf-8", bufsize=1,
+            env=env,
         )
         self._next_id = 0
 
@@ -71,12 +72,12 @@ class McpClient:
         return self.proc.wait(timeout=10)
 
 
-def proxied(server_id: str, agent_id: str, log: str) -> McpClient:
+def proxied(server_id: str, agent_id: str, log: str, env: dict | None = None) -> McpClient:
     return McpClient([
         sys.executable, "-m", "ingestion.mcp_proxy",
         "--server-id", server_id, "--agent-id", agent_id, "--log", log,
         "--", sys.executable, str(SERVERS[server_id]),
-    ])
+    ], env=env)
 
 
 def run(executions: int, log: str, agent_id: str = "support-agent-01", seed: int = 7) -> int:

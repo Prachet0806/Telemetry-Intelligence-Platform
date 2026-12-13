@@ -115,7 +115,7 @@ This is the differentiator: most portfolio security projects never measure.
   (closes TIP-07 for the agent track).
 - CI regenerates `docs/eval-results.md`; a detection regression fails the build.
 
-### M4 - Incidents, workspace and demo (1-2 weeks)
+### M4 - Incidents, workspace and demo (1-2 weeks) - **done** (README GIF still to record)
 
 - **Incidents**: group findings by agent + time window. Two tables
   (`incidents`, `incident_findings`); reuse the triage store for status/history

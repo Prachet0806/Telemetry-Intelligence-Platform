@@ -1,8 +1,58 @@
 # Telemetry Intelligence Platform
 
-*ai-telemetry-intelligence*
+*Security observability for AI agents and cloud workloads*
 
-Turns cloud telemetry into **one decision, told four ways**: a severity tier, estimated USD exposure, and a runbook presented for Operations, Security, Executive, and Engineering. Rules and configuration make the decision, ML supports it, and nothing is auto-enforced.
+TIP sits between AI agents and the MCP tool servers they call, records what each
+agent actually does, and flags when that departs from what the agent was
+approved to do: unapproved tools, tool definitions that change after approval,
+expired authority, probing, runaway loops, and read-then-exfiltrate sequences.
+Related findings become incidents with a reconstructable evidence chain.
+
+```bash
+docker compose up demo        # then http://localhost:8501 → Agent Activity (analyst / analyst123)
+```
+
+The demo runs a support agent through two real proxied MCP servers, then
+prompt-injects it into exporting every customer record and emailing it out, and
+has a server quietly rewrite a tool's description. Both land in one incident.
+
+```mermaid
+flowchart LR
+  A[AI agent] <--> P[tip-mcp-proxy<br/>observe only] <--> S[MCP servers]
+  P --> L[(agent-1.0 events<br/>hashes, no payloads)]
+  B[Blueprints from<br/>IAM governance] --> D
+  L --> D[7 detectors<br/>rules + baselines] --> I[Incidents<br/>evidence chain, triage]
+  I --> W[Agent Security workspace]
+  I --> N[Alerts once per<br/>severity level]
+```
+
+**Measured, not claimed.** On a seeded 7-day simulation with 21 attack instances
+([full report](docs/eval-results.md), regenerated and gated in CI):
+
+| | Rules | Existing Isolation Forest |
+|---|---|---|
+| Targeted attack scenarios caught | 6 of 6, every instance | 2 of 6 (misses injection, stale authority; blind to tool changes) |
+| False alarms in the attack window | 0 per 1,000 benign calls | 21 per 1,000 |
+| Median time to detect (hourly runs) | 35–47 min | — |
+
+One scenario, approved tools used to harvest data at normal volume, is caught by
+neither and kept in the suite as a known gap. Traffic is scripted, not a live
+LLM; see [the write-up](docs/writeup.md) for what that does and doesn't show.
+
+**Design rules.** Identity comes from whoever deploys the proxy, never from the
+agent. Every event is judged against the blueprint version in force at its own
+time. Anomaly scores never authorize anything. TIP observes; enforcement belongs
+to the IAM and gateway layers. Threats and gaps: [docs/threat-model.md](docs/threat-model.md).
+Rules and framework mapping: [docs/detection-catalogue.md](docs/detection-catalogue.md).
+
+---
+
+## Cloud telemetry decision briefs
+
+The original platform turns cloud telemetry into **one decision, told four ways**:
+a severity tier, estimated USD exposure, and a runbook presented for Operations,
+Security, Executive, and Engineering. Rules and configuration make the decision,
+ML supports it, and nothing is auto-enforced.
 
 ```mermaid
 flowchart LR
@@ -17,14 +67,10 @@ flowchart LR
   D --> G[Engineering]
 ```
 
-**What's different**
-
 - **Numbers stay consistent.** Exposure is capped by severity so a Low-severity result cannot headline a high-severity loss estimate.
-- **ML claims are qualified.** Label provenance is tracked; agreement with supplied labels is not called detection accuracy. Confidence remains provisional pending independent label review, and regression tests guard label leakage.
+- **ML claims are qualified.** Label provenance is tracked; agreement with supplied labels is not called detection accuracy.
 - **Production fails closed.** Development can fall back CloudWatch → local JSON → mock; production refuses substitute input.
 - **Policy lives in YAML.** Thresholds, multipliers, and playbooks can change without code edits.
-
-**Evidence:** The README reports 70+ tests, a CI configuration gate, a deterministic 500-event offline dry run, and immutable run artifacts with an atomic `latest.json` pointer.
 
 **Not claimed:** Calibrated losses; exposure multipliers are heuristics.
 
@@ -121,7 +167,7 @@ ai-telemetry-intelligence/
 │ └── model_selection.py ← LR/RF/XGBoost PR-AUC CV, reporting-only (#24)
 │
 ├── blueprints/ ← Per-agent approved tools, owner, delegation expiry (versioned, M2)
-├── detection/ ← Agent detectors AGT-001..007, baselines, runner (M2)
+├── detection/ ← Agent detectors AGT-001..007, baselines, runner (M2), incidents (M4)
 ├── scenarios/ ← Seeded attack simulation + evaluation report and CI gate (M3)
 ├── decision/ ← Decision Intelligence Layer
 │ ├── decision_context.py ← DecisionContext dataclass (signal snapshot)
@@ -272,9 +318,24 @@ same window. Full results: [docs/eval-results.md](docs/eval-results.md).
 CI fails if any targeted scenario stops being caught or false alarms rise
 above 2 per 1,000.
 
-The **Agent Activity** dashboard page shows findings, the tool-call timeline,
-execution chains and the tool catalogue. Demo servers live in `demo/mcp_servers/` and
-need no MCP SDK.
+### Incidents
+
+After each detection run, findings are grouped into incidents: a medium or high
+finding opens one, and any finding for the same agent within
+`incidents.window_minutes` (default 60) of its last activity joins it. Low
+findings (novel sequences) never open an incident alone. Each incident alerts
+once per severity level through the durable outbox (`min_severity` from
+`config/alerts.yaml`), with a first response per rule. People move incidents
+through `open → investigating → resolved / false_positive`; closing needs a
+reason, and every change is recorded with who made it.
+
+The **Agent Activity** page is the workspace: an overview of all agents with
+their blueprint and open incidents; per incident, the evidence chain from each
+finding (rule version, blueprint version in force) to the exact events and their
+argument and result hashes; status history and triage; then the tool-call
+timeline, execution chains and tool catalogue. Demo servers live in
+`demo/mcp_servers/` and need no MCP SDK; `python demo/run_demo.py` runs the whole
+story locally.
 
 ---
 
@@ -399,7 +460,7 @@ streamlit run dashboard/app.py
 | ** Security** | SOC / Security Eng | Detection charts, model report, feature explorer |
 | ** Executive** | C-Suite / Board | Risk level, exposure + sensitivity range chart, GenAI consulting narrative labelled with its source and an automatic consistency check |
 | **⚙ Technical** | Engineering / ML | Full metrics, PR-AUC, drift, raw JSON |
-| **Agent Activity** | Security / Engineering | Detection findings, agent tool-call timeline, execution chains, tool catalogue with definition hashes |
+| **Agent Activity** | Security / Engineering | Agent overview, incidents with evidence chain and triage, tool-call timeline, execution chains, tool catalogue |
 | **History** | All (RBAC-gated) | Exposure/anomaly time-series, run table, recommendation follow-through, executive-briefing quality, CSV exports, per-run brief inspector |
 
 RBAC lives in `dashboard/auth.py` + `config/roles.yaml` and is enforced before

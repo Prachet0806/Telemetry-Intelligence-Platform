@@ -1,0 +1,228 @@
+"""Incidents (M4): related findings grouped into one investigation per agent.
+
+A finding joins the agent's active incident when it starts within
+``window_minutes`` of that incident's last activity; otherwise a medium or high
+finding opens a new one. Low findings (novel sequences) never open an incident
+on their own, but join an active one as context. Incidents are triaged by people
+(open -> investigating -> resolved / false_positive), with every change recorded.
+"""
+
+from __future__ import annotations
+
+import hashlib
+import sqlite3
+from datetime import datetime, timedelta, timezone
+
+from detection.blueprints import parse_time
+from reporting.db import connect, connect_readonly
+
+SCHEMA = """
+CREATE TABLE IF NOT EXISTS agent_incidents(
+    incident_id TEXT PRIMARY KEY, agent_id TEXT NOT NULL, status TEXT NOT NULL,
+    severity TEXT NOT NULL, title TEXT NOT NULL, opened_at TEXT NOT NULL,
+    first_seen TEXT NOT NULL, last_seen TEXT NOT NULL, alerted_severity TEXT);
+CREATE TABLE IF NOT EXISTS agent_incident_findings(
+    finding_id TEXT PRIMARY KEY, incident_id TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS agent_incident_history(
+    id INTEGER PRIMARY KEY AUTOINCREMENT, incident_id TEXT NOT NULL, old_status TEXT,
+    new_status TEXT NOT NULL, actor TEXT NOT NULL, reason TEXT NOT NULL, changed_at TEXT NOT NULL);
+"""
+
+RANK = {"low": 1, "medium": 2, "high": 3}
+ACTIVE = ("open", "investigating")
+TRANSITIONS = {
+    "open": {"investigating", "resolved", "false_positive"},
+    "investigating": {"open", "resolved", "false_positive"},
+    "resolved": {"open"},
+    "false_positive": {"open"},
+}
+ALERT_TIER = {"high": "High", "medium": "Moderate", "low": "Low"}  # notification tiers
+
+# First response per rule, shown on the incident and sent with its alert.
+RESPONSE = {
+    "AGT-001": "Confirm whether the call was expected; if not, suspend the agent's credentials and review the inputs it acted on.",
+    "AGT-002": "Pin or roll back the MCP server and read the changed tool definition for injected instructions before re-approving it.",
+    "AGT-003": "Renew or revoke the delegation in IAM governance; block the agent until its owner confirms.",
+    "AGT-004": "Review the failed calls for probing; pause or rate-limit the agent.",
+    "AGT-005": "Treat as possible exfiltration: list the records read, check the external destination, and cut the agent's data access.",
+    "AGT-006": "Look for a runaway loop: pause the agent and inspect its latest executions.",
+    "AGT-007": "Review the new tool sequence with the agent owner; approve it as normal or escalate.",
+}
+
+
+def _now() -> str:
+    return datetime.now(timezone.utc).isoformat()
+
+
+def _history(c, incident_id, old, new, actor, reason) -> None:
+    c.execute(
+        "INSERT INTO agent_incident_history(incident_id,old_status,new_status,actor,reason,changed_at) "
+        "VALUES(?,?,?,?,?,?)",
+        (incident_id, old, new, str(actor)[:128], str(reason)[:1000], _now()),
+    )
+
+
+def correlate(db=None, window_minutes: int = 60) -> list[dict]:
+    """Attach unassigned findings to incidents and refresh active incidents.
+
+    Returns the active incidents whose severity rose above what was last alerted,
+    so the caller can alert once per incident per severity level.
+    """
+    window = timedelta(minutes=window_minutes)
+    c = connect(db, SCHEMA)
+    try:
+        with c:
+            rows = c.execute(
+                "SELECT f.finding_id, f.agent_id, f.severity, f.first_seen FROM agent_findings f "
+                "LEFT JOIN agent_incident_findings i ON i.finding_id = f.finding_id "
+                "WHERE i.finding_id IS NULL ORDER BY f.first_seen"
+            ).fetchall()
+            for finding_id, agent, severity, first_seen in rows:
+                active = c.execute(
+                    "SELECT incident_id, last_seen FROM agent_incidents WHERE agent_id=? AND status IN (?,?) "
+                    "ORDER BY last_seen DESC LIMIT 1",
+                    (agent, *ACTIVE),
+                ).fetchone()
+                if active and parse_time(first_seen) - parse_time(active[1]) <= window:
+                    incident_id = active[0]
+                elif RANK.get(severity, 0) >= RANK["medium"]:
+                    incident_id = "INC-" + hashlib.sha256(finding_id.encode()).hexdigest()[:10]
+                    c.execute(
+                        "INSERT INTO agent_incidents VALUES(?,?,?,?,?,?,?,?,NULL)",
+                        (incident_id, agent, "open", severity, "", _now(), first_seen, first_seen),
+                    )
+                    _history(c, incident_id, None, "open", "detection", f"opened by finding {finding_id}")
+                else:
+                    continue  # low on its own: stays a finding until an incident needs the context
+                c.execute("INSERT INTO agent_incident_findings VALUES(?,?)", (finding_id, incident_id))
+                _refresh(c, incident_id)  # later findings in this batch compare against fresh last_seen
+
+            # Findings merged in later runs can extend an incident already open.
+            for (incident_id,) in c.execute(
+                "SELECT incident_id FROM agent_incidents WHERE status IN (?,?)", ACTIVE
+            ).fetchall():
+                _refresh(c, incident_id)
+
+            to_alert = []
+            for row in c.execute(
+                "SELECT incident_id, agent_id, severity, title, alerted_severity FROM agent_incidents "
+                "WHERE status IN (?,?)",
+                ACTIVE,
+            ).fetchall():
+                if RANK.get(row[2], 0) > RANK.get(row[4] or "", 0):
+                    to_alert.append(dict(zip(("incident_id", "agent_id", "severity", "title"), row[:4])))
+            return to_alert
+    finally:
+        c.close()
+
+
+def _refresh(c, incident_id: str) -> None:
+    rows = c.execute(
+        "SELECT f.severity, f.title, f.rule_id, f.first_seen, f.last_seen FROM agent_findings f "
+        "JOIN agent_incident_findings i ON i.finding_id = f.finding_id WHERE i.incident_id=?",
+        (incident_id,),
+    ).fetchall()
+    if not rows:
+        return
+    top = max(rows, key=lambda r: (RANK.get(r[0], 0), r[3]))
+    rules = sorted({r[2] for r in rows})
+    title = top[1] + (f" (+{len(rules) - 1} more rule{'s' if len(rules) > 2 else ''})" if len(rules) > 1 else "")
+    c.execute(
+        "UPDATE agent_incidents SET severity=?, title=?, first_seen=?, last_seen=? WHERE incident_id=?",
+        (top[0], title, min(r[3] for r in rows), max(r[4] for r in rows), incident_id),
+    )
+
+
+def mark_alerted(incident_id: str, severity: str, db=None) -> None:
+    c = connect(db, SCHEMA)
+    try:
+        with c:
+            c.execute("UPDATE agent_incidents SET alerted_severity=? WHERE incident_id=?", (severity, incident_id))
+    finally:
+        c.close()
+
+
+def alert_brief(incident: dict, rules: list[str]) -> dict:
+    """The shape reporting.notifications sends for pipeline briefs."""
+    return {
+        "Severity": ALERT_TIER[incident["severity"]],
+        "Executive Summary": f"Agent incident {incident['incident_id']} for {incident['agent_id']}: {incident['title']}",
+        "Recommended Actions": [RESPONSE[r] for r in rules if r in RESPONSE],
+        "Confidence Level": "High" if incident["severity"] == "high" else "Medium",
+        "Estimated Financial Exposure": "N/A (agent security incident)",
+        "Signal Summary": {"incident": incident["incident_id"], "rules": ", ".join(rules)},
+    }
+
+
+def set_status(incident_id: str, status: str, actor: str, reason: str = "", db=None) -> None:
+    """Move an incident through triage. Closing requires a reason; stale edits are refused."""
+    if status in ("resolved", "false_positive") and not reason.strip():
+        raise ValueError("a reason is required to close an incident")
+    c = connect(db, SCHEMA)
+    try:
+        with c:
+            row = c.execute("SELECT status FROM agent_incidents WHERE incident_id=?", (incident_id,)).fetchone()
+            if not row:
+                raise KeyError(f"unknown incident {incident_id!r}")
+            old = row[0]
+            if status not in TRANSITIONS.get(old, set()):
+                raise ValueError(f"transition {old!r} -> {status!r} is not allowed")
+            cur = c.execute(
+                "UPDATE agent_incidents SET status=? WHERE incident_id=? AND status=?", (status, incident_id, old)
+            )
+            if cur.rowcount != 1:
+                raise ValueError(f"{incident_id} changed concurrently; reload and retry")
+            _history(c, incident_id, old, status, actor, reason)
+    finally:
+        c.close()
+
+
+# -- read-only, for the dashboard ------------------------------------------------
+
+
+def _rows(c, sql, args=()) -> list[dict]:
+    cur = c.execute(sql, args)
+    cols = [d[0] for d in cur.description]
+    return [dict(zip(cols, r)) for r in cur.fetchall()]
+
+
+def list_incidents(db=None, agent_id: str | None = None) -> list[dict]:
+    c = connect_readonly(db)
+    if c is None:
+        return []
+    try:
+        where, args = ("WHERE agent_id=? ", (agent_id,)) if agent_id else ("", ())
+        return _rows(c, f"SELECT * FROM agent_incidents {where}ORDER BY last_seen DESC", args)
+    except sqlite3.OperationalError:  # detection has not created incidents yet
+        return []
+    finally:
+        c.close()
+
+
+def incident_detail(incident_id: str, db=None) -> dict | None:
+    """The incident, its findings (with rule and blueprint versions) and its status history."""
+    import json
+
+    c = connect_readonly(db)
+    if c is None:
+        return None
+    try:
+        inc = _rows(c, "SELECT * FROM agent_incidents WHERE incident_id=?", (incident_id,))
+        if not inc:
+            return None
+        findings = _rows(
+            c,
+            "SELECT f.* FROM agent_findings f JOIN agent_incident_findings i ON i.finding_id=f.finding_id "
+            "WHERE i.incident_id=? ORDER BY f.first_seen",
+            (incident_id,),
+        )
+        for f in findings:
+            f["evidence_event_ids"] = json.loads(f["evidence_event_ids"])
+            f["execution_ids"] = json.loads(f["execution_ids"])
+            f["response"] = RESPONSE.get(f["rule_id"], "")
+        history = _rows(c, "SELECT * FROM agent_incident_history WHERE incident_id=? ORDER BY id", (incident_id,))
+        return {**inc[0], "findings": findings, "history": history}
+    except sqlite3.OperationalError:
+        return None
+    finally:
+        c.close()

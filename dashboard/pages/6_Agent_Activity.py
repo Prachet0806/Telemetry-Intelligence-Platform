@@ -1,7 +1,8 @@
-"""Agent activity (M1): tool-call timeline from tip-mcp-proxy events."""
+"""Agent Security workspace (M4): agents, incidents with their evidence chain, activity."""
 
 import os
 import sys
+from datetime import datetime, timezone
 from pathlib import Path
 
 import altair as alt
@@ -13,23 +14,28 @@ if str(PROJECT_ROOT) not in sys.path:
     sys.path.insert(0, str(PROJECT_ROOT))
 
 from dashboard.auth import require_page
+from detection.blueprints import load_blueprints, version_at
+from detection.incidents import TRANSITIONS, incident_detail, list_incidents, set_status
 from detection.store import read_findings
 from ingestion.agent_events import DEFAULT_EVENTS_PATH, load_agent_events
 
 require_page(st, "Agent Activity")
-st.title("Agent Activity")
+st.title("Agent Security")
 
 log_path = os.getenv("TIP_AGENT_EVENTS", str(DEFAULT_EVENTS_PATH))
-st.caption(f"Source: `{log_path}` (written by `python -m ingestion.mcp_proxy`).")
+st.caption(f"Events: `{log_path}` (from `python -m ingestion.mcp_proxy`). "
+           "Findings and incidents: `python -m detection.run`.")
 if st.button("Refresh"):
     st.rerun()
 
 events, rejected = load_agent_events(log_path)
 if rejected:
     st.warning(f"{len(rejected)} malformed line(s) in the event log were rejected.")
+by_id = {e["event_id"]: e for e in events}
 calls = [e for e in events if e["event_type"] == "agent.tool.invoked"]
 if not calls:
-    st.info("No tool calls recorded yet. Run `python demo/support_agent.py` to generate some.")
+    st.info("No tool calls recorded yet. Run `python demo/run_demo.py` for a demo, "
+            "or put an agent behind the proxy.")
     st.stop()
 
 df = pd.DataFrame(
@@ -42,47 +48,107 @@ df = pd.DataFrame(
         "duration_ms": [e["outcome"]["duration_ms"] for e in calls],
         "execution": [e["execution"]["execution_id"] for e in calls],
     }
-# Stable: Windows clock ticks are coarse, so tied calls keep their logged order.
-).sort_values("time", kind="stable")
+).sort_values("time", kind="stable")  # stable: coarse clocks tie; logged order is the true order
 
-agents = sorted(df["agent"].unique())
-agent = st.selectbox("Agent", agents)
+# -- agents overview ------------------------------------------------------------------
+try:
+    blueprints = load_blueprints()
+except ValueError as exc:
+    st.warning(f"Blueprints could not be loaded: {exc}")
+    blueprints = {}
+now = datetime.now(timezone.utc)
+open_by_agent = pd.Series([i["agent_id"] for i in list_incidents() if i["status"] in ("open", "investigating")],
+                          dtype=object).value_counts()
+overview = df.groupby("agent").agg(
+    calls=("tool", "size"), executions=("execution", "nunique"),
+    failed=("status", lambda s: int((s != "success").sum())), last_seen=("time", "max"),
+).reset_index()
+overview["open incidents"] = overview["agent"].map(open_by_agent).fillna(0).astype(int)
+overview["blueprint"] = [
+    (f"v{bp.version} (owner {bp.owner})" if (bp := version_at(blueprints, a, now)) else "none")
+    for a in overview["agent"]
+]
+st.subheader("Agents")
+st.dataframe(overview.sort_values(["open incidents", "calls"], ascending=False),
+             use_container_width=True, hide_index=True)
+
+agent = st.selectbox("Agent", sorted(df["agent"].unique()))
 view = df[df["agent"] == agent]
+incidents = list_incidents(agent_id=agent)
+findings = read_findings(agent_id=agent)  # filtered in SQL so busy agents cannot crowd this one out
 
-findings = read_findings(agent_id=agent)  # filter in SQL so busy agents cannot crowd this one out
-
-c1, c2, c3, c4, c5 = st.columns(5)
+c1, c2, c3, c4 = st.columns(4)
 c1.metric("Tool calls", len(view))
 c2.metric("Executions", view["execution"].nunique())
-c3.metric("Servers", view["server"].nunique())
-c4.metric("Failed calls", int((view["status"] != "success").sum()))
-c5.metric("Findings", len(findings))
+c3.metric("Open incidents", sum(i["status"] in ("open", "investigating") for i in incidents))
+c4.metric("Findings", len(findings))
 
-st.subheader("Findings")
-if findings:
-    st.caption("From `python -m detection.run`. Rules: docs/detection-catalogue.md.")
-    st.dataframe(
-        pd.DataFrame(
-            [
-                {
-                    "severity": f["severity"],
-                    "rule": f["rule_id"],
-                    "title": f["title"],
-                    "reason": f["reason"],
-                    "blueprint": f["blueprint_version"],
-                    "executions": len(f["execution_ids"]),
-                    "events": len(f["evidence_event_ids"]),
-                    "last_seen": f["last_seen"],
-                }
-                for f in findings
-            ]
-        ),
-        use_container_width=True,
-        hide_index=True,
-    )
+# -- incidents and evidence chain -----------------------------------------------------
+st.subheader("Incidents")
+if not incidents:
+    st.caption("No incidents for this agent.")
 else:
-    st.caption("No findings for this agent. Run `python -m detection.run` after new traffic.")
+    st.dataframe(
+        pd.DataFrame(incidents)[["incident_id", "status", "severity", "title", "first_seen", "last_seen"]],
+        use_container_width=True, hide_index=True,
+    )
+    chosen = st.selectbox(
+        "Investigate", [i["incident_id"] for i in incidents],
+        format_func=lambda iid: next(f"{i['incident_id']} · {i['severity']} · {i['status']} · {i['title']}"
+                                     for i in incidents if i["incident_id"] == iid),
+    )
+    detail = incident_detail(chosen)
+    st.markdown(f"**{detail['title']}** — severity **{detail['severity']}**, status **{detail['status']}**, "
+                f"activity {detail['first_seen'][:19]} → {detail['last_seen'][:19]} UTC")
 
+    st.markdown("**Evidence chain:** finding → rule version → blueprint version in force → events and their hashes")
+    for f in detail["findings"]:
+        bp = f"blueprint v{f['blueprint_version']}" if f["blueprint_version"] else "no blueprint in force"
+        with st.expander(f"{f['rule_id']} v{f['rule_version']} · {f['severity']} · {f['title']}", expanded=True):
+            st.write(f"{f['reason']} · {bp} · confidence {f['confidence']}")
+            st.caption(f"First response: {f['response']}")
+            rows, missing = [], 0
+            for eid in f["evidence_event_ids"]:
+                e = by_id.get(eid)
+                if e is None:
+                    missing += 1
+                elif e["event_type"] == "mcp.tools.listed":
+                    rows.append({"time": e["event_time"][:23], "server": e["source"]["name"],
+                                 "call": "tools/list", "outcome": "listing", "execution": "-",
+                                 "hashes": "; ".join(f"{t}={h[:12]}" for t, h in e["tools"].items())})
+                else:
+                    ev = e["evidence"]
+                    rows.append({"time": e["event_time"][:23], "server": e["resource"]["server_id"],
+                                 "call": e["resource"]["tool_name"], "outcome": e["outcome"]["status"],
+                                 "execution": e["execution"]["execution_id"],
+                                 "hashes": f"args {ev['arguments_sha256'][:12]} · result "
+                                           f"{(ev['result_sha256'] or '-')[:12]}"})
+            if rows:
+                st.dataframe(pd.DataFrame(rows), use_container_width=True, hide_index=True)
+            if missing:
+                st.caption(f"{missing} evidence event(s) are no longer in this log (retention or another log path).")
+
+    st.markdown("**Status history**")
+    st.dataframe(pd.DataFrame(detail["history"])[["changed_at", "old_status", "new_status", "actor", "reason"]],
+                 use_container_width=True, hide_index=True)
+
+    with st.form(f"triage-{chosen}"):
+        new_status = st.selectbox("Move to", sorted(TRANSITIONS[detail["status"]]))
+        reason = st.text_input("Reason (required to resolve or mark false positive)")
+        if st.form_submit_button("Update status"):
+            try:
+                set_status(chosen, new_status, st.session_state.get("username", "unknown"), reason)
+                st.rerun()
+            except (ValueError, KeyError) as exc:
+                st.error(str(exc))
+
+context = [f for f in findings if f["severity"] == "low"]
+if context:
+    with st.expander(f"Low-severity findings ({len(context)}): novel behaviour, reviewed with incidents"):
+        st.dataframe(pd.DataFrame(context)[["rule_id", "title", "reason", "last_seen"]],
+                     use_container_width=True, hide_index=True)
+
+# -- activity --------------------------------------------------------------------------
 st.subheader("Tool-call timeline")
 st.altair_chart(
     alt.Chart(view)

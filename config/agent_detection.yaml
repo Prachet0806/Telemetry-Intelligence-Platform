@@ -9,3 +9,5 @@ call_rate:
   min_calls: 20          # ignore spikes smaller than this
 novel_sequence:
   warmup_executions: 20  # executions of history before the detector fires
+incidents:
+  window_minutes: 60     # a finding joins the agent's active incident if it starts within this of its last activity

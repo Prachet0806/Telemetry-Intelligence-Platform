@@ -62,7 +62,7 @@ def run_rules(sim, workdir: Path) -> tuple[list[dict], dict]:
         with open(log, "a", encoding="utf-8") as fh:
             fh.writelines(json.dumps(e, separators=(",", ":")) + "\n" for e in events[i:j])
         i = j
-        run_detection(log, db, blueprint_dir=bp)
+        run_detection(log, db, blueprint_dir=bp, alerts=False)
         for f in read_findings(db, limit=100000):
             run_time.setdefault(f["finding_id"], end)
     return read_findings(db, limit=100000), run_time
