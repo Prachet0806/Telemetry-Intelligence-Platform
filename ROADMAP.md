@@ -57,7 +57,7 @@ Plus: land or drop the uncommitted `claude-recommendation-metrics.patch`.
 
 **Done when:** each fix has a regression test and CI is green.
 
-### M1 - MCP proxy and agent events (2 weeks) - **done** (stdio; HTTP transport and a real-LLM corpus open)
+### M1 - MCP proxy and agent events (2 weeks) - **done** (stdio and Streamable HTTP; a real-LLM corpus is still open)
 
 - **`tip-mcp-proxy`**: transparent JSON-RPC relay, `tip-mcp-proxy -- <server cmd>`.
   stdio first, HTTP after.

@@ -1,12 +1,18 @@
 # ingestion/mcp_proxy.py
 """
-Observe-only stdio proxy between an MCP client (the agent) and one MCP server.
+Observe-only proxy between an MCP client (the agent) and one MCP server.
 
-    python -m ingestion.mcp_proxy --server-id customer-db [--agent-id support-agent-01]
+    # stdio: the proxy starts the server
+    python -m ingestion.mcp_proxy --server-id customer-db --agent-id support-agent-01 \
         [--log data/agent_events] -- python demo/mcp_servers/customer_db.py
 
+    # Streamable HTTP: point the agent at the proxy instead of the server
+    python -m ingestion.mcp_proxy --server-id crm --agent-id support-agent-01 \
+        --http-upstream https://crm.example/mcp [--listen 127.0.0.1:8765]
+
 Every byte is relayed unchanged in both directions. Alongside, the proxy parses
-the newline-delimited JSON-RPC stream and appends agent-1.0 events:
+the JSON-RPC messages (stdio lines, HTTP bodies, or server-sent events) and
+appends agent-1.0 events:
 
 - ``tools/list`` responses  -> ``mcp.tools.listed`` with a hash per tool
 - ``tools/call`` round trip -> ``agent.tool.invoked`` with outcome, duration and
@@ -30,7 +36,10 @@ import subprocess
 import sys
 import threading
 import time
+import urllib.error
+import urllib.request
 import uuid
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from typing import IO, Any, Callable
 
 from ingestion.agent_events import DEFAULT_EVENTS_PATH, EventLog, make_event, now_iso, sha256_json
@@ -224,25 +233,124 @@ def run_proxy(cmd: list[str], observer: Observer, stdin: IO[bytes], stdout: IO[b
     return code
 
 
+# -- Streamable HTTP ------------------------------------------------------------------
+
+# Request headers the MCP HTTP transport uses; everything else stays between client and proxy.
+_FORWARD_REQUEST = ("Content-Type", "Accept", "Authorization", "Mcp-Session-Id", "MCP-Protocol-Version",
+                    "Last-Event-ID", "traceparent", "tracestate")
+_HOP_BY_HOP = {"connection", "keep-alive", "transfer-encoding", "content-length", "te", "trailer", "upgrade"}
+
+
+class _NoRedirect(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, *args, **kwargs):  # a redirected POST would change meaning; relay the 3xx instead
+        return None
+
+
+_opener = urllib.request.build_opener(_NoRedirect)
+
+
+def http_handler(upstream: str, observer: Observer):
+    """A request handler that relays to ``upstream`` and feeds ``observer``."""
+
+    class Handler(BaseHTTPRequestHandler):
+        protocol_version = "HTTP/1.0"  # one response per connection: SSE streams end at close
+
+        def log_message(self, *args):  # keep stdout/stderr free of per-request noise
+            pass
+
+        def _relay(self, method: str) -> None:
+            body = None
+            if method == "POST":
+                body = self.rfile.read(int(self.headers.get("Content-Length") or 0))
+                observer._safe(observer.client_line, body)
+            req = urllib.request.Request(
+                upstream, data=body, method=method,
+                headers={h: self.headers[h] for h in _FORWARD_REQUEST if self.headers.get(h)},
+            )
+            try:
+                resp = _opener.open(req, timeout=300)
+            except urllib.error.HTTPError as err:  # 4xx/5xx and unfollowed 3xx are relayed as they are
+                resp = err
+            except OSError as exc:
+                self.send_error(502, f"upstream unreachable: {type(exc).__name__}")
+                return
+            with resp:
+                self.send_response(resp.status)
+                for name, value in resp.headers.items():
+                    if name.lower() not in _HOP_BY_HOP:
+                        self.send_header(name, value)
+                self.end_headers()
+                if (resp.headers.get("Content-Type") or "").startswith("text/event-stream"):
+                    self._stream_events(resp)
+                else:
+                    payload = resp.read()
+                    self.wfile.write(payload)
+                    observer._safe(observer.server_line, payload)
+
+        def _stream_events(self, resp) -> None:
+            """Relay each SSE line as it arrives; observe each event's data when it completes."""
+            data: list[bytes] = []
+            for line in iter(resp.readline, b""):
+                try:
+                    self.wfile.write(line)
+                    self.wfile.flush()
+                except OSError:
+                    break  # client went away
+                stripped = line.rstrip(b"\r\n")
+                if stripped.startswith(b"data:"):
+                    data.append(stripped[5:].lstrip(b" "))
+                elif not stripped and data:
+                    observer._safe(observer.server_line, b"\n".join(data))
+                    data = []
+
+        def do_POST(self):
+            self._relay("POST")
+
+        def do_GET(self):  # server-initiated message stream
+            self._relay("GET")
+
+        def do_DELETE(self):  # session end
+            self._relay("DELETE")
+
+    return Handler
+
+
+def serve_http(upstream: str, observer: Observer, host: str = "127.0.0.1", port: int = 8765) -> ThreadingHTTPServer:
+    """Start relaying; the caller runs ``serve_forever()`` (or a thread) and ``shutdown()``."""
+    return ThreadingHTTPServer((host, port), http_handler(upstream, observer))
+
+
 def main(argv: list[str] | None = None) -> int:
     argv = list(sys.argv[1:] if argv is None else argv)
-    if "--" not in argv:
-        print("usage: python -m ingestion.mcp_proxy [options] -- <server command>", file=sys.stderr)
-        return 2
-    split = argv.index("--")
-    own, cmd = argv[:split], argv[split + 1 :]
+    own, cmd = (argv[: argv.index("--")], argv[argv.index("--") + 1:]) if "--" in argv else (argv, [])
     p = argparse.ArgumentParser(prog="tip-mcp-proxy")
     p.add_argument("--server-id", required=True, help="Stable identifier for the wrapped server")
     p.add_argument("--agent-id", default=os.getenv("TIP_AGENT_ID"),
                    help="Required (or TIP_AGENT_ID): the agent this proxy is deployed for")
     p.add_argument("--log", default=os.getenv("TIP_AGENT_EVENTS", str(DEFAULT_EVENTS_PATH)))
+    p.add_argument("--http-upstream", help="MCP server URL (Streamable HTTP); instead of a command after --")
+    p.add_argument("--listen", default="127.0.0.1:8765", help="host:port to serve on in HTTP mode")
     args = p.parse_args(own)
-    if not cmd:
-        p.error("missing server command after --")
+    if bool(cmd) == bool(args.http_upstream):
+        print("usage: python -m ingestion.mcp_proxy [options] -- <server command>\n"
+              "   or: python -m ingestion.mcp_proxy [options] --http-upstream <url>", file=sys.stderr)
+        return 2
     if not args.agent_id:
         p.error("--agent-id (or TIP_AGENT_ID) is required; the client's self-reported name is not trusted")
     observer = Observer(EventLog(args.log), server_id=args.server_id, agent_id=args.agent_id)
-    return run_proxy(cmd, observer, sys.stdin.buffer, sys.stdout.buffer)
+    if cmd:
+        return run_proxy(cmd, observer, sys.stdin.buffer, sys.stdout.buffer)
+    host, _, port = args.listen.rpartition(":")
+    server = serve_http(args.http_upstream, observer, host or "127.0.0.1", int(port))
+    print(f"[tip-mcp-proxy] {args.listen} -> {args.http_upstream}", file=sys.stderr)
+    try:
+        server.serve_forever()
+    except KeyboardInterrupt:
+        pass
+    finally:
+        server.server_close()
+        observer.close()
+    return 0
 
 
 if __name__ == "__main__":

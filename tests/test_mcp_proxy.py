@@ -2,6 +2,7 @@
 
 import json
 import subprocess
+import threading
 import sys
 from pathlib import Path
 
@@ -228,3 +229,75 @@ def test_demo_poison_switch_changes_only_get_customer():
     clean = listing({k: v for k, v in os.environ.items() if k != "TIP_DEMO_POISON"})
     poisoned = listing({**os.environ, "TIP_DEMO_POISON": "1"})
     assert {n for n in clean if clean[n] != poisoned[n]} == {"get_customer"}
+
+
+# --- Streamable HTTP transport ------------------------------------------------------
+
+
+def _start(server):
+    t = threading.Thread(target=server.serve_forever, daemon=True)
+    t.start()
+    return server
+
+
+def _post(url, msg, session=None):
+    import urllib.request
+
+    headers = {"Content-Type": "application/json", "Accept": "application/json, text/event-stream"}
+    if session:
+        headers["Mcp-Session-Id"] = session
+    req = urllib.request.Request(url, data=json.dumps(msg).encode(), headers=headers, method="POST")
+    with urllib.request.urlopen(req, timeout=10) as r:
+        return r.status, r.headers.get("Content-Type"), r.headers.get("Mcp-Session-Id"), r.read()
+
+
+def test_http_proxy_relays_json_and_sse_unchanged_and_logs_events(tmp_path):
+    sys.path.insert(0, str(ROOT / "demo" / "mcp_servers"))
+    import http_server
+
+    from ingestion.mcp_proxy import serve_http
+
+    upstream = _start(http_server.server("customer_db", "127.0.0.1", 0))
+    up_url = f"http://127.0.0.1:{upstream.server_address[1]}/mcp"
+    log = tmp_path / "events.jsonl"
+    proxy = _start(serve_http(up_url, Observer(EventLog(log), "customer-db", "support-agent-01"), port=0))
+    px_url = f"http://127.0.0.1:{proxy.server_address[1]}/mcp"
+    try:
+        msgs = [
+            {"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {"clientInfo": {"name": "http-client"}}},
+            {"jsonrpc": "2.0", "method": "notifications/initialized"},
+            {"jsonrpc": "2.0", "id": 2, "method": "tools/list"},
+            {"jsonrpc": "2.0", "id": 3, "method": "tools/call",
+             "params": {"name": "get_customer", "arguments": {"customer_id": "C001"}, "_meta": {"executionId": "ex-h"}}},
+            {"jsonrpc": "2.0", "id": 4, "method": "tools/call", "params": {"name": "nope"}},
+        ]
+        via_proxy = [_post(px_url, m) for m in msgs]
+        direct = [_post(up_url, m) for m in msgs]
+    finally:
+        proxy.shutdown()
+        upstream.shutdown()
+    # identical status, content type and body (session ids are random per initialize)
+    assert [(s, ct, b) for s, ct, _, b in via_proxy] == [(s, ct, b) for s, ct, _, b in direct]
+    assert via_proxy[0][2]  # Mcp-Session-Id passed back to the client
+    assert via_proxy[1][0] == 202 and via_proxy[3][1] == "text/event-stream"
+    events, rejected = load_agent_events(log)
+    assert rejected == []
+    assert [e["event_type"] for e in events] == ["mcp.tools.listed", "agent.tool.invoked", "agent.tool.invoked"]
+    assert [e["outcome"]["status"] for e in events[1:]] == ["success", "rpc_error"]
+    assert events[1]["execution"]["execution_id"] == "ex-h"
+    assert {e["actor"]["id"] for e in events} == {"support-agent-01"}
+    assert events[1]["actor"]["client_name"] == "http-client"
+
+
+def test_http_proxy_reports_unreachable_upstream_as_502(tmp_path):
+    import urllib.error
+
+    from ingestion.mcp_proxy import serve_http
+
+    proxy = _start(serve_http("http://127.0.0.1:9/mcp", Observer(EventLog(tmp_path / "e.jsonl"), "s", "a"), port=0))
+    try:
+        with pytest.raises(urllib.error.HTTPError) as exc:
+            _post(f"http://127.0.0.1:{proxy.server_address[1]}/mcp", {"jsonrpc": "2.0", "id": 1, "method": "ping"})
+        assert exc.value.code == 502
+    finally:
+        proxy.shutdown()

@@ -257,7 +257,8 @@ CloudTrail events are normalized to this schema automatically via `cloudwatch_no
 
 ## Agent Telemetry (MCP proxy)
 
-`ingestion/mcp_proxy.py` sits between an AI agent and one MCP server over stdio.
+`ingestion/mcp_proxy.py` sits between an AI agent and one MCP server, over stdio
+or Streamable HTTP.
 It relays every byte unchanged and never blocks; alongside, it appends
 `agent-1.0` events to daily files in `data/agent_events/` (override with `--log` or
 `TIP_AGENT_EVENTS`):
@@ -283,6 +284,10 @@ python demo/support_agent.py --executions 25
 # Wrap any stdio MCP server (e.g. register this command as an MCP server in Claude Code)
 python -m ingestion.mcp_proxy --server-id customer-db --agent-id claude-code \
   -- python demo/mcp_servers/customer_db.py
+
+# Or front an HTTP MCP server: point the agent at http://127.0.0.1:8765 instead
+python -m ingestion.mcp_proxy --server-id crm --agent-id claude-code \
+  --http-upstream https://crm.example/mcp --listen 127.0.0.1:8765
 ```
 
 ### Agent detection
