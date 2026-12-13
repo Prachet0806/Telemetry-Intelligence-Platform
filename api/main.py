@@ -21,10 +21,11 @@ _bearer = HTTPBearer(auto_error=False)
 def _require_api_key(
     creds: HTTPAuthorizationCredentials | None = Depends(_bearer),
 ) -> None:
-    """Require bearer credentials for data routes; allow open access only in development."""
+    """Require bearer credentials for data routes; open access only with APP_ENV=development."""
     expected = os.getenv("API_KEY", "").strip()
     if not expected:
-        if os.getenv("APP_ENV", "development").lower() == "production":
+        # Fail closed: an unset or unknown APP_ENV is treated as production.
+        if os.getenv("APP_ENV", "").strip().lower() != "development":
             raise HTTPException(503, "API is not configured with an API key")
         return
     token = (creds.credentials if creds else "").strip()

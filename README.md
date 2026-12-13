@@ -1,12 +1,36 @@
-# Enterprise Operational Decision Intelligence Platform
+# Telemetry Intelligence Platform
 
-> *Evolved from a telemetry analytics system into a multi-stakeholder decision intelligence platform — detecting risks, estimating impact, recommending actions, and communicating to every audience.*
+*ai-telemetry-intelligence*
 
----
+Turns cloud telemetry into **one decision, told four ways**: a severity tier, estimated USD exposure, and a runbook presented for Operations, Security, Executive, and Engineering. Rules and configuration make the decision, ML supports it, and nothing is auto-enforced.
+
+```mermaid
+flowchart LR
+  S[CloudWatch or local source] --> V[Validate and ingest]
+  V --> R[Rules and YAML policy]
+  V --> M[Supporting ML]
+  R --> D[Severity, exposure, runbook]
+  M -. advisory .-> D
+  D --> O[Operations]
+  D --> Q[Security]
+  D --> E[Executive]
+  D --> G[Engineering]
+```
+
+**What's different**
+
+- **Numbers stay consistent.** Exposure is capped by severity so a Low-severity result cannot headline a high-severity loss estimate.
+- **ML claims are qualified.** Label provenance is tracked; agreement with supplied labels is not called detection accuracy. Confidence remains provisional pending independent label review, and regression tests guard label leakage.
+- **Production fails closed.** Development can fall back CloudWatch → local JSON → mock; production refuses substitute input.
+- **Policy lives in YAML.** Thresholds, multipliers, and playbooks can change without code edits.
+
+**Evidence:** The README reports 70+ tests, a CI configuration gate, a deterministic 500-event offline dry run, and immutable run artifacts with an atomic `latest.json` pointer.
+
+**Not claimed:** Calibrated losses; exposure multipliers are heuristics.
 
 ## Overview
 
-The **Enterprise Operational Decision Intelligence Platform** is an end-to-end pipeline that ingests cloud telemetry (real AWS CloudWatch or local mock data), applies deterministic rules and ML, and produces **severity assessments, financial impact estimates, and operational playbook recommendations** for multiple stakeholder audiences.
+The **Telemetry Intelligence Platform** is an end-to-end pipeline that ingests cloud telemetry (real AWS CloudWatch or local mock data), applies deterministic rules and ML, and produces **severity assessments, financial impact estimates, and operational playbook recommendations** for multiple stakeholder audiences.
 
 The system is designed around:
 
@@ -203,6 +227,11 @@ Valid events are deduplicated by `event_id` (first occurrence wins); the number
 of dropped duplicates is reported as `duplicate_events` in the ingestion stats.
 The standalone `CSVAdapter` and `S3Adapter` can read CSV/Parquet and S3-hosted
 CSV when called directly; the automatic router does not select these adapters.
+Ingestion fails loudly rather than silently: invalid or inverted time windows and
+malformed watermarks raise, adapters refuse over-limit batches instead of
+truncating, and CloudWatch reports a typed `cloudwatch_outcome`
+(`success` / `empty` / `unavailable` / `failed` / `disabled`, plus
+`cloudwatch_error` on failure) in the ingestion stats.
 
 The dashboard displays a source badge on every page:
 - **Live Data** — AWS CloudWatch
@@ -296,9 +325,9 @@ streamlit run dashboard/app.py
 
 RBAC lives in `dashboard/auth.py` + `config/roles.yaml` and is enforced before
 the Home and stakeholder pages load telemetry. The environment example selects
-`development` for local use; set `APP_ENV=production` and all four `DASH_PASS_*`
-values before exposing the dashboard. Compose defaults to production if
-`APP_ENV` is unset. Local development may use the documented fallback passwords.
+`development` for local use; set all four `DASH_PASS_*` values before exposing
+the dashboard. Fallback passwords work only with an explicit
+`APP_ENV=development`; an unset or unknown `APP_ENV` is treated as production.
 `data/history.db` is local-only (gitignored).
 
 ---
@@ -369,7 +398,7 @@ After a successful run, `data/processed/` contains:
 | `latest.json` | Atomic pointer to the most recently committed run |
 | `runs/<run_id>/features.parquet` | Immutable engineered feature dataset for that run |
 | `runs/<run_id>/metrics.json` | Ingestion, ML, and `decision_intelligence` snapshot for that run |
-| `runs/<run_id>/manifest.json` | Run identity, data source, and artifact inventory |
+| `runs/<run_id>/manifest.json` | Run identity, source, input/config hashes, and SHA-256 of every artifact actually produced |
 | `runs/<run_id>/supervised_model.joblib` | Trained risk classifier (if label variety sufficient) |
 | `runs/<run_id>/unsupervised_model.joblib` | Isolation Forest anomaly detector |
 | `rejected_events.json` | Schema-invalid events (if any; written by non-dry runs) |
@@ -396,7 +425,11 @@ source and distinguish agreement with those labels from validated
 threat-detection accuracy. `model_selection` compares supported candidates
 using chronological CV for reporting; logistic regression remains the served
 model. `run_metadata` records pipeline version, git commit, dependency versions,
-config hashes, raw-data hash, duration, and alert queue state. `alert_sent` is
+SHA-256 hashes of every `config/*.yaml`, `input_events_sha256` (content hash of
+the validated events actually processed, for every source including live
+CloudWatch), `raw_events_sha256` (raw file hash when one exists), duration, and
+alert queue state. `--retrain` checks drift against the outgoing reference before
+replacing it, and the old reference is archived under `reference_history/`. `alert_sent` is
 not updated after delivery; consult the SQLite outbox for delivery status.
 The `ingestion` block also reports duplicate counts.
 
@@ -469,9 +502,9 @@ build on every push/PR (`.github/workflows/ci.yml`).
 `/brief/latest`, `/brief/{id}` (404 on unknown id), `/runs?limit=`,
 `/export/csv`, `/export/pdf`. `/health` returns 503 until a snapshot and usable
 history store exist. Every route except `/health` requires
-`Authorization: Bearer <key>` when `APP_ENV=production`; a
-missing production key fails closed. Development mode permits unauthenticated
-data access. The runs limit is bounded to 1–200.
+`Authorization: Bearer <key>`; a missing key fails closed unless
+`APP_ENV=development` is set explicitly (unset means production), which permits
+unauthenticated data access. The runs limit is bounded to 1–200.
 
 **Scheduler** (`scripts/scheduler.py` + `config/scheduler.yaml`): APScheduler loop
 (`interval_hours`, `run_on_start`) invoking `run_pipeline.py`; after immutable

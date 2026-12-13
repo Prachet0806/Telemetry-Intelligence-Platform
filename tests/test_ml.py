@@ -74,3 +74,23 @@ def test_unsupervised_respects_contamination_and_seed():
     assert 0.05 <= rate <= 0.20  # near requested contamination
     assert (flags_a == flags_b).all()  # reproducible with same seed
     assert flags_c.mean() > rate  # higher contamination -> more flags
+
+
+def test_reference_refresh_archives_previous_baseline(tmp_path):
+    """TIP-09: refreshing the drift reference keeps the old one, never overwrites it."""
+    import json
+
+    import pandas as pd
+
+    from ml.drift import save_reference
+
+    ref = tmp_path / "reference_stats.json"
+    save_reference(pd.DataFrame({"a": [1.0, 2.0]}), [0, 1], reference_path=ref)
+    first = ref.read_text(encoding="utf-8")
+    assert not (tmp_path / "reference_history").exists()
+
+    save_reference(pd.DataFrame({"a": [9.0, 9.0]}), [1, 1], reference_path=ref)
+    archived = list((tmp_path / "reference_history").glob("reference_stats.*.json"))
+    assert len(archived) == 1
+    assert archived[0].read_text(encoding="utf-8") == first
+    assert json.loads(ref.read_text(encoding="utf-8"))["means"] == [9.0]

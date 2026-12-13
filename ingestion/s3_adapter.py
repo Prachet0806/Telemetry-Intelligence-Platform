@@ -18,15 +18,16 @@ class S3Adapter:
     def fetch(
         self, start_time=None, end_time=None, max_events: int = 5000
     ) -> list[dict]:
-        try:
-            import boto3  # type: ignore
+        """Download the object and parse it. AWS and parsing errors propagate."""
+        import boto3  # type: ignore
 
-            from ingestion.csv_adapter import CSVAdapter
+        from ingestion.csv_adapter import CSVAdapter
 
-            s3 = boto3.client("s3", region_name=self.region)
-            suffix = Path(self.key).suffix or ".csv"
-            with tempfile.NamedTemporaryFile(delete=False, suffix=suffix) as tmp:
-                s3.download_file(self.bucket, self.key, tmp.name)
-                return CSVAdapter(tmp.name).fetch(start_time, end_time, max_events)
-        except Exception:
-            return []
+        s3 = boto3.client("s3", region_name=self.region)
+        suffix = Path(self.key).suffix or ".csv"
+        # Directory (not an open NamedTemporaryFile) so Windows can write to it,
+        # and the download is removed on exit whatever happens.
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            local = str(Path(tmp_dir) / f"object{suffix}")
+            s3.download_file(self.bucket, self.key, local)
+            return CSVAdapter(local).fetch(start_time, end_time, max_events)

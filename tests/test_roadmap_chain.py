@@ -117,7 +117,7 @@ def test_history_and_watermark(tmp_path):
     assert get_watermark(db_path=db).startswith("2026")
 
 
-def test_drift_and_attribution(events_df):
+def test_drift_and_attribution(events_df, tmp_path):
     from explainability.attribution import top_features
     from ml.drift import check_drift, save_reference
     from ml.supervised import train_supervised_model
@@ -126,8 +126,9 @@ def test_drift_and_attribution(events_df):
     feats = engineer_features(events_df)
     X, y = feats.drop(columns=["label_high_risk"]), feats["label_high_risk"]
     if int(y.sum()) >= 2 and int((y == 0).sum()) >= 2:
-        save_reference(X.head(200), y.head(200))
-        assert "drift" in check_drift(X.head(200), y.head(200))
+        ref = tmp_path / "reference_stats.json"
+        save_reference(X.head(200), y.head(200), reference_path=ref)
+        assert "drift" in check_drift(X.head(200), y.head(200), reference_path=ref)
         m, _, _ = train_supervised_model(X, y, time_values=events_df["timestamp"])
         if m is not None:
             t = top_features(m, X.head(100), y.head(100))
@@ -180,8 +181,27 @@ def test_api_and_export_and_auth(monkeypatch, tmp_path):
     assert health.json()["status"] == "degraded"
     from dashboard.auth import allowed_pages, check_login
 
+    monkeypatch.setenv("APP_ENV", "development")
     assert check_login("admin", "admin123") == "admin"
     assert "Technical" in allowed_pages("admin")
+
+
+def test_unset_app_env_fails_closed(monkeypatch):
+    """TIP-02: omitting APP_ENV must not open data routes or enable dev passwords."""
+    from fastapi.testclient import TestClient
+
+    from api.main import app
+    from dashboard.auth import check_login, dev_defaults_in_use
+
+    monkeypatch.delenv("APP_ENV", raising=False)
+    monkeypatch.delenv("API_KEY", raising=False)
+    monkeypatch.delenv("DASH_PASS_ADMIN", raising=False)
+    assert TestClient(app).get("/runs").status_code == 503
+    assert check_login("admin", "admin123") is None
+    assert dev_defaults_in_use() == []
+
+    monkeypatch.setenv("APP_ENV", "staging")
+    assert TestClient(app).get("/runs").status_code == 503
 
 
 def test_mock_scenarios(tmp_path):
@@ -192,3 +212,64 @@ def test_mock_scenarios(tmp_path):
     import json
 
     assert json.load(open(p))[0]["event_id"]
+
+
+def test_csv_adapter_never_truncates_or_hides_errors(tmp_path):
+    """TIP-05: over-limit batches, bad windows and missing files raise."""
+    import pytest
+
+    from ingestion.cloudwatch_connector import EventLimitExceeded
+    from ingestion.csv_adapter import CSVAdapter
+
+    p = tmp_path / "e.csv"
+    pd.DataFrame(
+        [
+            {"event_id": "a", "timestamp": "2026-01-01T00:00:00Z"},
+            {"event_id": "b", "timestamp": "2026-01-02T00:00:00Z"},
+            {"event_id": "c", "timestamp": "bad"},
+        ]
+    ).to_csv(p, index=False)
+    a = CSVAdapter(str(p))
+    with pytest.raises(EventLimitExceeded):
+        a.fetch(max_events=2)
+    # end-only window works; unparseable row kept for schema validation to reject
+    ids = [r["event_id"] for r in a.fetch(end_time="2026-01-01T12:00:00Z")]
+    assert ids == ["a", "c"]
+    with pytest.raises(ValueError):
+        a.fetch(start_time="nope")
+    with pytest.raises(ValueError):
+        a.fetch(start_time="2026-01-02", end_time="2026-01-01")
+    with pytest.raises(FileNotFoundError):
+        CSVAdapter(str(tmp_path / "missing.csv")).fetch()
+
+
+def test_s3_adapter_propagates_errors_and_cleans_up(monkeypatch, tmp_path):
+    import sys
+    import types
+    from pathlib import Path
+
+    import pytest
+
+    from ingestion.s3_adapter import S3Adapter
+
+    downloaded = []
+
+    class _Client:
+        def download_file(self, bucket, key, local):
+            downloaded.append(local)
+            pd.DataFrame(
+                [{"event_id": "x", "timestamp": "2026-01-01T00:00:00Z"}]
+            ).to_csv(local, index=False)
+
+    fake = types.SimpleNamespace(client=lambda *a, **k: _Client())
+    monkeypatch.setitem(sys.modules, "boto3", fake)
+    assert S3Adapter("b", "k.csv").fetch()[0]["event_id"] == "x"
+    assert downloaded and not Path(downloaded[0]).exists()
+
+    class _Denied:
+        def download_file(self, *a):
+            raise PermissionError("AccessDenied")
+
+    fake.client = lambda *a, **k: _Denied()
+    with pytest.raises(PermissionError):
+        S3Adapter("b", "k.csv").fetch()

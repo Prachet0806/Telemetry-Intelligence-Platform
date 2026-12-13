@@ -3,8 +3,9 @@
 AWS CloudWatch Logs connector.
 
 Fetches raw log events from a CloudWatch Log Group (typically a CloudTrail
-destination) using boto3.  All AWS exceptions are caught and surfaced as an
-empty list so callers can implement fallback logic cleanly.
+destination) using boto3.  An empty list means the query matched nothing.
+Failures raise: ``ValueError`` for invalid arguments or time windows (fatal),
+``CloudWatchFetchError`` when AWS could not be queried (callers may fall back).
 """
 
 from __future__ import annotations
@@ -21,6 +22,10 @@ logger = logging.getLogger(__name__)
 
 class EventLimitExceeded(ValueError):
     """Raised when a query exceeds its configured cap instead of truncating silently."""
+
+
+class CloudWatchFetchError(RuntimeError):
+    """CloudWatch could not be queried; distinct from a query that matched nothing."""
 
 
 def pd_to_ms(v) -> float:
@@ -94,45 +99,50 @@ def fetch_cloudwatch_events(
 
     Returns
     -------
-    list[dict] — parsed CloudTrail event dicts ready for normalisation.
-                 Returns an empty list (never raises) on any failure.
+    list[dict] — parsed CloudTrail event dicts ready for normalisation;
+                 empty only when the query genuinely matched no events.
+
+    Raises
+    ------
+    ValueError — invalid arguments, unparseable or inverted time window.
+    EventLimitExceeded — more than ``max_events`` matched (no partial batch).
+    CloudWatchFetchError — boto3 missing, credentials, AWS or network failure.
     """
     if region is None:
         region = os.getenv("AWS_DEFAULT_REGION", "us-east-1")
 
     if not isinstance(log_group, str) or not log_group.strip():
-        logger.warning("Invalid log_group %r — using local fallback.", log_group)
-        return []
+        raise ValueError(f"Invalid log_group {log_group!r}")
     if not isinstance(lookback_hours, (int, float)) or lookback_hours <= 0:
-        logger.warning(
-            "Invalid lookback_hours %r — using local fallback.", lookback_hours
-        )
-        return []
+        raise ValueError(f"Invalid lookback_hours {lookback_hours!r}")
     if not isinstance(max_events, (int, float)) or int(max_events) <= 0:
-        logger.warning("Invalid max_events %r — using local fallback.", max_events)
-        return []
+        raise ValueError(f"Invalid max_events {max_events!r}")
     max_events = int(max_events)
     if not isinstance(filter_pattern, str):
-        logger.warning("Invalid filter_pattern — ignoring.")
-        filter_pattern = ""
+        raise ValueError(f"Invalid filter_pattern {filter_pattern!r}")
+
+    now = datetime.now(timezone.utc)
+    start_ms = int((now - timedelta(hours=lookback_hours)).timestamp() * 1000)
+    end_ms = int(now.timestamp() * 1000)
+    # Incremental watermark override (#2): an explicit window wins over lookback,
+    # and a bad one is fatal rather than silently widening to the lookback window.
+    try:
+        if start_time is not None:
+            start_ms = int(pd_to_ms(start_time))
+        if end_time is not None:
+            end_ms = int(pd_to_ms(end_time))
+    except (ValueError, TypeError) as exc:
+        raise ValueError(
+            f"Invalid CloudWatch time window start={start_time!r} end={end_time!r}"
+        ) from exc
+    if start_ms >= end_ms:
+        raise ValueError(
+            f"CloudWatch time window is empty or inverted: start={start_time!r} end={end_time!r}"
+        )
 
     try:
         session = _make_session(region)
         client = session.client("logs")
-
-        start_ms = int(
-            (datetime.now(timezone.utc) - timedelta(hours=lookback_hours)).timestamp()
-            * 1000
-        )
-        end_ms = int(datetime.now(timezone.utc).timestamp() * 1000)
-        # Incremental watermark override (#2): explicit window wins over lookback
-        try:
-            if start_time is not None:
-                start_ms = int(pd_to_ms(start_time))
-            if end_time is not None:
-                end_ms = int(pd_to_ms(end_time))
-        except Exception:
-            pass
 
         raw_events: list[dict] = []
         kwargs: dict[str, Any] = {
@@ -218,16 +228,12 @@ def fetch_cloudwatch_events(
         logger.info("Fetched %d raw CloudTrail events.", len(raw_events))
         return raw_events
 
-    except ImportError:
-        logger.warning("boto3 is not installed — CloudWatch ingestion unavailable.")
-        return []
+    except ImportError as exc:
+        raise CloudWatchFetchError("boto3 is not installed") from exc
     except EventLimitExceeded:
         raise
     except Exception as exc:
         # Covers: NoCredentialsError, ClientError, EndpointResolutionError, etc.
-        logger.warning(
-            "CloudWatch fetch failed (%s: %s). Using local fallback.",
-            type(exc).__name__,
-            exc,
-        )
-        return []
+        raise CloudWatchFetchError(
+            f"CloudWatch fetch failed ({type(exc).__name__}: {exc})"
+        ) from exc

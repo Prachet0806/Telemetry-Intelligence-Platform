@@ -5,6 +5,8 @@ from __future__ import annotations
 
 import json
 import os
+import shutil
+from datetime import datetime, timezone
 from pathlib import Path
 
 import numpy as np
@@ -69,9 +71,11 @@ def save_reference(
         "samples": Xa[:2000].tolist(),
         "label_rate": float(np.asarray(y).mean()) if y is not None else None,
         "n": len(Xa),
+        "created_at": datetime.now(timezone.utc).isoformat(),
     }
     path = Path(reference_path) if reference_path is not None else REF_PATH
     path.parent.mkdir(parents=True, exist_ok=True)
+    archive_reference(path)
     tmp = path.with_name(f".{path.name}.{os.getpid()}.tmp")
     try:
         tmp.write_text(json.dumps(ref), encoding="utf-8")
@@ -82,6 +86,22 @@ def save_reference(
         except OSError:
             pass
     return ref
+
+
+def archive_reference(path: str | Path) -> Path | None:
+    """Copy an existing reference into ``reference_history/`` so it is never lost.
+
+    Returns the archived copy's path, or None when there was nothing to archive.
+    """
+    path = Path(path)
+    if not path.is_file():
+        return None
+    hist = path.parent / "reference_history"
+    hist.mkdir(parents=True, exist_ok=True)
+    stamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%S%fZ")
+    dest = hist / f"{path.stem}.{stamp}{path.suffix}"
+    shutil.copy2(path, dest)
+    return dest
 
 
 def _drift_thresholds() -> dict:

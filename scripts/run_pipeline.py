@@ -70,20 +70,18 @@ UNSUP_MODEL_PATH = PROCESSED_DIR / "unsupervised_model.joblib"
 
 PIPELINE_VERSION = "1.2.0"
 
-SEV_CONFIG_PATH = PROJECT_ROOT / "config" / "severity_thresholds.yaml"
-IMPACT_CONFIG_PATH = PROJECT_ROOT / "config" / "impact_model.yaml"
-PLAYBOOKS_CONFIG_PATH = PROJECT_ROOT / "config" / "playbooks.yaml"
+CONFIG_DIR = PROJECT_ROOT / "config"
 DETECTION_CONFIG_PATH = PROJECT_ROOT / "config" / "detection.yaml"
 
 
 def _file_sha256(path: Path) -> str | None:
-    """Short content hash of a file, or None if unreadable."""
+    """Full SHA-256 of a file, or None if unreadable."""
     try:
         digest = hashlib.sha256()
         with open(path, "rb") as f:
             for chunk in iter(lambda: f.read(65536), b""):
                 digest.update(chunk)
-        return digest.hexdigest()[:16]
+        return digest.hexdigest()
     except OSError:
         return None
 
@@ -98,14 +96,41 @@ def _atomic_json_dump(path: Path, payload: dict) -> None:
 
 
 def _hash_events(events: list[dict] | None) -> str | None:
-    """Stable hash for CloudWatch live events (no local file to hash)."""
+    """Full SHA-256 of events in canonical JSON form (order-preserving, sorted keys)."""
     if not events:
         return None
     try:
         canonical = json.dumps(events, sort_keys=True, default=str)
-        return hashlib.sha256(canonical.encode("utf-8")).hexdigest()[:16]
+        return hashlib.sha256(canonical.encode("utf-8")).hexdigest()
     except Exception:
         return None
+
+
+def _config_hashes() -> dict[str, str | None]:
+    """Hash every YAML config so the audit trail covers all of them, not a subset."""
+    return {p.stem: _file_sha256(p) for p in sorted(CONFIG_DIR.glob("*.yaml"))}
+
+
+def _build_manifest(
+    run_dir: Path, *, run_id: str, generated_at: str, source: str, run_metadata: dict
+) -> dict:
+    """Manifest listing only artifacts that exist, each with its SHA-256."""
+    artifacts = {
+        p.name: _file_sha256(p)
+        for p in sorted(run_dir.iterdir())
+        if p.is_file() and p.name != "manifest.json"
+    }
+    return {
+        "run_id": run_id,
+        "generated_at": generated_at,
+        "source": source,
+        "pipeline_version": run_metadata.get("pipeline_version"),
+        "git_commit": run_metadata.get("git_commit"),
+        "input_events_sha256": run_metadata.get("input_events_sha256"),
+        "raw_events_sha256": run_metadata.get("raw_events_sha256"),
+        "config_hashes": run_metadata.get("config_hashes", {}),
+        "artifacts": artifacts,
+    }
 
 
 def _git_commit() -> str | None:
@@ -211,6 +236,9 @@ def main(argv: list[str] | None = None) -> int:
         )
     finally:
         _router._fetch_and_normalize = _orig_fetch
+
+    # Content hash of the validated, normalized input actually processed, for every source.
+    input_hash = _hash_events(df.to_dict("records"))
 
     if df.empty:
         if (
@@ -427,9 +455,15 @@ def main(argv: list[str] | None = None) -> int:
         from ml.drift import check_drift, save_reference
 
         _ref = _P(out_dir) / "reference_stats.json"
-        if not args.dry_run and (getattr(args, "retrain", False) or not _ref.exists()):
+        if not args.dry_run and getattr(args, "retrain", False) and _ref.exists():
+            # Check against the outgoing reference first so a refresh never hides drift;
+            # save_reference archives the old baseline under reference_history/.
+            metrics["drift"] = check_drift(X, y, reference_path=_ref)
             save_reference(X, y, reference_path=_ref)
-            metrics["drift"] = {"drift": False, "reason": "reference_refreshed"}
+            metrics["drift"]["reference_refreshed"] = True
+        elif not args.dry_run and not _ref.exists():
+            save_reference(X, y, reference_path=_ref)
+            metrics["drift"] = {"drift": False, "reason": "reference_created"}
         elif not _ref.exists():
             metrics["drift"] = {
                 "warning": "reference unavailable; dry run skipped reference creation"
@@ -566,8 +600,6 @@ def main(argv: list[str] | None = None) -> int:
     raw_hash = _file_sha256(RAW_PATH)
     if raw_hash is None and source_name == "mock" and mock_output_path is not None:
         raw_hash = _file_sha256(mock_output_path)
-    if raw_hash is None and ingest_stats.get("data_source") == "cloudwatch":
-        raw_hash = f"cw-live:{ingest_stats.get('cloudwatch_raw_events', 0)}"
     metrics["run_metadata"] = {
         "pipeline_version": PIPELINE_VERSION,
         "run_id": run_id,
@@ -578,13 +610,10 @@ def main(argv: list[str] | None = None) -> int:
         "sklearn_version": sklearn.__version__,
         "generated_at": run_started_wall.isoformat(),
         "run_duration_seconds": round(_time.monotonic() - run_started_mono, 2),
-        "config_hashes": {
-            "severity_thresholds": _file_sha256(SEV_CONFIG_PATH),
-            "impact_model": _file_sha256(IMPACT_CONFIG_PATH),
-            "playbooks": _file_sha256(PLAYBOOKS_CONFIG_PATH),
-            "detection": _file_sha256(DETECTION_CONFIG_PATH),
-        },
+        "config_hashes": _config_hashes(),
+        # File hash of the raw input when one exists (None for live CloudWatch).
         "raw_events_sha256": raw_hash,
+        "input_events_sha256": input_hash,
         "alert_sent": None,
         "alert_status": "queued"
         if alert_eligible
@@ -609,17 +638,13 @@ def main(argv: list[str] | None = None) -> int:
                 final_run_dir.relative_to(out_dir)
             )
             _atomic_json_dump(metrics_path, metrics)
-            manifest = {
-                "run_id": run_id,
-                "generated_at": run_started_wall.isoformat(),
-                "source": ingest_stats.get("data_source", "unknown"),
-                "artifacts": [
-                    "features.parquet",
-                    "metrics.json",
-                    "supervised_model.joblib",
-                    "unsupervised_model.joblib",
-                ],
-            }
+            manifest = _build_manifest(
+                staging_dir,
+                run_id=run_id,
+                generated_at=run_started_wall.isoformat(),
+                source=ingest_stats.get("data_source", "unknown"),
+                run_metadata=metrics["run_metadata"],
+            )
             _atomic_json_dump(staging_dir / "manifest.json", manifest)
             from reporting.run_store import publish_run
 

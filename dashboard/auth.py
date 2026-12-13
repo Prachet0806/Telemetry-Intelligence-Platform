@@ -23,6 +23,11 @@ def load_roles() -> dict:
         return {}
 
 
+def _dev_mode() -> bool:
+    """Dev conveniences need an explicit APP_ENV=development; unset means production."""
+    return os.getenv("APP_ENV", "").strip().lower() == "development"
+
+
 _DEV_DEFAULTS = {
     "operator": "operator123",
     "analyst": "analyst123",
@@ -40,7 +45,7 @@ def check_login(username: str, password: str) -> str | None:
         return None
     expected = os.getenv(str(u.get("password_env", "")), "")
     # Local-only convenience credentials must never authenticate in production.
-    if not expected and os.getenv("APP_ENV", "development").lower() != "production":
+    if not expected and _dev_mode():
         expected = _DEV_DEFAULTS.get(username, "")
     if password == expected and expected:
         return str(u.get("role", "operator"))
@@ -51,7 +56,7 @@ def dev_defaults_in_use() -> list[str]:
     """Return usernames falling back to dev defaults (env var unset/empty)."""
     cfg = load_roles()
     users = cfg.get("users") or {}
-    if os.getenv("APP_ENV", "development").lower() == "production":
+    if not _dev_mode():
         return []
     missing = []
     for username, u in users.items():

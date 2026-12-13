@@ -157,26 +157,31 @@ def _read_cache_meta(raw_path: str) -> dict | None:
 
 
 def _watermark_start_time(source: str = "cloudwatch", overlap_minutes: int = 10):
-    """Best-effort watermark read for incremental fetch; None → use lookback."""
+    """Watermark start for incremental fetch.
+
+    None (no history store or no watermark yet) means: use the lookback window.
+    A stored but unparseable watermark raises ValueError: silently widening to
+    the lookback window would hide state corruption. Recovery: fix or delete the
+    row in the ``watermark`` table, then rerun.
+    """
+    from datetime import timedelta
+
+    from reporting.history_store import get_watermark
+
+    wm = get_watermark(source)
+    if not wm:
+        return None
     try:
-        from reporting.history_store import get_watermark
-
-        wm = get_watermark(source)
-        if wm:
-            from datetime import timedelta
-
-            start = datetime.fromisoformat(str(wm).replace("Z", "+00:00"))
-            if start.tzinfo is None:
-                start = start.replace(tzinfo=timezone.utc)
-            start -= timedelta(minutes=max(0, int(overlap_minutes)))
-            logger.info(
-                "[SOURCE] Using overlapping watermark window from %s.",
-                start.isoformat(),
-            )
-            return start.isoformat()
-    except Exception as exc:
-        logger.debug("Watermark read failed, using lookback: %s", exc)
-    return None
+        start = datetime.fromisoformat(str(wm).replace("Z", "+00:00"))
+    except ValueError as exc:
+        raise ValueError(f"Stored {source} watermark is malformed: {wm!r}") from exc
+    if start.tzinfo is None:
+        start = start.replace(tzinfo=timezone.utc)
+    start -= timedelta(minutes=max(0, int(overlap_minutes)))
+    logger.info(
+        "[SOURCE] Using overlapping watermark window from %s.", start.isoformat()
+    )
+    return start.isoformat()
 
 
 def _fetch_and_normalize(cfg: dict[str, Any]) -> list[dict] | None:
@@ -198,6 +203,7 @@ def _fetch_and_normalize(cfg: dict[str, Any]) -> list[dict] | None:
             log_group,
             region,
         )
+        cfg["_outcome"] = "unavailable"
         return None
 
     raw_events = fetch_cloudwatch_events(
@@ -217,6 +223,7 @@ def _fetch_and_normalize(cfg: dict[str, Any]) -> list[dict] | None:
 
     if not raw_events:
         logger.info("CloudWatch returned 0 events.")
+        cfg["_outcome"] = "empty"
         return None
 
     normalized = normalize_cloudtrail_batch(raw_events)
@@ -278,15 +285,26 @@ def load_telemetry_auto(
     cache_age_hours = None
 
     cw_events = None
+    # Typed outcome: disabled | success | empty | unavailable | failed
+    cloudwatch_outcome = "disabled"
+    cloudwatch_error = None
     if cfg.get("enabled", True):
+        fetch_cfg = {**cfg, "_skip_checkpoint": dry_run}
         try:
-            fetch_cfg = {**cfg, "_skip_checkpoint": dry_run}
             cw_events = _fetch_and_normalize(fetch_cfg)
         except ValueError:
             raise
         except Exception as exc:
             logger.warning("CloudWatch path failed, using local fallback: %s", exc)
             cw_events = None
+            cloudwatch_outcome = "failed"
+            cloudwatch_error = f"{type(exc).__name__}: {exc}"
+        else:
+            cloudwatch_outcome = (
+                "success"
+                if cw_events is not None
+                else fetch_cfg.get("_outcome", "unavailable")
+            )
 
     if cw_events is not None:
         cloudwatch_raw_count = getattr(cw_events, "raw_count", len(cw_events))
@@ -333,7 +351,9 @@ def load_telemetry_auto(
             "enabled", True
         ):
             raise RuntimeError(
-                "CloudWatch did not return usable events; production fallback to cached or mock data is disabled."
+                f"CloudWatch did not return usable events (outcome={cloudwatch_outcome}"
+                + (f", error={cloudwatch_error}" if cloudwatch_error else "")
+                + "); production fallback to cached or mock data is disabled."
             )
         logger.info("[SOURCE] Using local fallback data.")
 
@@ -386,6 +406,9 @@ def load_telemetry_auto(
     # Enrich stats with source metadata
     stats["data_source"] = data_source
     stats["cloudwatch_raw_events"] = cloudwatch_raw_count
+    stats["cloudwatch_outcome"] = cloudwatch_outcome
+    if cloudwatch_error:
+        stats["cloudwatch_error"] = cloudwatch_error
     if cache_age_hours is not None:
         stats["cache_age_hours"] = round(cache_age_hours, 1)
     if data_source == "cloudwatch":

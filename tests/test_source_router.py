@@ -90,3 +90,63 @@ def test_zero_cloudwatch_events_falls_back(tmp_path, monkeypatch):
         raw_path=str(raw_path), rejected_path=str(tmp_path / "rej.json")
     )
     assert stats["data_source"] == "local"
+
+
+# --- TIP-03: typed CloudWatch outcome ---------------------------------------
+
+import pytest  # noqa: E402
+
+from ingestion.cloudwatch_connector import CloudWatchFetchError  # noqa: E402
+
+
+def _local_file(tmp_path):
+    raw_path = tmp_path / "telemetry_logs.json"
+    raw_path.write_text(json.dumps([make_valid_event()]), encoding="utf-8")
+    return raw_path
+
+
+def test_outcome_distinguishes_failure_from_empty(tmp_path, monkeypatch):
+    raw_path = _local_file(tmp_path)
+    monkeypatch.setenv("APP_ENV", "development")
+    monkeypatch.setattr(source_router, "is_cloudwatch_available", lambda lg, r: True)
+    monkeypatch.setattr(source_router, "_watermark_start_time", lambda **kw: None)
+
+    monkeypatch.setattr(source_router, "fetch_cloudwatch_events", lambda **kw: [])
+    _, stats = source_router.load_telemetry_auto(raw_path=str(raw_path))
+    assert stats["cloudwatch_outcome"] == "empty"
+
+    def boom(**kw):
+        raise CloudWatchFetchError("AccessDenied")
+
+    monkeypatch.setattr(source_router, "fetch_cloudwatch_events", boom)
+    _, stats = source_router.load_telemetry_auto(raw_path=str(raw_path))
+    assert stats["cloudwatch_outcome"] == "failed"
+    assert "AccessDenied" in stats["cloudwatch_error"]
+
+    monkeypatch.setattr(source_router, "is_cloudwatch_available", lambda lg, r: False)
+    _, stats = source_router.load_telemetry_auto(raw_path=str(raw_path))
+    assert stats["cloudwatch_outcome"] == "unavailable"
+
+
+def test_production_failure_names_the_cause(tmp_path, monkeypatch):
+    raw_path = _local_file(tmp_path)
+    monkeypatch.setenv("APP_ENV", "production")
+    monkeypatch.setattr(source_router, "is_cloudwatch_available", lambda lg, r: True)
+    monkeypatch.setattr(source_router, "_watermark_start_time", lambda **kw: None)
+
+    def boom(**kw):
+        raise CloudWatchFetchError("AccessDenied")
+
+    monkeypatch.setattr(source_router, "fetch_cloudwatch_events", boom)
+    with pytest.raises(RuntimeError, match="outcome=failed.*AccessDenied"):
+        source_router.load_telemetry_auto(raw_path=str(raw_path))
+
+
+def test_malformed_watermark_is_fatal(monkeypatch):
+    monkeypatch.setattr(
+        "reporting.history_store.get_watermark", lambda source: "garbage"
+    )
+    with pytest.raises(ValueError, match="malformed"):
+        source_router._watermark_start_time()
+    monkeypatch.setattr("reporting.history_store.get_watermark", lambda source: None)
+    assert source_router._watermark_start_time() is None
