@@ -24,7 +24,10 @@ observation fails, relaying continues. Enforcement belongs elsewhere.
 Agent identity comes only from the operator: ``--agent-id`` or ``TIP_AGENT_ID``
 (required). The name the client reports about itself (``clientInfo.name``) is
 untrusted and kept separately as ``actor.client_name``. Execution identity: a call's
-``params._meta.executionId`` when the client sends one, else the proxy session.
+``params._meta.executionId`` when the client sends one, else its W3C trace id
+(``params._meta.traceparent`` or the HTTP ``traceparent`` header), else the proxy
+session. The trace id is recorded either way, so tool calls line up with the
+agent's model-call and cloud-API spans (see ingestion/otel_import.py).
 """
 
 from __future__ import annotations
@@ -42,7 +45,14 @@ import uuid
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from typing import IO, Any, Callable
 
-from ingestion.agent_events import DEFAULT_EVENTS_PATH, EventLog, make_event, now_iso, sha256_json
+from ingestion.agent_events import (
+    DEFAULT_EVENTS_PATH,
+    EventLog,
+    make_event,
+    now_iso,
+    parse_traceparent,
+    sha256_json,
+)
 
 
 def tool_fingerprint(tool: dict) -> str:
@@ -75,7 +85,7 @@ class Observer:
         self._lock = threading.Lock()
 
     # -- helpers ---------------------------------------------------------------
-    def _emit(self, event_type: str, *, event_time: str, execution_id: str, **body) -> None:
+    def _emit(self, event_type: str, *, event_time: str, execution_id: str, trace=None, **body) -> None:
         event = make_event(
             event_type,
             event_time=event_time,
@@ -87,6 +97,8 @@ class Observer:
         )
         if self.client_name:
             event["actor"]["client_name"] = self.client_name[:256]
+        if trace:  # W3C trace context: links this call to the agent's model and cloud spans
+            event["execution"]["trace_id"], event["execution"]["parent_span_id"] = trace
         self.log.append(event)
 
     @staticmethod
@@ -99,7 +111,9 @@ class Observer:
         return [m for m in msgs if isinstance(m, dict)]
 
     # -- client -> server ------------------------------------------------------
-    def client_line(self, line: bytes) -> None:
+    def client_line(self, line: bytes, traceparent: str | None = None) -> None:
+        """``traceparent``: the HTTP header, when the transport has one; a message's own
+        ``params._meta.traceparent`` takes precedence."""
         for msg in self._messages(line):
             method, params, rid = msg.get("method"), msg.get("params") or {}, msg.get("id")
             if not isinstance(params, dict):
@@ -110,14 +124,16 @@ class Observer:
                 self.client_name = name if isinstance(name, str) else None
             if rid is None or method not in ("tools/list", "tools/call"):
                 continue
-            meta = params.get("_meta") or {}
-            execution_id = meta.get("executionId") if isinstance(meta, dict) else None
+            meta = params.get("_meta") if isinstance(params.get("_meta"), dict) else {}
+            trace = parse_traceparent(meta.get("traceparent") or traceparent)
+            execution_id = meta.get("executionId") or (trace[0] if trace else None) or self.session_id
             with self._lock:
                 self._pending[rid] = {
                     "method": method,
                     "tool_name": params.get("name"),
                     "arguments_sha256": sha256_json(params.get("arguments") or {}),
-                    "execution_id": str(execution_id or self.session_id),
+                    "execution_id": str(execution_id),
+                    "trace": trace,
                     "event_time": self.clock(),
                     "started": time.perf_counter(),
                 }
@@ -147,6 +163,7 @@ class Observer:
             "mcp.tools.listed",
             event_time=call["event_time"],
             execution_id=call["execution_id"],
+            trace=call.get("trace"),
             resource={"server_id": self.server_id, "server_name": self.server_name},
             tools={
                 t["name"]: tool_fingerprint(t)
@@ -175,6 +192,7 @@ class Observer:
             "agent.tool.invoked",
             event_time=call["event_time"],
             execution_id=call["execution_id"],
+            trace=call.get("trace"),
             resource={
                 "server_id": self.server_id,
                 "server_name": self.server_name,
@@ -262,7 +280,7 @@ def http_handler(upstream: str, observer: Observer):
             body = None
             if method == "POST":
                 body = self.rfile.read(int(self.headers.get("Content-Length") or 0))
-                observer._safe(observer.client_line, body)
+                observer._safe(observer.client_line, body, self.headers.get("traceparent"))
             req = urllib.request.Request(
                 upstream, data=body, method=method,
                 headers={h: self.headers[h] for h in _FORWARD_REQUEST if self.headers.get(h)},

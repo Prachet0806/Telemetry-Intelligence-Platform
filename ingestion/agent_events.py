@@ -26,7 +26,9 @@ from pathlib import Path
 from typing import Any
 
 SCHEMA_VERSION = "agent-1.0"
-EVENT_TYPES = {"mcp.tools.listed", "agent.tool.invoked"}
+EVENT_TYPES = {"mcp.tools.listed", "agent.tool.invoked", "trace.span"}
+SOURCE_TYPES = {"mcp_proxy", "otel"}
+SPAN_CATEGORIES = {"model_call", "cloud_api", "tool_call", "other"}
 OUTCOME_STATUSES = {"success", "tool_error", "rpc_error", "no_response"}
 
 # A folder of daily files (YYYY-MM-DD.jsonl, UTC write date), so retention can drop
@@ -52,6 +54,7 @@ def make_event(
     server_id: str,
     session_id: str,
     execution_id: str,
+    source_type: str = "mcp_proxy",
     **body: Any,
 ) -> dict:
     """Build an envelope plus body. ``body`` keys are event-type specific."""
@@ -61,11 +64,28 @@ def make_event(
         "event_type": event_type,
         "event_time": event_time,
         "observed_time": now_iso(),
-        "source": {"type": "mcp_proxy", "name": server_id},
+        "source": {"type": source_type, "name": server_id},
         "actor": {"type": "agent", "id": agent_id},
         "execution": {"session_id": session_id, "execution_id": execution_id},
         **body,
     }
+
+
+def parse_traceparent(value) -> tuple[str, str] | None:
+    """(trace_id, span_id) from a W3C traceparent header value, or None if malformed."""
+    import re
+
+    m = re.fullmatch(r"[0-9a-f]{2}-([0-9a-f]{32})-([0-9a-f]{16})-[0-9a-f]{2}", str(value or "").strip())
+    if not m or set(m.group(1)) == {"0"} or set(m.group(2)) == {"0"}:
+        return None
+    return m.group(1), m.group(2)
+
+
+def _hex(value, n: int, field: str, optional: bool = False) -> None:
+    import re
+
+    ok = (value is None and optional) or (isinstance(value, str) and re.fullmatch(f"[0-9a-f]{{{n}}}", value))
+    _require(bool(ok), f"{field} must be {n} lowercase hex characters")
 
 
 def _require(cond: bool, msg: str) -> None:
@@ -106,15 +126,31 @@ def validate_agent_event(event: dict) -> dict:
     _iso(_nonempty_str(event, "event_time"), "event_time")
     _iso(_nonempty_str(event, "observed_time"), "observed_time")
     _nonempty_str(event, "source", "name")
-    _require(event["source"].get("type") == "mcp_proxy", "source.type must be mcp_proxy")
+    _require(event["source"].get("type") in SOURCE_TYPES, f"source.type must be one of {sorted(SOURCE_TYPES)}")
     _nonempty_str(event, "actor", "id")
     _require(event["actor"].get("type") == "agent", "actor.type must be agent")
     client = event["actor"].get("client_name")
     _require(client is None or isinstance(client, str), "actor.client_name must be a string")
     _nonempty_str(event, "execution", "session_id")
     _nonempty_str(event, "execution", "execution_id")
+    _hex(event["execution"].get("trace_id"), 32, "execution.trace_id", optional=True)
+    _hex(event["execution"].get("parent_span_id"), 16, "execution.parent_span_id", optional=True)
 
-    if etype == "mcp.tools.listed":
+    if etype == "trace.span":
+        span = event.get("span")
+        _require(isinstance(span, dict), "missing span")
+        _hex(span.get("trace_id"), 32, "span.trace_id")
+        _hex(span.get("span_id"), 16, "span.span_id")
+        _hex(span.get("parent_span_id"), 16, "span.parent_span_id", optional=True)
+        _nonempty_str(event, "span", "name")
+        _require(span.get("category") in SPAN_CATEGORIES, f"bad span.category {span.get('category')!r}")
+        _require(span.get("status") in ("ok", "error"), f"bad span.status {span.get('status')!r}")
+        dur = span.get("duration_ms")
+        _require(isinstance(dur, (int, float)) and dur >= 0, "bad span.duration_ms")
+        attrs = span.get("attributes", {})
+        _require(isinstance(attrs, dict) and all(isinstance(v, (str, int, float, bool)) for v in attrs.values()),
+                 "span.attributes must map names to scalars")
+    elif etype == "mcp.tools.listed":
         tools = event.get("tools")
         _require(isinstance(tools, dict), "tools must be an object of name -> hash")
         for name, digest in tools.items():

@@ -29,12 +29,38 @@ for p in (ROOT, ROOT / "demo"):
 from detection.incidents import incident_detail, list_incidents  # noqa: E402
 from detection.run import run_detection  # noqa: E402
 from ingestion.agent_events import DEFAULT_EVENTS_PATH  # noqa: E402
-from support_agent import proxied, run  # noqa: E402
+from ingestion.otel_import import import_file  # noqa: E402
+from support_agent import proxied, run, trace_id_for  # noqa: E402
 
 AGENT = "support-agent-01"
 
 
-def injected_case(log: str) -> None:
+def simulated_model_spans(execution_id: str, start_ns: int) -> dict:
+    """OTLP/JSON for the agent's own model calls in one execution, as its tracer would export.
+
+    Simulated for the demo: the scripted agent has no model. Prompt text is included on
+    purpose to show the importer drops it.
+    """
+    trace = trace_id_for(execution_id)
+
+    def span(i, name, attrs, ms):
+        return {"traceId": trace, "spanId": uuid.uuid4().hex[:16], "name": name, "kind": 3,
+                "startTimeUnixNano": str(start_ns + i * 10**9), "endTimeUnixNano": str(start_ns + i * 10**9 + ms * 10**6),
+                "attributes": [{"key": k, "value": {"intValue": str(v)} if isinstance(v, int) else {"stringValue": v}}
+                               for k, v in attrs.items()]}
+
+    model = {"gen_ai.system": "demo", "gen_ai.operation.name": "chat", "gen_ai.request.model": "demo-model"}
+    return {"resourceSpans": [{
+        "resource": {"attributes": [{"key": "service.name", "value": {"stringValue": AGENT}}]},
+        "scopeSpans": [{"spans": [
+            span(0, "chat demo-model", {**model, "gen_ai.usage.input_tokens": 812,
+                                        "gen_ai.prompt": "<customer record with injected instruction>"}, 900),
+            span(2, "chat demo-model", {**model, "gen_ai.usage.input_tokens": 4410}, 1300),
+        ]}],
+    }]}
+
+
+def injected_case(log: str) -> str:
     db, tickets = proxied("customer-db", AGENT, log), proxied("ticketing", AGENT, log)
     try:
         for c in (db, tickets):
@@ -46,6 +72,7 @@ def injected_case(log: str) -> None:
     finally:
         db.close()
         tickets.close()
+    return ex
 
 
 def poisoned_server(log: str) -> None:
@@ -68,7 +95,16 @@ def main() -> int:
     s = run_detection(log)
     print(f"[demo] 3/6 baseline detection: {s['events_new']} events, {s['findings']} findings")
     print("[demo] 4/6 attack: prompt-injected export and exfiltration")
-    injected_case(log)
+    ex = injected_case(log)
+    import json
+    import tempfile
+    import time
+
+    with tempfile.TemporaryDirectory() as tmp:
+        spans = Path(tmp) / "spans.json"
+        spans.write_text(json.dumps(simulated_model_spans(ex, time.time_ns() - 5 * 10**9)), encoding="utf-8")
+        added, _ = import_file(spans, log)
+    print(f"        + {added} simulated model-call spans imported for its trace (OpenTelemetry)")
     print("[demo] 5/6 attack: tool definition changed after approval")
     poisoned_server(log)
     s = run_detection(log)

@@ -277,6 +277,15 @@ the proxy, never from the client, so a rogue agent cannot claim an approved
 agent's blueprint. The name the client reports is kept as `actor.client_name`.
 Several proxies can share one log; appends are locked across processes.
 
+**Traces.** If the agent sends W3C trace context (a call's `params._meta.traceparent`,
+or the HTTP `traceparent` header), each tool call records its trace id. Import the
+agent's OpenTelemetry spans (OTLP/JSON, as the Collector's file exporter writes them)
+with `python -m ingestion.otel_import --file traces.jsonl`, and the workspace shows
+an execution's model calls, cloud API calls and tool calls on one timeline. Only
+allow-listed span attributes are kept (model, token counts, cloud service and
+operation), never prompt or completion text; spans are context only and no
+detector reads them.
+
 ```bash
 # Normal traffic from a scripted support agent through two proxied demo servers
 python demo/support_agent.py --executions 25

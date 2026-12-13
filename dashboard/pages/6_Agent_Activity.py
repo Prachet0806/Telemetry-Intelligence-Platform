@@ -173,6 +173,25 @@ chains = (
 )
 st.dataframe(chains, use_container_width=True, hide_index=True)
 
+# -- traces: tool calls next to the agent's model and cloud calls ---------------------
+traced = sorted({e["execution"]["trace_id"] for e in calls
+                 if e["actor"]["id"] == agent and e["execution"].get("trace_id")})
+if traced:
+    st.subheader("Execution traces")
+    st.caption("Tool calls from the proxy joined by W3C trace id with spans imported by "
+               "`python -m ingestion.otel_import` (model calls, cloud API calls).")
+    tid = st.selectbox("Trace", traced)
+    rows = [{"time": e["event_time"][:23], "kind": "tool call (proxy)",
+             "name": f"{e['resource']['server_id']}:{e['resource']['tool_name']}",
+             "duration_ms": e["outcome"]["duration_ms"], "status": e["outcome"]["status"]}
+            for e in calls if e["execution"].get("trace_id") == tid]
+    rows += [{"time": e["event_time"][:23], "kind": e["span"]["category"].replace("_", " "),
+              "name": e["span"]["name"] + (f" ({model})" if (model := e["span"]["attributes"].get(
+                  "gen_ai.request.model")) and model not in e["span"]["name"] else ""),
+              "duration_ms": e["span"]["duration_ms"], "status": e["span"]["status"]}
+             for e in events if e["event_type"] == "trace.span" and e["span"]["trace_id"] == tid]
+    st.dataframe(pd.DataFrame(rows).sort_values("time", kind="stable"), use_container_width=True, hide_index=True)
+
 listings = [e for e in events if e["event_type"] == "mcp.tools.listed"]
 if listings:
     st.subheader("Tool catalogue (latest listing per server)")

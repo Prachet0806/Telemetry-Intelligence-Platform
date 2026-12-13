@@ -31,6 +31,13 @@ SERVERS = {
 }
 
 
+def trace_id_for(execution_id: str) -> str:
+    """The agent's W3C trace id for an execution (one trace per support case)."""
+    import hashlib
+
+    return hashlib.sha256(execution_id.encode()).hexdigest()[:32]
+
+
 class McpClient:
     """Tiny line-delimited JSON-RPC client over a subprocess."""
 
@@ -65,7 +72,8 @@ class McpClient:
         return result
 
     def call(self, tool: str, arguments: dict, execution_id: str) -> dict:
-        return self.request("tools/call", {"name": tool, "arguments": arguments, "_meta": {"executionId": execution_id}})
+        meta = {"executionId": execution_id, "traceparent": f"00-{trace_id_for(execution_id)}-{uuid.uuid4().hex[:16]}-01"}
+        return self.request("tools/call", {"name": tool, "arguments": arguments, "_meta": meta})
 
     def close(self) -> int:
         self.proc.stdin.close()
