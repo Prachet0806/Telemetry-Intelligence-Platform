@@ -60,6 +60,8 @@ def main() -> int:
                 print(f"[RETENTION] pruned history older than {cutoff}")
             if "source_events" in tables:
                 c.execute("DELETE FROM source_events WHERE event_time < ?", (cutoff,))
+            if "narrative_events" in tables:
+                c.execute("DELETE FROM narrative_events WHERE generated_at < ?", (cutoff,))
             if not cfg.get("watermark_keep", True) and "watermark" in tables:
                 c.execute("DELETE FROM watermark")
     # Keep the latest immutable snapshot; expire old snapshots and abandoned staging dirs.

@@ -15,7 +15,7 @@ from dashboard.auth import require_page
 from dashboard.components.action_panel import render_urgent_actions
 from dashboard.components.impact_card import render_impact_card
 from dashboard.components.severity_card import render_severity_card
-from reporting.narrative_generator import generate_decision_narrative
+from reporting.narrative_generator import generate_decision_narrative_with_meta
 from reporting.run_store import latest_artifact_path
 from reporting.stakeholder_views import (
     executive_view,
@@ -87,10 +87,43 @@ render_urgent_actions(view["Top Recommendations"], n=3)
 st.divider()
 st.subheader("🧠 Strategic Intelligence Briefing")
 
-with st.spinner("Generating executive narrative…"):
-    narrative = generate_decision_narrative(di)
+# Generate once per run per session: Streamlit reruns the page on every
+# interaction, which would otherwise re-call the provider and double-count.
+_run_id = (metrics.get("run_metadata", {}) or {}).get("run_id")
+_cache_key = f"exec_narrative_{_run_id}"
+if _cache_key not in st.session_state:
+    with st.spinner("Generating executive narrative…"):
+        _result = generate_decision_narrative_with_meta(di)
+    try:
+        from reporting.narrative_log import record_narrative
 
-st.info(narrative)
+        record_narrative(_result, run_id=_run_id)
+    except Exception as exc:  # quality logging must never block the briefing
+        st.caption(f"Briefing quality log unavailable: {type(exc).__name__}")
+    st.session_state[_cache_key] = _result
+narrative = st.session_state[_cache_key]
+
+st.info(narrative.text)
+_FALLBACK_LABELS = {
+    "no_api_key": "no API key configured",
+    "missing_dependency": "GenAI library not installed",
+    "provider_error": "the model call failed",
+    "empty_response": "the model returned nothing",
+}
+if narrative.source == "genai":
+    _check = "matches" if narrative.consistency["passed"] else "does NOT match"
+    st.caption(
+        f"Written by {narrative.model} in {narrative.latency_ms / 1000:.1f}s. "
+        f"Automatic check: the text {_check} the brief's severity and exposure."
+    )
+    if not narrative.consistency["passed"]:
+        st.warning("Check this briefing against the figures above before sharing it.")
+else:
+    st.caption(
+        "Template briefing ("
+        + _FALLBACK_LABELS.get(narrative.fallback_reason, "fallback")
+        + "). Figures come straight from the brief."
+    )
 
 # Confidence statement
 render_confidence(view["Confidence"])

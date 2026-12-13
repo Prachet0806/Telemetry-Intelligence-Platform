@@ -130,7 +130,9 @@ ai-telemetry-intelligence/
 ├── reporting/
 │ ├── client_brief_builder.py ← Consulting-grade structured brief
 │ ├── stakeholder_views.py ← Four audience-specific adapters
-│ ├── narrative_generator.py ← GenAI or deterministic narrative
+│ ├── narrative_generator.py ← GenAI or deterministic narrative + source/latency/consistency metadata
+│ ├── narrative_log.py ← Briefing quality log (source, fallback reason, latency, consistency)
+│ ├── recommendation_metrics.py ← Action follow-through: done/skip rates, time to done, skip reasons
 │ ├── notifications.py ← Severity webhook alerts
 │ ├── history_store.py ← SQLite run history + watermark (#11, WAL-safe)
 │ ├── export_utils.py ← CSV/PDF brief export (#16)
@@ -154,7 +156,7 @@ ai-telemetry-intelligence/
 │ ├── 2_Security.py ← SOC view
 │ ├── 3_Executive.py ← C-Suite view (exposure + sensitivity range chart)
 │ ├── 4_Technical.py ← Engineering view (PR-AUC + drift)
-│ └── 5_History.py ← Trends: exposure/anomaly time-series + run inspector (#17)
+│ └── 5_History.py ← Trends, recommendation follow-through, briefing quality, CSV exports (#17)
 │
 ├── scripts/
 │ ├── run_pipeline.py ← End-to-end pipeline (runnable module; --offline/--dry-run/--skip-alerts/--json-logs/--retrain)
@@ -319,9 +321,9 @@ streamlit run dashboard/app.py
 | **Home** | All | Decision brief hero, source badge, RBAC login, navigation |
 | ** Operations** | SRE / Platform Eng | Severity card, action checklist, triage status controls, urgency window |
 | ** Security** | SOC / Security Eng | Detection charts, model report, feature explorer |
-| ** Executive** | C-Suite / Board | Risk level, exposure + sensitivity range chart, GenAI consulting narrative |
+| ** Executive** | C-Suite / Board | Risk level, exposure + sensitivity range chart, GenAI consulting narrative labelled with its source and an automatic consistency check |
 | **⚙ Technical** | Engineering / ML | Full metrics, PR-AUC, drift, raw JSON |
-| **History** | All (RBAC-gated) | Exposure/anomaly time-series, run table, per-run brief inspector |
+| **History** | All (RBAC-gated) | Exposure/anomaly time-series, run table, recommendation follow-through, executive-briefing quality, CSV exports, per-run brief inspector |
 
 RBAC lives in `dashboard/auth.py` + `config/roles.yaml` and is enforced before
 the Home and stakeholder pages load telemetry. The environment example selects
@@ -331,6 +333,13 @@ the dashboard. Fallback passwords work only with an explicit
 `data/history.db` is local-only (gitignored).
 
 ---
+
+
+### Measuring whether the outputs are used and trustworthy
+
+- **Recommendation follow-through** (History page): for every playbook action, how often it was recommended, done or skipped, the median hours from the recommending run to "done", and the latest skip reasons. It is computed from the existing triage tables, so status changes on the Operations page feed it directly. An action that keeps getting skipped is a candidate to reword, re-route or drop.
+- **Executive briefing quality** (History page): every briefing is logged with its source (Gemini or template), the fallback reason if any, latency, and whether the text states the same severity and dollar exposure as the brief. The page shows the share written by Gemini, the consistency pass rate, p50/p95 latency and fallback reasons. Briefing text itself is not stored. The Executive page labels each briefing with its source and warns when the check fails. A briefing is generated once per run per session, so page reruns don't call the model again.
+- **Exports**: run history and follow-through download as CSV for Excel or Google Sheets.
 
 ## Quick Start
 
