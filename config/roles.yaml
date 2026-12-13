@@ -13,3 +13,12 @@ pages:
   Technical: [admin, analyst]
   History: [operator, analyst, executive, admin]
   Agent Activity: [analyst, admin]
+# OIDC (when .streamlit/secrets.toml has an [auth] section): role from an ID-token claim.
+# First match wins, so list the most privileged group first. Unmapped users get no access.
+oidc:
+  claim: groups
+  roles:
+    tip-admins: admin
+    tip-analysts: analyst
+    tip-operators: operator
+    tip-executives: executive

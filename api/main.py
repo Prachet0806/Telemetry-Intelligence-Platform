@@ -5,7 +5,9 @@ from __future__ import annotations
 
 import hmac
 import json
+import logging
 import os
+from functools import lru_cache
 from pathlib import Path
 
 from fastapi import Depends, FastAPI, HTTPException, Query, Response
@@ -16,19 +18,72 @@ PROJECT_ROOT = Path(__file__).resolve().parents[1]
 app = FastAPI(title="Decision Intelligence API", version="1.0.0")
 
 _bearer = HTTPBearer(auto_error=False)
+logger = logging.getLogger("tip.api.access")
+
+# Asymmetric only: accepting HS256 would let anyone holding the public key forge tokens.
+_ALGORITHMS = ["RS256", "RS384", "RS512", "ES256", "ES384", "PS256"]
 
 
-def _require_api_key(
-    creds: HTTPAuthorizationCredentials | None = Depends(_bearer),
-) -> None:
-    """Require bearer credentials for data routes; open access only with APP_ENV=development."""
+@lru_cache(maxsize=4)
+def _jwks_client(issuer: str):
+    """Signing keys published by the issuer (OIDC discovery, then its jwks_uri)."""
+    import urllib.request
+
+    import jwt
+
+    with urllib.request.urlopen(issuer.rstrip("/") + "/.well-known/openid-configuration", timeout=10) as r:
+        meta = json.load(r)
+    if meta.get("issuer", "").rstrip("/") != issuer.rstrip("/"):
+        raise RuntimeError("OIDC discovery document is for a different issuer")
+    return jwt.PyJWKClient(meta["jwks_uri"], cache_keys=True)
+
+
+def _verify_jwt(token: str, scope: str) -> dict:
+    """Claims of a valid token carrying ``scope``. Raises HTTPException 401 / 403 / 503."""
+    import jwt
+
+    issuer, audience = os.getenv("OIDC_ISSUER", "").strip(), os.getenv("OIDC_AUDIENCE", "").strip()
+    if not audience:
+        raise HTTPException(503, "OIDC_AUDIENCE must be set when OIDC_ISSUER is set")
+    try:
+        key = _jwks_client(issuer).get_signing_key_from_jwt(token).key
+        claims = jwt.decode(token, key, algorithms=_ALGORITHMS, audience=audience, issuer=issuer,
+                            options={"require": ["exp", "iss", "aud", "sub"]})
+    except jwt.PyJWTError as exc:
+        raise HTTPException(401, f"Invalid token: {type(exc).__name__}") from exc
+    except (OSError, RuntimeError, KeyError) as exc:
+        raise HTTPException(503, "Identity provider unavailable") from exc
+    granted = claims.get("scp") or str(claims.get("scope", "")).split()
+    if scope not in (granted if isinstance(granted, list) else str(granted).split()):
+        raise HTTPException(403, f"Token lacks scope {scope}")
+    return claims
+
+
+def require_scope(scope: str):
+    """Data-route guard. With OIDC_ISSUER set, a JWT from that issuer carrying ``scope``;
+    otherwise the legacy shared API_KEY (fail closed unless APP_ENV=development)."""
+
+    def dependency(creds: HTTPAuthorizationCredentials | None = Depends(_bearer)) -> None:
+        token = (creds.credentials if creds else "").strip()
+        if os.getenv("OIDC_ISSUER", "").strip():
+            if not token:
+                raise HTTPException(401, "Missing bearer token")
+            claims = _verify_jwt(token, scope)
+            logger.info("access sub=%s scope=%s", claims.get("sub"), scope)
+            return
+        _require_api_key(token)
+
+    return dependency
+
+
+def _require_api_key(token: str) -> None:
+    """Legacy shared key: open access only with APP_ENV=development."""
     expected = os.getenv("API_KEY", "").strip()
     if not expected:
         # Fail closed: an unset or unknown APP_ENV is treated as production.
         if os.getenv("APP_ENV", "").strip().lower() != "development":
             raise HTTPException(503, "API is not configured with an API key")
         return
-    token = (creds.credentials if creds else "").strip()
     if not hmac.compare_digest(token, expected):
         raise HTTPException(401, "Invalid or missing API key")
 
@@ -68,12 +123,12 @@ def health(response: Response):
     }
 
 
-@app.get("/brief/latest", dependencies=[Depends(_require_api_key)])
+@app.get("/brief/latest", dependencies=[Depends(require_scope("tip:read"))])
 def brief_latest():
     return _latest_brief()
 
 
-@app.get("/brief/{run_id}", dependencies=[Depends(_require_api_key)])
+@app.get("/brief/{run_id}", dependencies=[Depends(require_scope("tip:read"))])
 def brief_by_id(run_id: str):
     from reporting.history_store import get_brief
 
@@ -83,14 +138,14 @@ def brief_by_id(run_id: str):
     return b
 
 
-@app.get("/runs", dependencies=[Depends(_require_api_key)])
+@app.get("/runs", dependencies=[Depends(require_scope("tip:read"))])
 def runs(limit: int = Query(default=20, ge=1, le=200)):
     from reporting.history_store import list_runs
 
     return list_runs(limit=limit)
 
 
-@app.get("/export/csv", dependencies=[Depends(_require_api_key)])
+@app.get("/export/csv", dependencies=[Depends(require_scope("tip:export"))])
 def export_csv():
     from reporting.export_utils import brief_to_csv
 
@@ -101,7 +156,7 @@ def export_csv():
     )
 
 
-@app.get("/export/pdf", dependencies=[Depends(_require_api_key)])
+@app.get("/export/pdf", dependencies=[Depends(require_scope("tip:export"))])
 def export_pdf():
     from reporting.export_utils import brief_to_pdf_bytes
 

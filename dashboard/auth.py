@@ -37,6 +37,30 @@ _DEV_DEFAULTS = {
 }
 
 
+def oidc_configured(st) -> bool:
+    """True when .streamlit/secrets.toml has an [auth] section (Streamlit's OIDC login)."""
+    try:
+        return "auth" in st.secrets
+    except Exception:  # no secrets file at all
+        return False
+
+
+def role_from_claims(claims: dict) -> str | None:
+    """Dashboard role from identity-provider claims, per the ``oidc`` block of roles.yaml.
+
+    The first mapping entry the user matches wins, so list the most privileged first.
+    No match means no access: an SSO account alone grants nothing.
+    """
+    cfg = load_roles().get("oidc") or {}
+    values = claims.get(cfg.get("claim", "groups")) or []
+    if isinstance(values, str):
+        values = values.split()
+    for group, role in (cfg.get("roles") or {}).items():
+        if group in values:
+            return str(role)
+    return None
+
+
 def check_login(username: str, password: str) -> str | None:
     """Return role on success, None otherwise. Passwords from env (never committed)."""
     cfg = load_roles()
@@ -100,6 +124,8 @@ def allowed_pages(role: str) -> list[str]:
 
 def require_page(st, page: str) -> bool:
     """Streamlit guard: returns True if current session role may view page."""
+    if oidc_configured(st) and not st.user.get("is_logged_in", False):  # role must not outlive the SSO session
+        st.session_state.pop("role", None)
     role = st.session_state.get("role")
     if not role:
         st.warning("Please log in on the Home page.")
@@ -112,6 +138,9 @@ def require_page(st, page: str) -> bool:
 
 def render_login(st) -> None:
     """Render the shared login/logout controls in the sidebar."""
+    if oidc_configured(st):
+        _render_sso(st)
+        return
     with st.sidebar:
         st.markdown("**Login (RBAC)**")
         if st.session_state.get("role"):
@@ -137,4 +166,26 @@ def render_login(st) -> None:
                 else:
                     st.error("Invalid credentials.")
         warn_if_dev_defaults(st)
+        st.divider()
+
+
+def _render_sso(st) -> None:
+    """OIDC login through the identity provider; passwords are not offered at all."""
+    with st.sidebar:
+        st.markdown("**Login (SSO)**")
+        if not st.user.get("is_logged_in", False):
+            st.session_state.pop("role", None)
+            st.session_state.pop("username", None)
+            st.button("Log in with SSO", on_click=st.login)
+        else:
+            claims = st.user.to_dict()
+            role = role_from_claims(claims)
+            st.session_state["username"] = str(claims.get("email") or claims.get("sub") or "unknown")
+            if role:
+                st.session_state["role"] = role
+                st.success(f"Logged in as {st.session_state['username']} ({role})")
+            else:
+                st.session_state.pop("role", None)
+                st.error("Your account has no dashboard role. Ask an admin to add you to a mapped group.")
+            st.button("Log out", on_click=st.logout)
         st.divider()

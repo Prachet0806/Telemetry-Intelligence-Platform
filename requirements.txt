@@ -27,6 +27,11 @@ fastapi==0.115.0
 uvicorn==0.30.0
 reportlab==4.2.0
 
+# Identity: OIDC tokens for the API, SSO login for the dashboard (st.login needs Authlib)
+PyJWT==2.11.0
+cryptography==46.0.3
+Authlib==1.9.11
+
 # Drift KS-test (#8, optional — ml/drift.py falls back to empirical CDF distance)
 # Uncomment for exact scipy KS statistic:
 # scipy==1.14.1
