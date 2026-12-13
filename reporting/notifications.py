@@ -12,11 +12,13 @@ pipeline always completes.
 
 from __future__ import annotations
 
+import http.client
 import json
 import logging
 import os
+import socket
+import ssl
 import time
-import urllib.request
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
@@ -102,8 +104,13 @@ def _redact_url(url: str) -> str:
         return "<redacted>"
 
 
-def _is_url_allowed(url: str) -> bool:
-    """Reject non-public webhook targets, including private DNS resolutions."""
+def _resolve_allowed(url: str) -> str | None:
+    """Resolve the webhook host once and return a public IP to connect to, else None.
+
+    Every address the name resolves to must be public: a mix of public and private
+    answers is refused. The caller connects to the returned IP itself, so DNS that
+    changes after this check (rebinding) cannot redirect the request.
+    """
     import ipaddress
     import socket
     from urllib.parse import urlsplit
@@ -111,26 +118,56 @@ def _is_url_allowed(url: str) -> bool:
     try:
         parts = urlsplit(url)
     except Exception:
-        return False
+        return None
     if parts.scheme != "https":  # webhook URLs often carry their secret token in the path
-        return False
+        return None
     host = (parts.hostname or "").lower()
     if not host or parts.username or parts.password:
-        return False
+        return None
     if host in ("169.254.169.254", "metadata.google.internal"):
-        return False
+        return None
     if host == "localhost" or host.endswith((".localhost", ".local", ".internal")):
-        return False
+        return None
     try:
-        addresses = socket.getaddrinfo(
-            host,
-            parts.port or (443 if parts.scheme == "https" else 80),
-            type=socket.SOCK_STREAM,
-        )
-        ips = {ipaddress.ip_address(item[4][0]) for item in addresses}
-        return bool(ips) and all(ip.is_global for ip in ips)
+        addresses = socket.getaddrinfo(host, parts.port or 443, type=socket.SOCK_STREAM)
+        ips = [ipaddress.ip_address(item[4][0]) for item in addresses]
     except (OSError, ValueError):
-        return False
+        return None
+    if not ips or not all(ip.is_global for ip in ips):
+        return None
+    return str(ips[0])
+
+
+def _is_url_allowed(url: str) -> bool:
+    return _resolve_allowed(url) is not None
+
+
+class _PinnedHTTPSConnection(http.client.HTTPSConnection):
+    """Connects to a pre-validated IP; TLS still verifies the certificate for the host name."""
+
+    def __init__(self, host: str, ip: str, port: int, timeout: float):
+        super().__init__(host, port, timeout=timeout, context=ssl.create_default_context())
+        self._ip = ip
+
+    def connect(self):
+        sock = socket.create_connection((self._ip, self.port), self.timeout)
+        self.sock = self._context.wrap_socket(sock, server_hostname=self.host)
+
+
+def _post(url: str, ip: str, body: bytes, headers: dict, timeout: float = 10) -> int:
+    """POST to ``url`` over a connection pinned to ``ip``. Redirects are never followed."""
+    from urllib.parse import urlsplit
+
+    parts = urlsplit(url)
+    path = (parts.path or "/") + (f"?{parts.query}" if parts.query else "")
+    conn = _PinnedHTTPSConnection(parts.hostname, ip, parts.port or 443, timeout)
+    try:
+        conn.request("POST", path, body=body, headers=headers)
+        resp = conn.getresponse()
+        resp.read()
+        return resp.status
+    finally:
+        conn.close()
 
 
 def _build_payload(brief: dict, fmt: str, cfg: dict | None = None) -> dict[str, Any]:
@@ -242,7 +279,8 @@ def send_severity_alert(
         return False
 
     url = cfg.get("webhook_url", "")
-    if not _is_url_allowed(url):
+    ip = _resolve_allowed(url)
+    if ip is None:
         logger.warning(
             "[ALERT] Refusing to dispatch to disallowed webhook URL %s.",
             _redact_url(url),
@@ -267,27 +305,15 @@ def send_severity_alert(
 
     for attempt in range(1, attempts + 1):
         try:
-            request = urllib.request.Request(
+            status = _post(
                 url,
-                data=json.dumps(payload).encode("utf-8"),
-                headers={
+                ip,
+                json.dumps(payload).encode("utf-8"),
+                {
                     "Content-Type": "application/json",
                     **({"Idempotency-Key": idempotency_key} if idempotency_key else {}),
                 },
-                method="POST",
             )
-
-            class _NoRedirect(urllib.request.HTTPRedirectHandler):
-                def redirect_request(self, req, fp, code, msg, headers, newurl):
-                    return None
-
-            opener = urllib.request.build_opener(_NoRedirect)
-            with opener.open(request, timeout=10) as response:
-                raw_status = getattr(response, "status", 200)
-                try:
-                    status = int(raw_status)
-                except (TypeError, ValueError):
-                    status = 200
             if not 200 <= status < 300:
                 raise OSError(f"webhook returned HTTP {status}")
             logger.info(

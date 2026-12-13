@@ -1,4 +1,3 @@
-from unittest.mock import MagicMock, patch
 
 import pytest
 
@@ -53,72 +52,76 @@ def test_min_severity_override():
     assert should_alert("Moderate", cfg)
 
 
-@patch("reporting.notifications.urllib.request.build_opener")
-def test_send_alert_success_on_first_try(mock_build_opener, monkeypatch):
-    monkeypatch.setattr("reporting.notifications._is_url_allowed", lambda _url: True)
-    mock_response = MagicMock()
-    mock_response.status = 200
-    mock_opener = MagicMock()
-    mock_opener.open.return_value.__enter__.return_value = mock_response
-    mock_build_opener.return_value = mock_opener
-
-    brief = {
-        "Severity": "High",
-        "Estimated Financial Exposure": "$100,000.00",
-        "Executive Summary": "Test summary",
-        "Recommended Actions": ["Action 1", "Action 2"],
-        "Confidence Level": "High",
-        "Signal Summary": {},
-    }
-    assert send_severity_alert(brief, _CFG) is True
-    assert mock_opener.open.call_count == 1
+_BRIEF = {
+    "Severity": "High",
+    "Estimated Financial Exposure": "$100,000.00",
+    "Executive Summary": "Test summary",
+    "Recommended Actions": ["Action 1"],
+    "Confidence Level": "High",
+    "Signal Summary": {},
+}
 
 
-@patch("reporting.notifications.urllib.request.build_opener")
-def test_send_alert_retry_then_success(mock_build_opener, monkeypatch):
-    monkeypatch.setattr("reporting.notifications._is_url_allowed", lambda _url: True)
-    mock_response = MagicMock()
-    mock_response.status = 200
-    # Make the mock its own context manager so side_effect entries work
-    # with `with urlopen(...) as response`.
-    mock_response.__enter__.return_value = mock_response
-    mock_response.__exit__.return_value = False
-    mock_opener = MagicMock()
-    mock_opener.open.return_value.__enter__.return_value = mock_response
-    mock_build_opener.return_value = mock_opener
+def _fake_post(monkeypatch, outcomes):
+    """Each outcome is an HTTP status or an exception, used in order."""
+    calls = []
+    monkeypatch.setattr("reporting.notifications._resolve_allowed", lambda _url: "93.184.216.34")
 
-    # First call fails, second succeeds
-    mock_opener.open.side_effect = [Exception("network error"), mock_response]
+    def post(url, ip, body, headers, timeout=10):
+        calls.append((url, ip))
+        out = outcomes[len(calls) - 1]
+        if isinstance(out, Exception):
+            raise out
+        return out
 
-    brief = {
-        "Severity": "High",
-        "Estimated Financial Exposure": "$100,000.00",
-        "Executive Summary": "Test summary",
-        "Recommended Actions": ["Action 1"],
-        "Confidence Level": "High",
-        "Signal Summary": {},
-    }
-    assert send_severity_alert(brief, _CFG) is True
-    assert mock_opener.open.call_count == 2
+    monkeypatch.setattr("reporting.notifications._post", post)
+    return calls
 
 
-@patch("reporting.notifications.urllib.request.build_opener")
-def test_send_alert_all_retries_fail(mock_build_opener, monkeypatch):
-    monkeypatch.setattr("reporting.notifications._is_url_allowed", lambda _url: True)
-    mock_opener = MagicMock()
-    mock_opener.open.side_effect = Exception("persistent failure")
-    mock_build_opener.return_value = mock_opener
+def test_send_alert_success_on_first_try(monkeypatch):
+    calls = _fake_post(monkeypatch, [200])
+    assert send_severity_alert(_BRIEF, _CFG) is True
+    assert calls == [("https://example.invalid/hook", "93.184.216.34")]
 
-    brief = {
-        "Severity": "High",
-        "Estimated Financial Exposure": "$100,000.00",
-        "Executive Summary": "Test summary",
-        "Recommended Actions": ["Action 1"],
-        "Confidence Level": "High",
-        "Signal Summary": {},
-    }
-    assert send_severity_alert(brief, _CFG) is False
-    assert mock_opener.open.call_count == 2  # retry_attempts=2
+
+def test_send_alert_retry_then_success(monkeypatch):
+    calls = _fake_post(monkeypatch, [OSError("network error"), 200])
+    assert send_severity_alert(_BRIEF, _CFG) is True
+    assert len(calls) == 2
+
+
+def test_send_alert_all_retries_fail(monkeypatch):
+    calls = _fake_post(monkeypatch, [OSError("down"), 503])
+    assert send_severity_alert(_BRIEF, _CFG) is False
+    assert len(calls) == 2  # retry_attempts=2
+
+
+def test_dns_answer_with_any_private_address_is_refused(monkeypatch):
+    from reporting import notifications as n
+
+    answers = [(None, None, None, None, ("93.184.216.34", 443)), (None, None, None, None, ("10.0.0.5", 443))]
+    monkeypatch.setattr(n.socket, "getaddrinfo", lambda *a, **k: answers)
+    assert n._resolve_allowed("https://hooks.example/x") is None
+
+
+def test_connection_is_pinned_to_the_validated_ip(monkeypatch):
+    """DNS rebinding: a later lookup returning a private address must not matter."""
+    from reporting import notifications as n
+
+    lookups = iter([[(None, None, None, None, ("93.184.216.34", 443))],
+                    [(None, None, None, None, ("127.0.0.1", 443))]])
+    monkeypatch.setattr(n.socket, "getaddrinfo", lambda *a, **k: next(lookups))
+    seen = {}
+
+    def create_connection(addr, timeout=None):
+        seen["addr"] = addr
+        raise ConnectionRefusedError("stop before TLS")
+
+    monkeypatch.setattr(n.socket, "create_connection", create_connection)
+    ip = n._resolve_allowed("https://hooks.example/x")
+    with pytest.raises(ConnectionRefusedError):
+        n._post("https://hooks.example/x", ip, b"{}", {})
+    assert seen["addr"] == ("93.184.216.34", 443)  # never re-resolved to 127.0.0.1
 
 
 def test_payload_format_slack():
