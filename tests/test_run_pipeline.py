@@ -70,7 +70,7 @@ def test_lease_allows_one_holder_and_frees_on_release_or_expiry(tmp_path):
     assert not acquire_lease("pipeline", "b", 3600, db_path=db)
     assert acquire_lease("pipeline", "a", 3600, db_path=db)  # holder may renew
     release_lease("pipeline", "a", db_path=db)
-    assert acquire_lease("pipeline", "b", 0, db_path=db)  # zero TTL: expires at once
+    assert acquire_lease("pipeline", "b", -1, db_path=db)  # already expired (0 can tie on coarse clocks)
     assert acquire_lease("pipeline", "c", 3600, db_path=db)  # b's lease already expired
 
 

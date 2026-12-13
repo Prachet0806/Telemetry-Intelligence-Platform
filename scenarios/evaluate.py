@@ -258,13 +258,16 @@ def render(sim, rules, iforest, seed) -> str:
         "- The deterministic rules fire on every scenario they target, by construction; what this run "
         "shows is that they do, how fast at an hourly cadence, and how quiet normal traffic stays.",
         "- Every false alarm is listed above with its reason. Novel-sequence findings (AGT-007) fire once "
-        "on a rare but benign path and are then learned; the volume baseline (AGT-006) ignores time of "
-        "day, so an unusually busy morning can cross it.",
+        "on a rare but benign path and are then learned. The volume baselines (AGT-006 calls, AGT-008 "
+        "distinct sensitive records) compare each hour with the same hour on the same kind of day, with a "
+        "floor for counting noise, so they only warm up after a few days of history.",
         "- The Isolation Forest judges each execution alone. It cannot see tool definitions or whether "
         "the agent was authorized, so it misses those attacks, and its partial catches cost "
         f"{iforest['false_alarms']} false alarms against the rules' {rules['window_false_alarms']} in the same window.",
-        "- `slow_harvest` stays inside approved tools and normal volume and is kept in the suite as a "
-        "known gap: catching it needs per-resource baselines (records touched per agent per day).",
+        "- `slow_harvest` reads twelve records over about an hour through an approved tool. At a quiet "
+        "hour AGT-008 sees it; during business hours it sits inside normal variation (about ten records an "
+        "hour), so it stays in the suite as a partly detected gap. `bulk_harvest` (forty records in twenty "
+        "minutes) is what AGT-008 is built to catch.",
         "- Traffic is scripted, not a live LLM. The next validation step is replaying real agent "
         "sessions captured with the proxy.",
         "",

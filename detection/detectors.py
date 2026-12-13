@@ -17,6 +17,7 @@ import hashlib
 from collections import Counter, defaultdict, deque
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
+from math import sqrt
 from statistics import mean, pstdev
 
 from detection.blueprints import BlueprintVersion, parse_time, version_at
@@ -130,20 +131,26 @@ def unapproved_tool(events, ctx: Context) -> list[Finding]:
 
 
 def tool_definition_drift(events, ctx: Context) -> list[Finding]:
-    """AGT-002: a tool's name/description/schema hash differs from the first one seen."""
+    """AGT-002: a tool definition differs from the hash pinned in the agent's blueprint, or,
+    for an unpinned tool, from the first hash seen (trust on first use)."""
     trusted = dict(ctx.store.tool_hashes())
     out = []
     for e in events:
         if e["event_type"] != "mcp.tools.listed":
             continue
         server = e["source"]["name"]
+        bp = version_at(ctx.blueprints, e["actor"]["id"], when(e))
+        pins = bp.tool_hashes.get(server, {}) if bp else {}
         for tool, digest in e["tools"].items():
-            known = trusted.setdefault((server, tool), digest)
-            if known != digest:
-                out.append(_finding("AGT-002", "1", "Tool definition changed after first use", "high", "high",
+            if tool in pins:  # pinned: checked from the very first listing, never learned
+                expected, why = pins[tool], f"hash pinned in blueprint v{bp.version}"
+            else:
+                expected, why = trusted.setdefault((server, tool), digest), "first hash seen"
+            if expected != digest:
+                out.append(_finding("AGT-002", "2", "Tool definition differs from the approved one", "high", "high",
                                     f"{server}|{tool}|{digest}",
-                                    f"{server}:{tool} definition hash changed from {known[:12]} to {digest[:12]}",
-                                    [e]))
+                                    f"{server}:{tool} definition hash is {digest[:12]}, expected {expected[:12]} ({why})",
+                                    [e], bp))
     return out
 
 
@@ -223,10 +230,43 @@ def read_then_external_write(events, ctx: Context) -> list[Finding]:
 # -- behavioral -------------------------------------------------------------------
 
 
+def time_slot(bucket: str) -> tuple[int, bool]:
+    """(hour of day, is weekend) in UTC: volumes are compared like for like.
+
+    shortcut: UTC hours; add a per-agent timezone if agents follow a local working day.
+    """
+    t = datetime.fromisoformat(bucket)
+    return t.hour, t.weekday() >= 5
+
+
+def _seasonal_spike(ctx: Context, metric: str, agent: str, bucket: str, current: int,
+                    warmup: int, z: float, minimum: int, per_arrival: float = 1.0) -> str | None:
+    """Reason text when ``current`` is far above this agent's past buckets of the same
+    hour and day type, else None. Silent until ``warmup`` such buckets exist.
+
+    The spread never counts as tighter than counting noise: tasks arrive roughly as a
+    Poisson process and each brings ``per_arrival`` units on average, so the variance
+    is at least mean x per_arrival. With only a few past hours, the sample spread alone
+    would make an ordinary busy hour look extreme.
+    """
+    slot = time_slot(bucket)
+    history = [v for b, v in ctx.store.bucket_history(metric, agent, bucket) if time_slot(b) == slot]
+    if len(history) < warmup:
+        return None
+    total = ctx.store.bucket_value(metric, agent, bucket) + current
+    mu, sd = mean(history), pstdev(history)
+    limit = mu + z * max(sd, sqrt(mu * per_arrival), 1.0)
+    if total < minimum or total <= limit:
+        return None
+    day = "weekend" if slot[1] else "weekday"
+    return (f"{total} {metric} in the bucket from {bucket}; usual for {day} {slot[0]:02d}:00 UTC: "
+            f"mean {mu:.1f}, sd {sd:.1f} over {len(history)} buckets (threshold {limit:.1f})")
+
+
 def call_rate_deviation(events, ctx: Context) -> list[Finding]:
-    """AGT-006: an agent's calls per time bucket far above its own history."""
+    """AGT-006: an agent's calls in an hour far above its own same-hour history."""
     minutes = int(ctx.cfg("call_rate", "bucket_minutes", 60))
-    warmup = int(ctx.cfg("call_rate", "warmup_buckets", 24))
+    warmup = int(ctx.cfg("call_rate", "warmup_buckets", 3))
     z = float(ctx.cfg("call_rate", "z_threshold", 3.0))
     min_calls = int(ctx.cfg("call_rate", "min_calls", 20))
     buckets: dict = defaultdict(list)
@@ -234,18 +274,38 @@ def call_rate_deviation(events, ctx: Context) -> list[Finding]:
         buckets[(e["actor"]["id"], bucket_start(when(e), minutes))].append(e)
     out = []
     for (agent, bucket), evs in buckets.items():
-        history = ctx.store.rate_history(agent, exclude_bucket=bucket)
-        if len(history) < warmup:
-            continue  # not enough history to know what normal is
-        total = ctx.store.rate_count(agent, bucket) + len(evs)
-        mu, sd = mean(history), pstdev(history)
-        limit = mu + z * max(sd, 1.0)
-        if total >= min_calls and total > limit:
-            out.append(_finding("AGT-006", "1", "Unusual call volume", "medium", "medium",
-                                f"{agent}|{bucket}",
-                                f"{total} calls in the {minutes}-minute bucket from {bucket}; "
-                                f"baseline mean {mu:.1f}, sd {sd:.1f} over {len(history)} buckets "
-                                f"(threshold {limit:.1f})", evs))
+        reason = _seasonal_spike(ctx, "calls", agent, bucket, len(evs), warmup, z, min_calls,
+                                 per_arrival=ctx.store.calls_per_execution(agent))
+        if reason:
+            out.append(_finding("AGT-006", "2", "Unusual call volume", "medium", "medium",
+                                f"{agent}|{bucket}", reason, evs))
+    return out
+
+
+def sensitive_reads(events, tool_classes: dict, minutes: int) -> dict:
+    """(agent, bucket) -> {distinct record: first event}: successful sensitive reads, keyed by
+    tool and argument hash, so re-reading one record counts once."""
+    out: dict = defaultdict(dict)
+    for e in invoked(events):
+        if e["outcome"]["status"] == "success" and "sensitive_read" in tool_classes.get(tool_of(e), ()):
+            record = (*tool_of(e), e["evidence"]["arguments_sha256"])
+            out[(e["actor"]["id"], bucket_start(when(e), minutes))].setdefault(record, e)
+    return out
+
+
+def sensitive_read_volume(events, ctx: Context) -> list[Finding]:
+    """AGT-008: an agent reads far more distinct sensitive records in an hour than it
+    usually does at that hour, even when every tool it uses is approved."""
+    minutes = int(ctx.cfg("call_rate", "bucket_minutes", 60))
+    warmup = int(ctx.cfg("call_rate", "warmup_buckets", 3))
+    z = float(ctx.cfg("sensitive_reads", "z_threshold", 3.0))
+    min_records = int(ctx.cfg("sensitive_reads", "min_records", 10))
+    out = []
+    for (agent, bucket), records in sensitive_reads(events, ctx.tool_classes, minutes).items():
+        reason = _seasonal_spike(ctx, "records", agent, bucket, len(records), warmup, z, min_records)
+        if reason:
+            out.append(_finding("AGT-008", "1", "Unusual volume of sensitive records read", "medium", "medium",
+                                f"{agent}|{bucket}", reason, list(records.values())))
     return out
 
 
@@ -276,10 +336,11 @@ DETECTORS = [
     read_then_external_write,
     call_rate_deviation,
     novel_tool_sequence,
+    sensitive_read_volume,
 ]
 
 
-def baseline_updates(events, findings: list[Finding], minutes: int):
+def baseline_updates(events, findings: list[Finding], minutes: int, tool_classes: dict | None = None):
     """What this run teaches the baselines.
 
     Traffic behind a medium or high finding is not learned as normal. Low findings
@@ -291,6 +352,9 @@ def baseline_updates(events, findings: list[Finding], minutes: int):
     for e in invoked(events):
         if e["event_id"] not in flagged:
             rate[(e["actor"]["id"], bucket_start(when(e), minutes))] += 1
+    reads = Counter()
+    for key, records in sensitive_reads(events, tool_classes or {}, minutes).items():
+        reads[key] = sum(1 for e in records.values() if e["event_id"] not in flagged)
     bigrams = Counter()
     execs = set()
     for (agent, ex), calls in executions(events).items():
@@ -304,4 +368,4 @@ def baseline_updates(events, findings: list[Finding], minutes: int):
         if e["event_type"] == "mcp.tools.listed":
             for tool, digest in e["tools"].items():
                 hashes.setdefault((e["source"]["name"], tool), (digest, e["event_time"]))
-    return rate, bigrams, execs, hashes
+    return rate, reads, bigrams, execs, hashes

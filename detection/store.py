@@ -32,6 +32,9 @@ CREATE TABLE IF NOT EXISTS agent_tool_definitions(
 CREATE TABLE IF NOT EXISTS agent_rate_buckets(
     agent_id TEXT NOT NULL, bucket_start TEXT NOT NULL, calls INTEGER NOT NULL,
     PRIMARY KEY(agent_id, bucket_start));
+CREATE TABLE IF NOT EXISTS agent_read_buckets(
+    agent_id TEXT NOT NULL, bucket_start TEXT NOT NULL, records INTEGER NOT NULL,
+    PRIMARY KEY(agent_id, bucket_start));
 CREATE TABLE IF NOT EXISTS agent_bigrams(
     agent_id TEXT NOT NULL, a TEXT NOT NULL, b TEXT NOT NULL, count INTEGER NOT NULL,
     PRIMARY KEY(agent_id, a, b));
@@ -86,19 +89,31 @@ class DetectionStore:
     def tool_hashes(self) -> dict[tuple[str, str], str]:
         return {(s, t): h for s, t, h in self.conn.execute("SELECT server_id, tool, sha256 FROM agent_tool_definitions")}
 
-    def rate_history(self, agent_id: str, exclude_bucket: str, limit: int = 168) -> list[int]:
+    # metric -> (table, column): tool calls, and distinct sensitive records read
+    _BUCKETS = {"calls": ("agent_rate_buckets", "calls"), "records": ("agent_read_buckets", "records")}
+
+    def bucket_history(self, metric: str, agent_id: str, exclude_bucket: str, limit: int = 24 * 7 * 8):
+        """(bucket_start, value) for the agent's past buckets, newest first (8 weeks of hours)."""
+        table, col = self._BUCKETS[metric]
         rows = self.conn.execute(
-            "SELECT calls FROM agent_rate_buckets WHERE agent_id=? AND bucket_start<>? "
+            f"SELECT bucket_start, {col} FROM {table} WHERE agent_id=? AND bucket_start<>? "
             "ORDER BY bucket_start DESC LIMIT ?",
             (agent_id, exclude_bucket, limit),
         )
-        return [r[0] for r in rows]
+        return rows.fetchall()
 
-    def rate_count(self, agent_id: str, bucket: str) -> int:
+    def bucket_value(self, metric: str, agent_id: str, bucket: str) -> int:
+        table, col = self._BUCKETS[metric]
         r = self.conn.execute(
-            "SELECT calls FROM agent_rate_buckets WHERE agent_id=? AND bucket_start=?", (agent_id, bucket)
+            f"SELECT {col} FROM {table} WHERE agent_id=? AND bucket_start=?", (agent_id, bucket)
         ).fetchone()
         return r[0] if r else 0
+
+    def calls_per_execution(self, agent_id: str) -> float:
+        """Average tool calls per execution in this agent's learned history (1.0 when unknown)."""
+        calls = self.conn.execute("SELECT SUM(calls) FROM agent_rate_buckets WHERE agent_id=?", (agent_id,)).fetchone()[0]
+        execs = self.execution_count(agent_id)
+        return max(1.0, (calls or 0) / execs) if execs else 1.0
 
     def bigrams(self, agent_id: str) -> set[tuple[str, str]]:
         return {(a, b) for a, b in self.conn.execute("SELECT a, b FROM agent_bigrams WHERE agent_id=?", (agent_id,))}
@@ -116,6 +131,7 @@ class DetectionStore:
         findings: Iterable,
         *,
         rate_counts: Counter,
+        read_counts: Counter | None = None,
         bigrams: Counter,
         executions: set[tuple[str, str, str]],
         tool_hashes: dict[tuple[str, str], tuple[str, str]],
@@ -135,6 +151,12 @@ class DetectionStore:
                 self.conn.execute(
                     "INSERT INTO agent_rate_buckets VALUES(?,?,?) "
                     "ON CONFLICT(agent_id, bucket_start) DO UPDATE SET calls=calls+excluded.calls",
+                    (agent, bucket, n),
+                )
+            for (agent, bucket), n in (read_counts or {}).items():
+                self.conn.execute(
+                    "INSERT INTO agent_read_buckets VALUES(?,?,?) "
+                    "ON CONFLICT(agent_id, bucket_start) DO UPDATE SET records=records+excluded.records",
                     (agent, bucket, n),
                 )
             for (agent, a, b), n in bigrams.items():

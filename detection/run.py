@@ -30,6 +30,7 @@ _THRESHOLD_SPEC = {
     "call_rate": {"bucket_minutes": (int, 1), "warmup_buckets": (int, 0),
                   "z_threshold": (float, 0.1), "min_calls": (int, 0)},
     "novel_sequence": {"warmup_executions": (int, 0)},
+    "sensitive_reads": {"z_threshold": (float, 0.1), "min_records": (int, 0)},
     "incidents": {"window_minutes": (int, 1)},
 }
 
@@ -76,8 +77,9 @@ def run_detection(
         ctx = Context(blueprints, tool_classes, store, thresholds)
         findings = [f for detect in DETECTORS for f in detect(new, ctx)]
         minutes = int((thresholds.get("call_rate") or {}).get("bucket_minutes", 60))
-        rate, bigrams, execs, hashes = baseline_updates(new, findings, minutes)
-        store.commit_run(new, findings, rate_counts=rate, bigrams=bigrams, executions=execs, tool_hashes=hashes)
+        rate, reads, bigrams, execs, hashes = baseline_updates(new, findings, minutes, tool_classes)
+        store.commit_run(new, findings, rate_counts=rate, read_counts=reads, bigrams=bigrams,
+                         executions=execs, tool_hashes=hashes)
     finally:
         store.close()
     window = int((thresholds.get("incidents") or {}).get("window_minutes", 60))

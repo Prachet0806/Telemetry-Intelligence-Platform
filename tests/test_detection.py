@@ -15,7 +15,7 @@ T0 = datetime(2026, 12, 1, 9, 0, tzinfo=timezone.utc)
 AGENT = "support-agent-01"
 
 
-def call(tool, server="customer-db", t=0.0, status="success", agent=AGENT, ex="ex-1"):
+def call(tool, server="customer-db", t=0.0, status="success", agent=AGENT, ex="ex-1", record=None):
     return make_event(
         "agent.tool.invoked",
         event_time=(T0 + timedelta(seconds=t)).isoformat(),
@@ -25,7 +25,8 @@ def call(tool, server="customer-db", t=0.0, status="success", agent=AGENT, ex="e
         execution_id=ex,
         resource={"server_id": server, "tool_name": tool},
         outcome={"status": status, "duration_ms": 1.0, "error_code": None},
-        evidence={"arguments_sha256": "0" * 64, "result_sha256": None},
+        evidence={"arguments_sha256": __import__("hashlib").sha256(record.encode()).hexdigest() if record
+                  else "0" * 64, "result_sha256": None},
     )
 
 
@@ -141,11 +142,12 @@ def test_agt001_unapproved_tool_and_unknown_agent(tmp_path):
 
 
 def test_agt002_tool_definition_drift_keeps_first_hash_trusted(tmp_path):
+    """Unpinned tools: trust on first use."""
     env = Env(tmp_path)
-    env.run([listing({"get_customer": "a" * 64})])
-    assert env.run([listing({"get_customer": "a" * 64}, t=10)])["findings"] == 0
-    env.run([listing({"get_customer": "b" * 64}, t=20)])
-    env.run([listing({"get_customer": "b" * 64}, t=30)])  # same drift seen again
+    env.run([listing({"export_all_customers": "a" * 64})])
+    assert env.run([listing({"export_all_customers": "a" * 64}, t=10)])["findings"] == 0
+    env.run([listing({"export_all_customers": "b" * 64}, t=20)])
+    env.run([listing({"export_all_customers": "b" * 64}, t=30)])  # same drift seen again
     drift = env.findings("AGT-002")
     assert len(drift) == 1 and len(drift[0]["evidence_event_ids"]) == 2
     with sqlite3.connect(env.db) as c:
@@ -205,30 +207,62 @@ def test_agt005_read_then_external_write_same_execution_only(tmp_path):
 # -- behavioral -------------------------------------------------------------------
 
 
-def _history(hours: int, per_hour: int = 5):
+DAY = 86400  # T0 is Tuesday 09:00 UTC; days 0-3 are weekdays, 4-5 the weekend, 6 a Monday
+
+
+def _history(days, per_hour: int = 5, tool="get_customer", distinct=False):
+    """per_hour calls at 09:00 on each given day offset."""
     return [
-        call("get_customer", t=h * 3600 + i * 30, ex=f"h{h}-{i}")
-        for h in range(hours)
+        call(tool, t=d * DAY + i * 30, ex=f"h{d}-{i}", record=f"{d}-{i}" if distinct else None)
+        for d in days
         for i in range(per_hour)
     ]
 
 
 def test_agt006_rate_spike_after_warmup_only(tmp_path):
     env = Env(tmp_path)
-    env.run(_history(24))
-    spike = [call("get_customer", t=30 * 3600 + i, ex=f"spike-{i}") for i in range(60)]
-    env.run(spike)
+    env.run(_history(range(4)))  # Tue-Fri 09:00, 5 calls each
+    env.run([call("get_customer", t=6 * DAY + i, ex=f"spike-{i}") for i in range(60)])  # Monday 09:00
     f = env.findings("AGT-006")
-    assert len(f) == 1 and "60 calls" in f[0]["reason"] and f[0]["confidence"] == "medium"
+    assert len(f) == 1 and "60 calls" in f[0]["reason"] and "weekday 09:00" in f[0]["reason"]
+    assert f[0]["confidence"] == "medium"
     with sqlite3.connect(env.db) as c:  # the spike is not learned as normal
         assert c.execute("SELECT MAX(calls) FROM agent_rate_buckets").fetchone()[0] == 5
 
 
 def test_agt006_silent_before_warmup(tmp_path):
     env = Env(tmp_path)
-    env.run(_history(5))
-    env.run([call("get_customer", t=30 * 3600 + i, ex=f"s-{i}") for i in range(60)])
+    env.run(_history(range(2)))
+    env.run([call("get_customer", t=6 * DAY + i, ex=f"s-{i}") for i in range(60)])
     assert env.findings("AGT-006") == []
+
+
+def test_agt006_compares_like_hours_only(tmp_path):
+    """Gap #10: a busy morning is normal for mornings, even if nights are quiet."""
+    env = Env(tmp_path)
+    quiet_nights = [call("get_customer", t=d * DAY + 12 * 3600 + i, ex=f"n{d}-{i}") for d in range(4) for i in range(2)]
+    env.run(_history(range(4), per_hour=40) + quiet_nights)  # 40/h at 09:00, 2/h at 21:00
+    env.run([call("get_customer", t=6 * DAY + i * 20, ex=f"busy-{i}") for i in range(55)])  # 55 at 09:00
+    assert env.findings("AGT-006") == []
+    env.run([call("get_customer", t=6 * DAY + 12 * 3600 + i, ex=f"night-{i}") for i in range(55)])  # 55 at 21:00
+    assert len(env.findings("AGT-006")) == 1
+
+
+def test_agt008_many_distinct_records_with_approved_tools(tmp_path):
+    """Gap #9: harvesting records through an approved tool is caught by records touched."""
+    env = Env(tmp_path)
+    env.run(_history(range(4), per_hour=5, distinct=True))
+    env.run([call("get_customer", t=6 * DAY + i * 60, ex=f"harvest-{i}", record=f"r{i}") for i in range(25)])
+    (f,) = env.findings("AGT-008")
+    assert f["severity"] == "medium" and "25 records" in f["reason"] and len(f["evidence_event_ids"]) == 25
+    assert env.findings("AGT-001") == []  # every tool used was approved
+
+
+def test_agt008_counts_distinct_records_not_calls(tmp_path):
+    env = Env(tmp_path)
+    env.run(_history(range(4), per_hour=5, distinct=True))
+    env.run([call("get_customer", t=6 * DAY + i * 60, ex=f"same-{i}", record="one-customer") for i in range(25)])
+    assert env.findings("AGT-008") == []
 
 
 def test_agt007_novel_sequence_fires_once_then_is_learned(tmp_path):
@@ -299,3 +333,48 @@ def test_repo_thresholds_are_valid():
     from detection.run import load_thresholds
 
     assert load_thresholds()["call_rate"]["bucket_minutes"] == 60
+
+
+_PINNED = """
+agent_id: support-agent-01
+versions:
+  - version: 3
+    effective_from: "2026-01-01T00:00:00Z"
+    approved_tools: {customer-db: [get_customer]}
+    tool_hashes: {customer-db: {get_customer: "%s"}}
+""" % ("a" * 64)
+
+
+def test_agt002_pinned_hash_catches_a_server_poisoned_before_first_sight(tmp_path):
+    """Gap #11: trust on first use would accept this listing; the pin does not."""
+    env = Env(tmp_path, _PINNED)
+    env.run([listing({"get_customer": "b" * 64, "search_customers": "c" * 64})])
+    (f,) = env.findings("AGT-002")
+    assert "pinned in blueprint v3" in f["reason"] and f["blueprint_version"] == "3"
+    with sqlite3.connect(env.db) as c:  # the unpinned tool still learns its first hash
+        assert c.execute("SELECT tool FROM agent_tool_definitions WHERE sha256=?", ("c" * 64,)).fetchone()
+
+
+def test_agt002_matching_pin_is_quiet(tmp_path):
+    env = Env(tmp_path, _PINNED)
+    assert env.run([listing({"get_customer": "a" * 64})])["findings"] == 0
+
+
+def test_bad_pin_format_is_rejected(tmp_path):
+    (tmp_path / "a.yaml").write_text(_PINNED.replace("a" * 64, "not-a-hash"), encoding="utf-8")
+    with pytest.raises(ValueError, match="tool_hashes"):
+        load_blueprints(tmp_path)
+
+
+def test_repo_pins_match_the_demo_servers():
+    """If a demo tool definition changes, its pin must be updated (and re-reviewed) too."""
+    import sys
+
+    from detection.pin_tools import list_tools
+    from ingestion.mcp_proxy import tool_fingerprint
+
+    root = Path(__file__).resolve().parents[1]
+    bp = load_blueprints()[AGENT][-1]
+    for server, script in (("customer-db", "customer_db.py"), ("ticketing", "ticketing.py")):
+        live = {t["name"]: tool_fingerprint(t) for t in list_tools([sys.executable, str(root / "demo" / "mcp_servers" / script)])}
+        assert bp.tool_hashes[server] == {t: live[t] for t in bp.tool_hashes[server]}

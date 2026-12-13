@@ -104,3 +104,39 @@ def test_triage_transitions_reasons_and_history(tmp_path):
     # a closed incident is not reused: new activity opens a fresh one
     env.run([call("export_all_customers", t=120, ex="b")])
     assert len(_incidents(env)) == 2
+
+
+def _drift_incident(tmp_path):
+    from tests.test_detection import listing
+
+    env = Env(tmp_path)
+    env.run([listing({"export_all_customers": "a" * 64})])
+    env.run([listing({"export_all_customers": "b" * 64}, t=10)])  # AGT-002 opens an incident
+    (inc,) = _incidents(env)
+    return env, inc["incident_id"], listing
+
+
+def test_resolved_incident_reopens_when_its_finding_recurs(tmp_path):
+    """Gap #13: the server still serves the changed definition, so the fix did not hold."""
+    env, iid, listing = _drift_incident(tmp_path)
+    set_status(iid, "resolved", "ana", "Server rolled back.", db=env.db)
+    env.run([listing({"export_all_customers": "b" * 64}, t=20)])  # same changed hash again
+    detail = incident_detail(iid, env.db)
+    assert detail["status"] == "open" and detail["alerted_severity"] is None
+    last = detail["history"][-1]
+    assert (last["old_status"], last["new_status"], last["actor"]) == ("resolved", "open", "detection")
+    assert len(_incidents(env)) == 1  # reopened, not duplicated
+
+
+def test_resolved_incident_stays_closed_without_recurrence(tmp_path):
+    env, iid, listing = _drift_incident(tmp_path)
+    set_status(iid, "resolved", "ana", "Server rolled back.", db=env.db)
+    env.run([listing({"export_all_customers": "a" * 64}, t=20)])  # back to the trusted hash
+    assert incident_detail(iid, env.db)["status"] == "resolved"
+
+
+def test_false_positive_is_not_reopened(tmp_path):
+    env, iid, listing = _drift_incident(tmp_path)
+    set_status(iid, "false_positive", "ana", "Planned description update.", db=env.db)
+    env.run([listing({"export_all_customers": "b" * 64}, t=20)])
+    assert incident_detail(iid, env.db)["status"] == "false_positive"

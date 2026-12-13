@@ -5,6 +5,9 @@ A finding joins the agent's active incident when it starts within
 finding opens a new one. Low findings (novel sequences) never open an incident
 on their own, but join an active one as context. Incidents are triaged by people
 (open -> investigating -> resolved / false_positive), with every change recorded.
+A resolved incident reopens when one of its findings is detected again after the
+resolution: the fix did not hold. A false positive stays closed: someone judged
+that exact behaviour benign.
 """
 
 from __future__ import annotations
@@ -96,6 +99,20 @@ def correlate(db=None, window_minutes: int = 60) -> list[dict]:
                     continue  # low on its own: stays a finding until an incident needs the context
                 c.execute("INSERT INTO agent_incident_findings VALUES(?,?)", (finding_id, incident_id))
                 _refresh(c, incident_id)  # later findings in this batch compare against fresh last_seen
+
+            # A finding re-detected after its incident was resolved reopens it (and re-alerts).
+            for incident_id, finding_id in c.execute(
+                "SELECT n.incident_id, MIN(f.finding_id) FROM agent_incidents n "
+                "JOIN agent_incident_findings i ON i.incident_id = n.incident_id "
+                "JOIN agent_findings f ON f.finding_id = i.finding_id "
+                "WHERE n.status = 'resolved' AND f.detected_at >= "
+                "(SELECT MAX(changed_at) FROM agent_incident_history h WHERE h.incident_id = n.incident_id) "
+                "GROUP BY n.incident_id"
+            ).fetchall():
+                c.execute("UPDATE agent_incidents SET status='open', alerted_severity=NULL WHERE incident_id=?",
+                          (incident_id,))
+                _history(c, incident_id, "resolved", "open", "detection",
+                         f"finding {finding_id} detected again after resolution")
 
             # Findings merged in later runs can extend an incident already open.
             for (incident_id,) in c.execute(

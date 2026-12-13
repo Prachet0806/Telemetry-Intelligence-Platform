@@ -30,18 +30,19 @@ agent  ──JSON-RPC──▶  tip-mcp-proxy  ──JSON-RPC──▶  MCP serv
   says about itself is trusted: identity comes from the proxy's deployment
   (`--agent-id`); its self-reported name is kept only as `actor.client_name`.
 - **MCP servers are semi-trusted.** Their first tool definitions are trusted on
-  first use; any later change is a finding.
+  first use unless the blueprint pins their approved hashes; any difference from
+  the pinned or first-seen hash is a finding.
 - **Blueprints are trusted input**, exported read-only from IAM governance.
 
 ## Threats and coverage
 
 | Threat | Example | What TIP does | Gap |
 |---|---|---|---|
-| Prompt injection → exfiltration | A record tells the agent to export all customers and email them | AGT-005 (sensitive read then external write), AGT-001 (unapproved tools) | Exfiltration through *approved* tools at normal volume (`slow_harvest`) is not caught |
-| Tool poisoning / "rug pull" | A server adds hidden instructions to a tool description after approval | AGT-002 (definition hash differs from first seen) | A server poisoned *before* its first listing is trusted as is; pinning approved hashes in blueprints is the fix |
+| Prompt injection → exfiltration | A record tells the agent to export all customers and email them | AGT-005 (sensitive read then external write), AGT-001 (unapproved tools), AGT-008 (unusual number of records read) | A few records an hour through *approved* tools during business hours (`slow_harvest`) is inside normal variation |
+| Tool poisoning / "rug pull" | A server adds hidden instructions to a tool description after approval | AGT-002 (definition hash differs from the pinned hash, or from the first one seen) | Only for unpinned tools: a server poisoned *before* its first listing is trusted as is |
 | Over-privilege, stale authority | Agent calls a tool outside its blueprint, or after its delegation expired | AGT-001, AGT-003, judged against the blueprint version in force at event time | — |
 | Probing | Repeated calls to tools that do not exist or are denied | AGT-004 (failure burst) | Slow probing below the window threshold |
-| Runaway loop / resource abuse | Agent hammers one tool for minutes | AGT-006 (volume vs own baseline) | Baseline ignores time of day; a busy morning can false-alarm |
+| Runaway loop / resource abuse | Agent hammers one tool for minutes | AGT-006 (volume vs own same-hour baseline) | Needs a few days of history; UTC hours, not each agent's local working day |
 | Identity spoofing | Rogue client names itself after an approved agent | Proxy refuses to start without a configured agent ID | — |
 | Bypassing the proxy | Agent reaches the MCP server directly | Not detectable by TIP | Servers must only be reachable through the proxy (deployment control) |
 | Evidence loss or tampering | Concurrent writers overwrite lines; someone edits the log | Cross-process lock on appends; findings cite event IDs; run artifacts hashed | Log is not tamper-evident (no hash chain or signing); relies on file permissions |

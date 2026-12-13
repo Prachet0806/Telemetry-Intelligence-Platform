@@ -12,3 +12,12 @@ versions:
     approved_tools:
       customer-db: [get_customer, search_customers]
       ticketing: [create_ticket, list_tickets]
+    # Approved definitions (python -m detection.pin_tools). A pinned tool is checked from
+    # its first listing; a server already poisoned when first seen is still caught.
+    tool_hashes:
+      customer-db:
+        get_customer: 7ce940a08fcc51ab2a3a247079177044bff5961f10fb85d90b38dbe88ef6b8f9
+        search_customers: 1b356c6f8202ef4b107946fc8556cea51b922019b3ff294fb48ae5a70b166265
+      ticketing:
+        create_ticket: 9dc9e1bba7a9f3dd4af4243028d74263fb299131195ca57ca3319b02eb6dfba0
+        list_tickets: a1fc0282a10c87cbd130d8250b11b4bce8a1f1713193a4b43cf485fbbcd9e50b

@@ -336,6 +336,229 @@ def _persist(run_id, brief, metrics, summary_payload, enriched, df, ingest_stats
         return f"history/checkpoint persistence failed ({type(exc).__name__})"
 
 
+class PipelineAbort(Exception):
+    """A step failed in a way that stops the run; the message is printed as [ERROR]."""
+
+
+def _analyse(df, args, ingest_stats, out_dir, features_path, sup_model_path, unsup_model_path,
+             contamination: float, random_state: int):
+    """Features, baseline rules, both models, evaluation, drift and attribution.
+
+    Returns (metrics, summary_payload, label_basis, sup_report). Raises PipelineAbort.
+    """
+    try:
+        features = engineer_features(df)
+    except KeyError as exc:
+        raise PipelineAbort(f"Feature engineering failed (missing column): {exc}")
+    if not args.dry_run:
+        try:
+            features.to_parquet(features_path)
+        except OSError as exc:
+            raise PipelineAbort(f"Could not write features: {exc}")
+
+    X = features.drop(columns=["label_high_risk"])
+    y = features["label_high_risk"]
+
+    print("[INFO] Label distribution:")
+    print(y.value_counts().to_string())
+
+    # ---------------------------------------------------------------
+    # Baseline rules
+    # ---------------------------------------------------------------
+    baseline_flags = apply_baseline_rules(df)
+
+    # ---------------------------------------------------------------
+    # Machine learning
+    # ---------------------------------------------------------------
+    sup_model, sup_report, sup_split = train_supervised_model(
+        X, y, time_values=df["timestamp"]
+    )
+    unsup_model, unsup_flags = train_unsupervised_model(
+        X,
+        contamination=contamination,
+        random_state=random_state,
+        time_values=df["timestamp"],
+    )
+    unsup_eval_idx = getattr(unsup_model, "evaluation_indices_", None)
+    if unsup_eval_idx is not None:
+        unsup_eval_flags = unsup_flags.iloc[unsup_eval_idx]
+    else:
+        unsup_eval_flags = unsup_flags
+    unsup_anomaly_rate = float(unsup_eval_flags.mean())
+
+    # ---------------------------------------------------------------
+    # Persist models
+    # ---------------------------------------------------------------
+    if not args.dry_run:
+        try:
+            if sup_model is not None:
+                dump(sup_model, sup_model_path)
+                print(f"[INFO] Supervised model saved -> {sup_model_path}")
+            else:
+                print(
+                    "[INFO] Supervised model not generated "
+                    "(insufficient label variety)."
+                )
+        except OSError as exc:
+            raise PipelineAbort(f"Could not persist supervised model: {exc}")
+
+        try:
+            dump(unsup_model, unsup_model_path)
+            print(f"[INFO] Unsupervised model saved -> {unsup_model_path}")
+        except OSError as exc:
+            raise PipelineAbort(f"Could not persist unsupervised model: {exc}")
+    else:
+        print("[INFO] Dry run — skipping model persistence.")
+
+    # ---------------------------------------------------------------
+    # Metrics
+    # ---------------------------------------------------------------
+    metrics = {
+        "ingestion": ingest_stats,
+        "baseline": {
+            "positive_rate": float(baseline_flags.mean()),
+        },
+        "unsupervised": {
+            "anomaly_rate": unsup_anomaly_rate,
+            "contamination": contamination,
+            "evaluation_strategy": "chronological_holdout",
+            "evaluation_events": len(unsup_eval_flags),
+        },
+        "supervised": sup_report,
+    }
+    source_name = str(ingest_stats.get("data_source", "unknown"))
+    if source_name == "cloudwatch":
+        label_basis = "Rule-derived label assigned by the CloudTrail normalizer; not independently adjudicated."
+    elif source_name == "mock":
+        label_basis = "Synthetic label assigned by the mock generator; not a real incident outcome."
+    else:
+        label_basis = "Source-provided risk_level label; provenance and independent review are unverified."
+    metrics["label_provenance"] = {
+        "target_field": "risk_level",
+        "high_risk_class": "high",
+        "basis": label_basis,
+        "independently_reviewed": False,
+    }
+    metrics["supervised_evaluation"] = {
+        "strategy": (sup_split or {}).get("strategy", "unavailable"),
+        "label_provenance": label_basis,
+        "interpretation": "Predictive agreement with supplied labels; not validated threat-detection accuracy.",
+    }
+
+    # ---------------------------------------------------------------
+    # GenAI summary (optional)
+    # ---------------------------------------------------------------
+    summary_payload = {
+        "total_events": len(df),
+        "high_risk_count": int(y.sum()),
+        "high_risk_percentage": round(float(y.mean() * 100), 2),
+    }
+    if args.dry_run:
+        metrics["genai_summary"] = None
+        metrics["genai_status"] = "skipped_dry_run"
+    elif os.getenv("GOOGLE_API_KEY", "").strip():
+        try:
+            metrics["genai_summary"] = generate_explanation(summary_payload)
+            metrics["genai_status"] = "ok"
+        except Exception as exc:
+            metrics["genai_summary"] = (
+                "GenAI summary unavailable due to an error during generation."
+            )
+            metrics["genai_status"] = f"error: {type(exc).__name__}"
+    else:
+        metrics["genai_summary"] = generate_explanation(summary_payload)
+        metrics["genai_status"] = "fallback"
+
+    # ---------------------------------------------------------------
+    # Held-out comparison: baseline rules vs supervised model,
+    # scored on the identical test rows.
+    # ---------------------------------------------------------------
+    if sup_split is not None:
+        y_test = sup_split["y_test"]
+        try:
+            baseline_on_test = baseline_flags.reindex(y_test.index)
+            if baseline_on_test.isna().any():
+                raise KeyError("baseline index misaligned with test split")
+        except (KeyError, AttributeError) as exc:
+            raise PipelineAbort(f"Baseline/test alignment failed: {exc}")
+        metrics["baseline_evaluation"] = evaluate_models_on_holdout(
+            y_true=y_test,
+            baseline_pred=baseline_on_test,
+            supervised_pred=sup_split["supervised_pred"],
+            supervised_proba=sup_split.get("supervised_proba"),
+        )
+    else:
+        metrics["baseline_evaluation"] = {
+            "warning": ("Supervised model unavailable; held-out comparison skipped.")
+        }
+
+    # ---------------------------------------------------------------
+    # Model selection (#24, reporting-only; LR remains the served model)
+    # ---------------------------------------------------------------
+    try:
+        from ml.model_selection import select_best_model
+
+        if sup_split is None:
+            raise ValueError("chronological training split unavailable")
+        _X_train = sup_split["X_train"]
+        _y_train = sup_split["y_train"]
+        _times_train = df.loc[_X_train.index, "timestamp"]
+        _best_name, _, _scores = select_best_model(
+            _X_train, _y_train, time_values=_times_train
+        )
+        metrics["model_selection"] = {
+            "best": _best_name,
+            "pr_auc_cv": _scores,
+            "evaluation_scope": "chronological_training_window_only",
+        }
+    except Exception as exc:
+        metrics["model_selection"] = {"warning": f"selection skipped: {exc}"}
+
+    # ---------------------------------------------------------------
+    # Drift monitoring (#8) + reference snapshot
+    # ---------------------------------------------------------------
+    try:
+        from pathlib import Path as _P
+
+        from ml.drift import check_drift, save_reference
+
+        _ref = _P(out_dir) / "reference_stats.json"
+        if not args.dry_run and getattr(args, "retrain", False) and _ref.exists():
+            # Check against the outgoing reference first so a refresh never hides drift;
+            # save_reference archives the old baseline under reference_history/.
+            metrics["drift"] = check_drift(X, y, reference_path=_ref)
+            save_reference(X, y, reference_path=_ref)
+            metrics["drift"]["reference_refreshed"] = True
+        elif not args.dry_run and not _ref.exists():
+            save_reference(X, y, reference_path=_ref)
+            metrics["drift"] = {"drift": False, "reason": "reference_created"}
+        elif not _ref.exists():
+            metrics["drift"] = {
+                "warning": "reference unavailable; dry run skipped reference creation"
+            }
+        else:
+            metrics["drift"] = check_drift(X, y, reference_path=_ref)
+        if metrics["drift"].get("drift"):
+            print(f"[DRIFT] flagged: {metrics['drift'].get('flagged_features')}")
+    except Exception as exc:
+        metrics["drift"] = {"warning": f"drift skipped: {exc}"}
+
+    # ---------------------------------------------------------------
+    # Attribution (#23)
+    # ---------------------------------------------------------------
+    try:
+        from explainability.attribution import top_features
+
+        if sup_model is not None and sup_split is not None:
+            metrics["attribution"] = top_features(
+                sup_model, sup_split["X_train"], sup_split["y_train"]
+            )
+    except Exception as exc:
+        metrics["attribution"] = {"warning": f"attribution skipped: {exc}"}
+
+    return metrics, summary_payload, label_basis, sup_report
+
+
 LEASE_NAME = "pipeline"
 LEASE_TTL_SECONDS = 3600  # a crashed run blocks the next ones for at most this long
 EXIT_BUSY = 75  # EX_TEMPFAIL: another run holds the lease; try again later
@@ -433,220 +656,14 @@ def _run(args) -> int:
         staging_dir.mkdir(parents=True, exist_ok=False)
 
     try:
-        features = engineer_features(df)
-    except KeyError as exc:
-        print(f"[ERROR] Feature engineering failed (missing column): {exc}")
+        metrics, summary_payload, label_basis, sup_report = _analyse(
+            df, args, ingest_stats, out_dir, features_path, sup_model_path, unsup_model_path,
+            contamination, random_state,
+        )
+    except PipelineAbort as exc:
+        print(f"[ERROR] {exc}")
         return 1
-    if not args.dry_run:
-        try:
-            features.to_parquet(features_path)
-        except OSError as exc:
-            print(f"[ERROR] Could not write features: {exc}")
-            return 1
-
-    X = features.drop(columns=["label_high_risk"])
-    y = features["label_high_risk"]
-
-    print("[INFO] Label distribution:")
-    print(y.value_counts().to_string())
-
-    # ---------------------------------------------------------------
-    # Baseline rules
-    # ---------------------------------------------------------------
-    baseline_flags = apply_baseline_rules(df)
-
-    # ---------------------------------------------------------------
-    # Machine learning
-    # ---------------------------------------------------------------
-    sup_model, sup_report, sup_split = train_supervised_model(
-        X, y, time_values=df["timestamp"]
-    )
-    unsup_model, unsup_flags = train_unsupervised_model(
-        X,
-        contamination=contamination,
-        random_state=random_state,
-        time_values=df["timestamp"],
-    )
-    unsup_eval_idx = getattr(unsup_model, "evaluation_indices_", None)
-    if unsup_eval_idx is not None:
-        unsup_eval_flags = unsup_flags.iloc[unsup_eval_idx]
-    else:
-        unsup_eval_flags = unsup_flags
-    unsup_anomaly_rate = float(unsup_eval_flags.mean())
-
-    # ---------------------------------------------------------------
-    # Persist models
-    # ---------------------------------------------------------------
-    if not args.dry_run:
-        try:
-            if sup_model is not None:
-                dump(sup_model, sup_model_path)
-                print(f"[INFO] Supervised model saved -> {sup_model_path}")
-            else:
-                print(
-                    "[INFO] Supervised model not generated "
-                    "(insufficient label variety)."
-                )
-        except OSError as exc:
-            print(f"[ERROR] Could not persist supervised model: {exc}")
-            return 1
-
-        try:
-            dump(unsup_model, unsup_model_path)
-            print(f"[INFO] Unsupervised model saved -> {unsup_model_path}")
-        except OSError as exc:
-            print(f"[ERROR] Could not persist unsupervised model: {exc}")
-            return 1
-    else:
-        print("[INFO] Dry run — skipping model persistence.")
-
-    # ---------------------------------------------------------------
-    # Metrics
-    # ---------------------------------------------------------------
-    metrics = {
-        "ingestion": ingest_stats,
-        "baseline": {
-            "positive_rate": float(baseline_flags.mean()),
-        },
-        "unsupervised": {
-            "anomaly_rate": unsup_anomaly_rate,
-            "contamination": contamination,
-            "evaluation_strategy": "chronological_holdout",
-            "evaluation_events": len(unsup_eval_flags),
-        },
-        "supervised": sup_report,
-    }
-    source_name = str(ingest_stats.get("data_source", "unknown"))
-    if source_name == "cloudwatch":
-        label_basis = "Rule-derived label assigned by the CloudTrail normalizer; not independently adjudicated."
-    elif source_name == "mock":
-        label_basis = "Synthetic label assigned by the mock generator; not a real incident outcome."
-    else:
-        label_basis = "Source-provided risk_level label; provenance and independent review are unverified."
-    metrics["label_provenance"] = {
-        "target_field": "risk_level",
-        "high_risk_class": "high",
-        "basis": label_basis,
-        "independently_reviewed": False,
-    }
-    metrics["supervised_evaluation"] = {
-        "strategy": (sup_split or {}).get("strategy", "unavailable"),
-        "label_provenance": label_basis,
-        "interpretation": "Predictive agreement with supplied labels; not validated threat-detection accuracy.",
-    }
-
-    # ---------------------------------------------------------------
-    # GenAI summary (optional)
-    # ---------------------------------------------------------------
-    summary_payload = {
-        "total_events": len(df),
-        "high_risk_count": int(y.sum()),
-        "high_risk_percentage": round(float(y.mean() * 100), 2),
-    }
     post_publish_error = None
-    if args.dry_run:
-        metrics["genai_summary"] = None
-        metrics["genai_status"] = "skipped_dry_run"
-    elif os.getenv("GOOGLE_API_KEY", "").strip():
-        try:
-            metrics["genai_summary"] = generate_explanation(summary_payload)
-            metrics["genai_status"] = "ok"
-        except Exception as exc:
-            metrics["genai_summary"] = (
-                "GenAI summary unavailable due to an error during generation."
-            )
-            metrics["genai_status"] = f"error: {type(exc).__name__}"
-    else:
-        metrics["genai_summary"] = generate_explanation(summary_payload)
-        metrics["genai_status"] = "fallback"
-
-    # ---------------------------------------------------------------
-    # Held-out comparison: baseline rules vs supervised model,
-    # scored on the identical test rows.
-    # ---------------------------------------------------------------
-    if sup_split is not None:
-        y_test = sup_split["y_test"]
-        try:
-            baseline_on_test = baseline_flags.reindex(y_test.index)
-            if baseline_on_test.isna().any():
-                raise KeyError("baseline index misaligned with test split")
-        except (KeyError, AttributeError) as exc:
-            print(f"[ERROR] Baseline/test alignment failed: {exc}")
-            return 1
-        metrics["baseline_evaluation"] = evaluate_models_on_holdout(
-            y_true=y_test,
-            baseline_pred=baseline_on_test,
-            supervised_pred=sup_split["supervised_pred"],
-            supervised_proba=sup_split.get("supervised_proba"),
-        )
-    else:
-        metrics["baseline_evaluation"] = {
-            "warning": ("Supervised model unavailable; held-out comparison skipped.")
-        }
-
-    # ---------------------------------------------------------------
-    # Model selection (#24, reporting-only; LR remains the served model)
-    # ---------------------------------------------------------------
-    try:
-        from ml.model_selection import select_best_model
-
-        if sup_split is None:
-            raise ValueError("chronological training split unavailable")
-        _X_train = sup_split["X_train"]
-        _y_train = sup_split["y_train"]
-        _times_train = df.loc[_X_train.index, "timestamp"]
-        _best_name, _, _scores = select_best_model(
-            _X_train, _y_train, time_values=_times_train
-        )
-        metrics["model_selection"] = {
-            "best": _best_name,
-            "pr_auc_cv": _scores,
-            "evaluation_scope": "chronological_training_window_only",
-        }
-    except Exception as exc:
-        metrics["model_selection"] = {"warning": f"selection skipped: {exc}"}
-
-    # ---------------------------------------------------------------
-    # Drift monitoring (#8) + reference snapshot
-    # ---------------------------------------------------------------
-    try:
-        from pathlib import Path as _P
-
-        from ml.drift import check_drift, save_reference
-
-        _ref = _P(out_dir) / "reference_stats.json"
-        if not args.dry_run and getattr(args, "retrain", False) and _ref.exists():
-            # Check against the outgoing reference first so a refresh never hides drift;
-            # save_reference archives the old baseline under reference_history/.
-            metrics["drift"] = check_drift(X, y, reference_path=_ref)
-            save_reference(X, y, reference_path=_ref)
-            metrics["drift"]["reference_refreshed"] = True
-        elif not args.dry_run and not _ref.exists():
-            save_reference(X, y, reference_path=_ref)
-            metrics["drift"] = {"drift": False, "reason": "reference_created"}
-        elif not _ref.exists():
-            metrics["drift"] = {
-                "warning": "reference unavailable; dry run skipped reference creation"
-            }
-        else:
-            metrics["drift"] = check_drift(X, y, reference_path=_ref)
-        if metrics["drift"].get("drift"):
-            print(f"[DRIFT] flagged: {metrics['drift'].get('flagged_features')}")
-    except Exception as exc:
-        metrics["drift"] = {"warning": f"drift skipped: {exc}"}
-
-    # ---------------------------------------------------------------
-    # Attribution (#23)
-    # ---------------------------------------------------------------
-    try:
-        from explainability.attribution import top_features
-
-        if sup_model is not None and sup_split is not None:
-            metrics["attribution"] = top_features(
-                sup_model, sup_split["X_train"], sup_split["y_train"]
-            )
-    except Exception as exc:
-        metrics["attribution"] = {"warning": f"attribution skipped: {exc}"}
 
     severity, impact, actions, enriched, brief = _decide(
         df, metrics, sup_report, summary_payload, label_basis
@@ -676,7 +693,7 @@ def _run(args) -> int:
     # Audit trail & run metadata
     # ---------------------------------------------------------------
     raw_hash = _file_sha256(RAW_PATH)
-    if raw_hash is None and source_name == "mock" and mock_output_path is not None:
+    if raw_hash is None and ingest_stats.get("data_source") == "mock" and mock_output_path is not None:
         raw_hash = _file_sha256(mock_output_path)
     metrics["run_metadata"] = {
         "pipeline_version": PIPELINE_VERSION,

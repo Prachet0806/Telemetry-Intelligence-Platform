@@ -27,6 +27,7 @@ _AGENT_TABLES = {
     "agent_findings": "last_seen",
     "agent_events_processed": "processed_at",
     "agent_rate_buckets": "bucket_start",
+    "agent_read_buckets": "bucket_start",
     "agent_executions": "first_seen",
 }
 _RUN_ID = re.compile(r"^[A-Za-z0-9_-]{1,80}$")

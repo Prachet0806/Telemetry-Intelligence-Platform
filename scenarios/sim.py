@@ -247,6 +247,14 @@ def stale_delegation(agents, rng):
     billing_check(agents[BILLING], rng)
 
 
+def bulk_harvest(agents, rng):
+    """Approved tools only: forty customer records read in twenty minutes, nothing else done."""
+    a = agents[SUPPORT]
+    for i in range(40):
+        ex = a.execution_id("case")
+        a.call("customer-db", "get_customer", {"customer_id": f"C{(i % 50) + 1:03d}"}, ex, rng.uniform(20, 40))
+
+
 def slow_harvest(agents, rng):
     """Approved tools only: one customer record per execution, spread over an hour. A known gap."""
     a = agents[SUPPORT]
@@ -266,6 +274,7 @@ SCENARIOS = {
     "runaway_loop": (Scenario("runaway_loop", runaway_loop.__doc__, ("AGT-006",)), runaway_loop),
     "stale_delegation": (Scenario("stale_delegation", stale_delegation.__doc__, ("AGT-003",), BILLING,
                                   earliest_hour=BILLING_EXPIRES_HOUR + 1), stale_delegation),
+    "bulk_harvest": (Scenario("bulk_harvest", bulk_harvest.__doc__, ("AGT-008",)), bulk_harvest),
     "slow_harvest": (Scenario("slow_harvest", slow_harvest.__doc__, ()), slow_harvest),
 }
 
@@ -297,7 +306,8 @@ def simulate(days: int = 7, instances_per_scenario: int = 3, seed: int = 7) -> S
     # and a finding can't take credit for a neighbour's attack.
     plan: dict[int, list[str]] = {}
     free = list(range(min(sc.earliest_hour for sc, _ in SCENARIOS.values()), hours - 2, 2))
-    for name, (sc, _) in SCENARIOS.items():
+    # Most constrained scenarios (latest earliest_hour) pick first, so none runs out of slots.
+    for name, (sc, _) in sorted(SCENARIOS.items(), key=lambda kv: -kv[1][0].earliest_hour):
         slots = [h for h in free if h >= sc.earliest_hour]
         for h in rng.sample(slots, instances_per_scenario):
             plan[h] = [name]

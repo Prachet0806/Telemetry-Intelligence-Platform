@@ -21,22 +21,23 @@ flowchart LR
   A[AI agent] <--> P[tip-mcp-proxy<br/>observe only] <--> S[MCP servers]
   P --> L[(agent-1.0 events<br/>hashes, no payloads)]
   B[Blueprints from<br/>IAM governance] --> D
-  L --> D[7 detectors<br/>rules + baselines] --> I[Incidents<br/>evidence chain, triage]
+  L --> D[8 detectors<br/>rules + baselines] --> I[Incidents<br/>evidence chain, triage]
   I --> W[Agent Security workspace]
   I --> N[Alerts once per<br/>severity level]
 ```
 
-**Measured, not claimed.** On a seeded 7-day simulation with 21 attack instances
+**Measured, not claimed.** On a seeded 7-day simulation with 24 attack instances
 ([full report](docs/eval-results.md), regenerated and gated in CI):
 
 | | Rules | Existing Isolation Forest |
 |---|---|---|
-| Targeted attack scenarios caught | 6 of 6, every instance | 2 of 6 (misses injection, stale authority; blind to tool changes) |
+| Targeted attack scenarios caught | 7 of 7, every instance | 2 of 7 (misses injection, stale authority, bulk harvest; blind to tool changes) |
 | False alarms in the attack window | 0 per 1,000 benign calls | 21 per 1,000 |
-| Median time to detect (hourly runs) | 35–47 min | — |
+| Median time to detect (hourly runs) | 22–49 min | — |
 
-One scenario, approved tools used to harvest data at normal volume, is caught by
-neither and kept in the suite as a known gap. Traffic is scripted, not a live
+One scenario stays a partial gap: twelve records read over an hour through an
+approved tool. The rules catch it at a quiet hour (1 of 3); during business hours
+it is inside normal variation. Traffic is scripted, not a live
 LLM; see [the write-up](docs/writeup.md) for what that does and doesn't show.
 
 **Design rules.** Identity comes from whoever deploys the proxy, never from the
@@ -290,12 +291,15 @@ python -m ingestion.mcp_proxy --server-id customer-db --agent-id claude-code \
 python -m detection.run        # evaluates only events not seen before
 ```
 
-Seven detectors (catalogue and threat mapping: `docs/detection-catalogue.md`):
-five deterministic rules (unapproved tool, tool-definition drift, expired or
-revoked delegation, failed-call bursts, sensitive read followed by an external
-write) and two behavioral ones (call volume and never-seen tool sequences)
-that compare against persistent per-agent baselines in the history database
-and stay silent until warmed up. Each event is judged against the blueprint
+Eight detectors (catalogue and threat mapping: `docs/detection-catalogue.md`):
+five deterministic rules (unapproved tool, tool-definition drift against pinned
+or first-seen hashes, expired or revoked delegation, failed-call bursts,
+sensitive read followed by an external write) and three behavioral ones (call
+volume, distinct sensitive records read, and never-seen tool sequences). The
+volume baselines compare each hour with the same hour on the same kind of day,
+persist per agent in the history database, and stay silent until warmed up.
+Pin approved tool definitions in a blueprint with
+`python -m detection.pin_tools --server-id <id> -- <server command>`. Each event is judged against the blueprint
 version in force at its own time. Findings, baseline updates and processed
 events commit in one transaction, so reruns never duplicate anything.
 
@@ -306,15 +310,15 @@ python -m scenarios.evaluate --check   # ~30 s; writes docs/eval-results.md
 ```
 
 A seeded 7-day simulation runs a support agent and a billing agent through the
-real proxy parser and real demo tool handlers on a simulated clock, with 21
-attack instances across 7 scenarios (tool poisoning, schema swap after
+real proxy parser and real demo tool handlers on a simulated clock, with 24
+attack instances across 8 scenarios (tool poisoning, schema swap after
 approval, prompt-injected export and exfiltration, denied-call retry loop,
-runaway call loop, expired delegation, and a deliberately undetected slow
-harvest). Detection runs hourly. On the committed seed, every targeted scenario
-is caught by its expected rules (median 35–47 minutes at an hourly cadence),
-with 1.6 false alarms per 1,000 benign calls over the week and none in the
-attack window, against 21 per 1,000 for the existing Isolation Forest on the
-same window. Full results: [docs/eval-results.md](docs/eval-results.md).
+runaway call loop, expired delegation, bulk harvest through approved tools, and
+a slow harvest kept as a partial gap). Detection runs hourly. On the committed
+seed, every targeted scenario is caught by its expected rules (median 22–49
+minutes at an hourly cadence), with 0.5 false alarms per 1,000 benign calls over
+the week and none in the attack window, against 21 per 1,000 for the existing
+Isolation Forest on the same window. Full results: [docs/eval-results.md](docs/eval-results.md).
 CI fails if any targeted scenario stops being caught or false alarms rise
 above 2 per 1,000.
 

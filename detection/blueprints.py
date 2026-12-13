@@ -7,6 +7,7 @@ resolved by event time, so history is judged by the rules that applied then.
 
 from __future__ import annotations
 
+import re
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from pathlib import Path
@@ -40,6 +41,7 @@ class BlueprintVersion:
     delegation_expires: datetime | None
     revoked_at: datetime | None
     approved_tools: dict = field(default_factory=dict)  # server_id -> frozenset(tool names)
+    tool_hashes: dict = field(default_factory=dict)  # server_id -> {tool: approved definition sha256}
 
     def allows(self, server_id: str, tool: str) -> bool:
         return tool in self.approved_tools.get(server_id, frozenset())
@@ -56,6 +58,14 @@ def _version(agent_id: str, owner: str, raw: dict, src: str) -> BlueprintVersion
         isinstance(v, list) and all(isinstance(t, str) for t in v) for v in tools.values()
     ):
         raise ValueError(f"{src}: approved_tools must map server ids to lists of tool names")
+    pins = raw.get("tool_hashes") or {}
+    if not isinstance(pins, dict) or not all(
+        isinstance(tools_, dict)
+        and all(isinstance(t, str) and isinstance(h, str) and re.fullmatch(r"[0-9a-f]{64}", h) for t, h in tools_.items())
+        for tools_ in pins.values()
+    ):
+        raise ValueError(f"{src}: tool_hashes must map server ids to {{tool: 64-hex sha256}} "
+                         "(generate with python -m detection.pin_tools)")
     return BlueprintVersion(
         agent_id=agent_id,
         owner=owner,
@@ -64,6 +74,7 @@ def _version(agent_id: str, owner: str, raw: dict, src: str) -> BlueprintVersion
         delegation_expires=parse_time(raw.get("delegation_expires")),
         revoked_at=parse_time(raw.get("revoked_at")),
         approved_tools={s: frozenset(t) for s, t in tools.items()},
+        tool_hashes={s: dict(t) for s, t in pins.items()},
     )
 
 
