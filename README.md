@@ -523,7 +523,8 @@ cp .env.example .env
 | `CLOUDWATCH_LOG_GROUP` | Optional | Default: `CloudTrail/DefaultLogGroup` |
 | `ALERT_WEBHOOK_URL` | Optional | Webhook for severity alerts (overrides `config/alerts.yaml`) |
 | `DASH_PASS_OPERATOR` / `DASH_PASS_ANALYST` / `DASH_PASS_EXECUTIVE` / `DASH_PASS_ADMIN` | Required in production | Dashboard RBAC passwords; local development may use documented fallback passwords |
-| `API_KEY` | Required in production | Bearer token required for all API data and export routes; `/health` remains public |
+| `API_KEY` | Required in production without OIDC | Legacy shared bearer key for API data and export routes; ignored once `OIDC_ISSUER` is set; `/health` remains public |
+| `OIDC_ISSUER`, `OIDC_AUDIENCE` | Recommended | API accepts only JWTs from this issuer for this audience (keys from its JWKS, asymmetric algorithms only); scope `tip:read` for briefs and runs, `tip:export` for exports |
 
 ### 3. Run the pipeline
 
@@ -674,6 +675,22 @@ history store exist. Every route except `/health` requires
 `Authorization: Bearer <key>`; a missing key fails closed unless
 `APP_ENV=development` is set explicitly (unset means production), which permits
 unauthenticated data access. The runs limit is bounded to 1–200.
+
+**Single sign-on for the dashboard.** Add Streamlit's OIDC settings to
+`.streamlit/secrets.toml` and password login switches off:
+
+```toml
+[auth]
+redirect_uri = "https://tip.example/oauth2callback"
+cookie_secret = "<long random string>"
+client_id = "tip-dashboard"
+client_secret = "<from your identity provider>"
+server_metadata_url = "https://idp.example/.well-known/openid-configuration"
+```
+
+Roles come from an ID-token claim, mapped in the `oidc` block of
+`config/roles.yaml` (default claim `groups`; first match wins; unmapped users get
+no access).
 
 **Scheduler** (`scripts/scheduler.py` + `config/scheduler.yaml`): a plain loop
 (`interval_hours`, `run_on_start`) that runs `run_pipeline.py` and then
