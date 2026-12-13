@@ -49,7 +49,7 @@ agents = sorted(df["agent"].unique())
 agent = st.selectbox("Agent", agents)
 view = df[df["agent"] == agent]
 
-findings = [f for f in read_findings() if f["agent_id"] == agent]
+findings = read_findings(agent_id=agent)  # filter in SQL so busy agents cannot crowd this one out
 
 c1, c2, c3, c4, c5 = st.columns(5)
 c1.metric("Tool calls", len(view))

@@ -9,14 +9,13 @@ or marks events processed whose findings were lost.
 from __future__ import annotations
 
 import json
-import os
 import sqlite3
 from collections import Counter
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Iterable
 
-_DB = Path(__file__).resolve().parents[1] / "data" / "history.db"
+from reporting.db import connect, connect_readonly
 
 _SCHEMA = """
 CREATE TABLE IF NOT EXISTS agent_events_processed(
@@ -42,12 +41,9 @@ CREATE TABLE IF NOT EXISTS agent_executions(
 """
 
 
-def db_path(path: str | Path | None = None) -> Path:
-    return Path(path) if path else Path(os.getenv("AI_TELEMETRY_DB_PATH", str(_DB)))
-
-
-def _findings(conn: sqlite3.Connection, limit: int) -> list[dict]:
-    cur = conn.execute("SELECT * FROM agent_findings ORDER BY last_seen DESC LIMIT ?", (limit,))
+def _findings(conn: sqlite3.Connection, limit: int, agent_id: str | None = None) -> list[dict]:
+    where, args = ("WHERE agent_id=? ", [agent_id]) if agent_id else ("", [])
+    cur = conn.execute(f"SELECT * FROM agent_findings {where}ORDER BY last_seen DESC LIMIT ?", (*args, limit))
     cols = [d[0] for d in cur.description]
     out = []
     for row in cur.fetchall():
@@ -58,14 +54,13 @@ def _findings(conn: sqlite3.Connection, limit: int) -> list[dict]:
     return out
 
 
-def read_findings(path: str | Path | None = None, limit: int = 500) -> list[dict]:
+def read_findings(path: str | Path | None = None, limit: int = 500, agent_id: str | None = None) -> list[dict]:
     """Read-only access for the dashboard: never creates the database or its tables."""
-    p = db_path(path)
-    if not p.is_file():
+    conn = connect_readonly(path)
+    if conn is None:
         return []
-    conn = sqlite3.connect(p.resolve().as_uri() + "?mode=ro", uri=True, timeout=5.0)
     try:
-        return _findings(conn, limit)
+        return _findings(conn, limit, agent_id)
     except sqlite3.OperationalError:  # detection has never run against this database
         return []
     finally:
@@ -74,12 +69,7 @@ def read_findings(path: str | Path | None = None, limit: int = 500) -> list[dict
 
 class DetectionStore:
     def __init__(self, path: str | Path | None = None):
-        p = db_path(path)
-        p.parent.mkdir(parents=True, exist_ok=True)
-        self.conn = sqlite3.connect(str(p), timeout=30.0)
-        self.conn.execute("PRAGMA journal_mode=WAL;")
-        self.conn.execute("PRAGMA busy_timeout=5000;")
-        self.conn.executescript(_SCHEMA)
+        self.conn = connect(path, _SCHEMA)
 
     def close(self) -> None:
         self.conn.close()

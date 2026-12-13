@@ -61,13 +61,6 @@ from reporting.client_brief_builder import build_client_brief
 RAW_PATH = PROJECT_ROOT / "data" / "raw" / "telemetry_logs.json"
 PROCESSED_DIR = PROJECT_ROOT / "data" / "processed"
 
-FEATURES_PATH = PROCESSED_DIR / "features.parquet"
-REJECTED_PATH = PROCESSED_DIR / "rejected_events.json"
-METRICS_PATH = PROCESSED_DIR / "metrics.json"
-
-SUP_MODEL_PATH = PROCESSED_DIR / "supervised_model.joblib"
-UNSUP_MODEL_PATH = PROCESSED_DIR / "unsupervised_model.joblib"
-
 PIPELINE_VERSION = "1.2.0"
 
 CONFIG_DIR = PROJECT_ROOT / "config"
@@ -183,12 +176,199 @@ def _parse_args(argv: list[str] | None = None):
     return p.parse_args(sys.argv[1:] if argv is None else argv)
 
 
+def _ingest(args, rejected_path: Path, mock_output_path: Path | None):
+    """Load validated telemetry. ``--offline`` skips CloudWatch for this call only."""
+    from ingestion import source_router as _router
+
+    _orig_fetch = _router._fetch_and_normalize
+    if args.offline:
+        _router._fetch_and_normalize = lambda cfg: None  # type: ignore
+    try:
+        return load_telemetry_auto(
+            raw_path=str(RAW_PATH),
+            rejected_path=str(rejected_path),
+            dry_run=args.dry_run,
+            persist_cache=args.output_dir is None,
+            mock_output_path=str(mock_output_path) if mock_output_path else None,
+        )
+    finally:
+        _router._fetch_and_normalize = _orig_fetch
+
+
+def _decide(df, metrics: dict, sup_report, summary_payload: dict, label_basis: str):
+    """Severity, impact, actions and the client brief. Adds its results to ``metrics``."""
+    print("[INFO] Running Decision Intelligence Layer...")
+
+    # Positive-class ("high risk") metrics -- weighted averages hide the
+    # minority class this system exists to detect.
+    positive_report = sup_report.get("1", {}) if isinstance(sup_report, dict) else {}
+    positive_support = positive_report.get("support")
+
+    admin_scope_rate = None
+    if "metadata.policy_scope" in df.columns:
+        try:
+            admin_scope_rate = float((df["metadata.policy_scope"] == "admin").mean())
+        except Exception:
+            admin_scope_rate = None
+
+    ctx = DecisionContext(
+        baseline_flag_rate=float(metrics["baseline"]["positive_rate"]),
+        anomaly_rate=float(metrics["unsupervised"]["anomaly_rate"]),
+        high_risk_percentage=summary_payload["high_risk_percentage"],
+        total_events=summary_payload["total_events"],
+        admin_scope_rate=admin_scope_rate,
+        supervised_precision=positive_report.get("precision"),
+        supervised_recall=positive_report.get("recall"),
+        supervised_f1=positive_report.get("f1-score"),
+        supervised_positive_support=(
+            int(positive_support) if positive_support is not None else None
+        ),
+    )
+
+    severity = determine_severity(ctx)
+    # Weighted gradation (#10, explainable overlay — cascade stays authoritative)
+    try:
+        sev_scored = score_severity(ctx)
+    except Exception:
+        sev_scored = {"score": None, "tier": severity, "contributions": {}}
+    metrics["severity_weighted"] = sev_scored
+    # Richer impact (#12): breakdown by event_type / region
+    try:
+        _cat = (
+            df["event_type"].value_counts().to_dict()
+            if "event_type" in df.columns
+            else None
+        )
+        _reg = df["region"].value_counts().to_dict() if "region" in df.columns else None
+        impact_detail = estimate_impact_detailed(
+            ctx, severity=severity, by_category=_cat, by_region=_reg
+        )
+    except Exception:
+        impact_detail = {
+            "point": estimate_impact(ctx, severity=severity),
+            "low": None,
+            "high": None,
+            "contributions": {},
+            "by_category": {},
+            "by_region": {},
+        }
+    impact = impact_detail["point"]
+    metrics["impact_detail"] = impact_detail
+    actions = recommend_actions(severity)
+    try:
+        enriched = get_enriched_actions(severity)
+        metrics["triage_actions"] = enriched
+    except Exception:
+        enriched = []
+    brief = build_client_brief(severity, impact, actions, ctx, label_basis=label_basis)
+    # Attach gradation + range to brief (additive, no schema break)
+    brief["Severity Score"] = sev_scored.get("score")
+    brief["Severity Contributions"] = sev_scored.get("contributions", {})
+    brief["Weighted Severity Tier"] = sev_scored.get("tier")
+    brief["Severity Basis"] = (
+        "Tier follows configured cascade thresholds; weighted score is advisory."
+    )
+    if impact_detail.get("low") is not None:
+        brief["Estimated Financial Exposure Range"] = (
+            f"${impact_detail['low']:,.2f} - ${impact_detail['high']:,.2f}"
+        )
+        brief["Impact Breakdown"] = {
+            "by_category": impact_detail.get("by_category", {}),
+            "by_region": impact_detail.get("by_region", {}),
+            "contributions": impact_detail.get("contributions", {}),
+        }
+
+    metrics["decision_intelligence"] = brief
+
+    return severity, impact, actions, enriched, brief
+
+
+def _queue_alerts(run_id: str, brief: dict, alert_eligible: bool) -> str | None:
+    """Queue this run's alert and flush the outbox. Returns an error message or None."""
+    try:
+        from reporting.alert_outbox import dispatch_pending, enqueue_alert
+
+        if alert_eligible:
+            enqueue_alert(run_id, brief)
+        delivered = dispatch_pending()
+        if delivered.get("sent"):
+            print(f"[ALERT] Outbox dispatched {delivered['sent']} alert(s).")
+        elif delivered.get("failed"):
+            print(f"[WARN] Outbox delivery failed for {delivered['failed']} alert(s).")
+        return None
+    except Exception as exc:
+        print(f"[WARN] Could not dispatch through alert outbox: {type(exc).__name__}")
+        return f"alert outbox persistence failed ({type(exc).__name__})"
+
+
+def _persist(run_id, brief, metrics, summary_payload, enriched, df, ingest_stats) -> str | None:
+    """History, triage and the ingestion checkpoint, after publication.
+
+    Returns an error message or None. On failure the checkpoint stays where it was,
+    so the next run safely replays the overlapping window.
+    """
+    try:
+        from decision.triage_store import init_run as _triage_init
+        from reporting.history_store import commit_ingestion_checkpoint, record_run
+
+        record_run(
+            run_id,
+            brief,
+            {
+                "anomaly_rate": float(metrics["unsupervised"]["anomaly_rate"]),
+                "high_risk_percentage": summary_payload["high_risk_percentage"],
+                "total_events": summary_payload["total_events"],
+            },
+        )
+        if enriched:
+            _triage_init(run_id, enriched)
+        # Advance even when some events were rejected or skipped by the normalizer:
+        # they are recorded in rejected_events.json, will never become valid, and
+        # holding the checkpoint back would refetch them forever (audit #2).
+        if ingest_stats.get("data_source") == "cloudwatch":
+            _ts = pd.to_datetime(df["timestamp"], utc=True, errors="coerce").max()
+            if pd.notna(_ts):
+                _records = df[["event_id", "timestamp"]].to_dict("records")
+                commit_ingestion_checkpoint("cloudwatch", _records, _ts.isoformat())
+        return None
+    except Exception as exc:
+        print(f"[WARN] History persist failed (continuing): {exc}")
+        return f"history/checkpoint persistence failed ({type(exc).__name__})"
+
+
+LEASE_NAME = "pipeline"
+LEASE_TTL_SECONDS = 3600  # a crashed run blocks the next ones for at most this long
+EXIT_BUSY = 75  # EX_TEMPFAIL: another run holds the lease; try again later
+
+
 def main(argv: list[str] | None = None) -> int:
+    """One run at a time per database: the scheduler and the dashboard button can
+    both start runs, and two overlapping runs would process the same events twice."""
+    args = _parse_args(argv)
+    if args.output_dir:  # an output dir brings its own database (and its own lease)
+        os.environ["AI_TELEMETRY_DB_PATH"] = str(Path(args.output_dir) / "history.db")
+    if args.dry_run:  # writes nothing, so it cannot double-process anything
+        return _run(args)
+    from reporting.history_store import acquire_lease, lease_expiry, release_lease
+
+    holder = f"{os.getpid()}-{time.time_ns()}"
+    if not acquire_lease(LEASE_NAME, holder, LEASE_TTL_SECONDS):
+        print(
+            "[BUSY] Another pipeline run is in progress; this run was skipped. "
+            f"(Its lease expires at {lease_expiry(LEASE_NAME)}.)"
+        )
+        return EXIT_BUSY
+    try:
+        return _run(args)
+    finally:
+        release_lease(LEASE_NAME, holder)
+
+
+def _run(args) -> int:
     import time as _time
 
     run_started_wall = datetime.now(timezone.utc)
     run_started_mono = _time.monotonic()
-    args = _parse_args(argv)
     if getattr(args, "json_logs", False):
         try:
             from reporting.json_logging import setup_json_logging
@@ -211,31 +391,12 @@ def main(argv: list[str] | None = None) -> int:
 
     contamination, random_state = _load_detection_settings()
     out_dir = Path(args.output_dir) if args.output_dir else PROCESSED_DIR
-    if args.output_dir:
-        os.environ["AI_TELEMETRY_DB_PATH"] = str(out_dir / "history.db")
     rejected_path = out_dir / "rejected_events.json"
     mock_output_path = (
         out_dir / "raw" / "mock_telemetry.json" if args.output_dir else None
     )
 
-    # ---------------------------------------------------------------
-    # Ingestion (offline flag forces local/mock path)
-    # ---------------------------------------------------------------
-    from ingestion import source_router as _router
-
-    _orig_fetch = _router._fetch_and_normalize
-    if args.offline:
-        _router._fetch_and_normalize = lambda cfg: None  # type: ignore
-    try:
-        df, ingest_stats = load_telemetry_auto(
-            raw_path=str(RAW_PATH),
-            rejected_path=str(rejected_path),
-            dry_run=args.dry_run,
-            persist_cache=args.output_dir is None,
-            mock_output_path=str(mock_output_path) if mock_output_path else None,
-        )
-    finally:
-        _router._fetch_and_normalize = _orig_fetch
+    df, ingest_stats = _ingest(args, rejected_path, mock_output_path)
 
     # Content hash of the validated, normalized input actually processed, for every source.
     input_hash = _hash_events(df.to_dict("records"))
@@ -244,7 +405,6 @@ def main(argv: list[str] | None = None) -> int:
         if (
             ingest_stats.get("data_source") == "cloudwatch"
             and int(ingest_stats.get("duplicates_from_prior_runs", 0)) > 0
-            and int(ingest_stats.get("cloudwatch_normalization_skipped", 0)) == 0
         ):
             print(
                 "[INFO] No new CloudWatch events after event-ID deduplication; no run published."
@@ -488,91 +648,9 @@ def main(argv: list[str] | None = None) -> int:
     except Exception as exc:
         metrics["attribution"] = {"warning": f"attribution skipped: {exc}"}
 
-    # ---------------------------------------------------------------
-    # Decision Intelligence Layer
-    # ---------------------------------------------------------------
-    print("[INFO] Running Decision Intelligence Layer...")
-
-    # Positive-class ("high risk") metrics -- weighted averages hide the
-    # minority class this system exists to detect.
-    positive_report = sup_report.get("1", {}) if isinstance(sup_report, dict) else {}
-    positive_support = positive_report.get("support")
-
-    admin_scope_rate = None
-    if "metadata.policy_scope" in df.columns:
-        try:
-            admin_scope_rate = float((df["metadata.policy_scope"] == "admin").mean())
-        except Exception:
-            admin_scope_rate = None
-
-    ctx = DecisionContext(
-        baseline_flag_rate=float(metrics["baseline"]["positive_rate"]),
-        anomaly_rate=float(metrics["unsupervised"]["anomaly_rate"]),
-        high_risk_percentage=summary_payload["high_risk_percentage"],
-        total_events=summary_payload["total_events"],
-        admin_scope_rate=admin_scope_rate,
-        supervised_precision=positive_report.get("precision"),
-        supervised_recall=positive_report.get("recall"),
-        supervised_f1=positive_report.get("f1-score"),
-        supervised_positive_support=(
-            int(positive_support) if positive_support is not None else None
-        ),
+    severity, impact, actions, enriched, brief = _decide(
+        df, metrics, sup_report, summary_payload, label_basis
     )
-
-    severity = determine_severity(ctx)
-    # Weighted gradation (#10, explainable overlay — cascade stays authoritative)
-    try:
-        sev_scored = score_severity(ctx)
-    except Exception:
-        sev_scored = {"score": None, "tier": severity, "contributions": {}}
-    metrics["severity_weighted"] = sev_scored
-    # Richer impact (#12): breakdown by event_type / region
-    try:
-        _cat = (
-            df["event_type"].value_counts().to_dict()
-            if "event_type" in df.columns
-            else None
-        )
-        _reg = df["region"].value_counts().to_dict() if "region" in df.columns else None
-        impact_detail = estimate_impact_detailed(
-            ctx, severity=severity, by_category=_cat, by_region=_reg
-        )
-    except Exception:
-        impact_detail = {
-            "point": estimate_impact(ctx, severity=severity),
-            "low": None,
-            "high": None,
-            "contributions": {},
-            "by_category": {},
-            "by_region": {},
-        }
-    impact = impact_detail["point"]
-    metrics["impact_detail"] = impact_detail
-    actions = recommend_actions(severity)
-    try:
-        enriched = get_enriched_actions(severity)
-        metrics["triage_actions"] = enriched
-    except Exception:
-        enriched = []
-    brief = build_client_brief(severity, impact, actions, ctx, label_basis=label_basis)
-    # Attach gradation + range to brief (additive, no schema break)
-    brief["Severity Score"] = sev_scored.get("score")
-    brief["Severity Contributions"] = sev_scored.get("contributions", {})
-    brief["Weighted Severity Tier"] = sev_scored.get("tier")
-    brief["Severity Basis"] = (
-        "Tier follows configured cascade thresholds; weighted score is advisory."
-    )
-    if impact_detail.get("low") is not None:
-        brief["Estimated Financial Exposure Range"] = (
-            f"${impact_detail['low']:,.2f} - ${impact_detail['high']:,.2f}"
-        )
-        brief["Impact Breakdown"] = {
-            "by_category": impact_detail.get("by_category", {}),
-            "by_region": impact_detail.get("by_region", {}),
-            "contributions": impact_detail.get("contributions", {}),
-        }
-
-    metrics["decision_intelligence"] = brief
 
     print(f"[DECISION] Severity  : {severity}")
     print(f"[DECISION] Exposure  : ${impact:,.2f}")
@@ -664,59 +742,11 @@ def main(argv: list[str] | None = None) -> int:
             print(f"[ERROR] Run publication failed: {exc}")
             return 1
         if not args.skip_alerts:
-            try:
-                from reporting.alert_outbox import dispatch_pending, enqueue_alert
-
-                if alert_eligible:
-                    enqueue_alert(run_id, brief)
-                delivered = dispatch_pending()
-                if delivered.get("sent"):
-                    print(f"[ALERT] Outbox dispatched {delivered['sent']} alert(s).")
-                elif delivered.get("failed"):
-                    print(
-                        f"[WARN] Outbox delivery failed for {delivered['failed']} alert(s)."
-                    )
-            except Exception as exc:
-                print(
-                    f"[WARN] Could not dispatch through alert outbox: {type(exc).__name__}"
-                )
-                post_publish_error = (
-                    f"alert outbox persistence failed ({type(exc).__name__})"
-                )
-        # History + triage persistence (#11, #13) follows publication; failures
-        # remain visible and leave the ingestion checkpoint unadvanced.
-        try:
-            from decision.triage_store import init_run as _triage_init
-            from reporting.history_store import commit_ingestion_checkpoint, record_run
-
-            record_run(
-                run_id,
-                brief,
-                {
-                    "anomaly_rate": float(metrics["unsupervised"]["anomaly_rate"]),
-                    "high_risk_percentage": summary_payload["high_risk_percentage"],
-                    "total_events": summary_payload["total_events"],
-                },
-            )
-            if enriched:
-                _triage_init(run_id, enriched)
-            # Advance the checkpoint only after immutable artifacts and history
-            # are durable. A checkpoint failure must be visible so the next run
-            # can safely replay the overlapping window.
-            if (
-                ingest_stats.get("data_source") == "cloudwatch"
-                and int(ingest_stats.get("cloudwatch_normalization_skipped", 0)) == 0
-                and int(ingest_stats.get("invalid_events", 0)) == 0
-            ):
-                _ts = pd.to_datetime(df["timestamp"], utc=True, errors="coerce").max()
-                if pd.notna(_ts):
-                    _records = df[["event_id", "timestamp"]].to_dict("records")
-                    commit_ingestion_checkpoint("cloudwatch", _records, _ts.isoformat())
-        except Exception as exc:
-            print(f"[WARN] History persist failed (continuing): {exc}")
-            post_publish_error = (
-                f"history/checkpoint persistence failed ({type(exc).__name__})"
-            )
+            post_publish_error = _queue_alerts(run_id, brief, alert_eligible)
+        post_publish_error = (
+            _persist(run_id, brief, metrics, summary_payload, enriched, df, ingest_stats)
+            or post_publish_error
+        )
 
     # ---------------------------------------------------------------
     # Completion

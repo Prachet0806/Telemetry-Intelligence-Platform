@@ -16,14 +16,12 @@ For each recommended action (grouped by its title across runs):
 
 from __future__ import annotations
 
-import os
-import sqlite3
 from datetime import datetime
-from pathlib import Path
 
 import pandas as pd
 
-_DB = Path(__file__).resolve().parents[1] / "data" / "history.db"
+from reporting.db import connect_readonly
+
 STATUSES = ("done", "skipped", "in_progress", "open")
 COLUMNS = [
     "title", "priority", "owner", "recommended", *STATUSES, "done_rate", "skip_rate",
@@ -31,11 +29,7 @@ COLUMNS = [
 ]
 
 
-def _read_conn(db_path=None):
-    p = Path(db_path) if db_path else Path(os.getenv("AI_TELEMETRY_DB_PATH", str(_DB)))
-    if not p.is_file():
-        return None
-    return sqlite3.connect(p.resolve().as_uri() + "?mode=ro", uri=True, timeout=5.0)
+_read_conn = connect_readonly
 
 
 def _tables(conn) -> set[str]:

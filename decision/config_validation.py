@@ -346,12 +346,11 @@ def _validate_scheduler() -> None:
         isinstance(cfg.get("run_on_start", True), bool),
         "scheduler.yaml: run_on_start must be boolean",
     )
-    for key in ("interval_hours", "catchup_hours"):
-        value = cfg.get(key)
-        _require(
-            _is_number(value) and value > 0,
-            f"scheduler.yaml: {key} must be a positive number",
-        )
+    value = cfg.get("interval_hours")
+    _require(
+        _is_number(value) and value > 0,
+        "scheduler.yaml: interval_hours must be a positive number",
+    )
 
 
 def _validate_drift() -> None:

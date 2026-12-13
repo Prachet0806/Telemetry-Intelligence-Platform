@@ -3,7 +3,7 @@
 Observe-only stdio proxy between an MCP client (the agent) and one MCP server.
 
     python -m ingestion.mcp_proxy --server-id customer-db [--agent-id support-agent-01]
-        [--log data/agent_events.jsonl] -- python demo/mcp_servers/customer_db.py
+        [--log data/agent_events] -- python demo/mcp_servers/customer_db.py
 
 Every byte is relayed unchanged in both directions. Alongside, the proxy parses
 the newline-delimited JSON-RPC stream and appends agent-1.0 events:
@@ -15,8 +15,9 @@ the newline-delimited JSON-RPC stream and appends agent-1.0 events:
 It never blocks, rewrites or delays traffic beyond the relay itself; if
 observation fails, relaying continues. Enforcement belongs elsewhere.
 
-Agent identity: ``--agent-id``, else ``TIP_AGENT_ID``, else the client's
-``initialize`` ``clientInfo.name``. Execution identity: a call's
+Agent identity comes only from the operator: ``--agent-id`` or ``TIP_AGENT_ID``
+(required). The name the client reports about itself (``clientInfo.name``) is
+untrusted and kept separately as ``actor.client_name``. Execution identity: a call's
 ``params._meta.executionId`` when the client sends one, else the proxy session.
 """
 
@@ -50,30 +51,34 @@ class Observer:
     """Turns JSON-RPC messages into agent events. Holds no stream handles."""
 
     def __init__(
-        self, log: EventLog, server_id: str, agent_id: str | None = None, clock: Callable[[], str] = now_iso
+        self, log: EventLog, server_id: str, agent_id: str, clock: Callable[[], str] = now_iso
     ):
+        if not agent_id:
+            raise ValueError("agent_id is required: identity must come from configuration, not the client")
         self.log = log
         self.clock = clock  # event_time source; the scenario harness passes a simulated clock
         self.server_id = server_id
         self.agent_id = agent_id
         self.session_id = str(uuid.uuid4())
         self.server_name: str | None = None
+        self.client_name: str | None = None  # self-reported by the client: untrusted
         self._pending: dict[Any, dict] = {}  # request id -> call context
         self._lock = threading.Lock()
 
     # -- helpers ---------------------------------------------------------------
     def _emit(self, event_type: str, *, event_time: str, execution_id: str, **body) -> None:
-        self.log.append(
-            make_event(
-                event_type,
-                event_time=event_time,
-                agent_id=self.agent_id or "unknown-agent",
-                server_id=self.server_id,
-                session_id=self.session_id,
-                execution_id=execution_id,
-                **body,
-            )
+        event = make_event(
+            event_type,
+            event_time=event_time,
+            agent_id=self.agent_id,
+            server_id=self.server_id,
+            session_id=self.session_id,
+            execution_id=execution_id,
+            **body,
         )
+        if self.client_name:
+            event["actor"]["client_name"] = self.client_name[:256]
+        self.log.append(event)
 
     @staticmethod
     def _messages(line: bytes) -> list[dict]:
@@ -90,9 +95,10 @@ class Observer:
             method, params, rid = msg.get("method"), msg.get("params") or {}, msg.get("id")
             if not isinstance(params, dict):
                 params = {}
-            if method == "initialize" and not self.agent_id:
+            if method == "initialize":
                 info = params.get("clientInfo") or {}
-                self.agent_id = info.get("name") if isinstance(info, dict) else None
+                name = info.get("name") if isinstance(info, dict) else None
+                self.client_name = name if isinstance(name, str) else None
             if rid is None or method not in ("tools/list", "tools/call"):
                 continue
             meta = params.get("_meta") or {}
@@ -227,11 +233,14 @@ def main(argv: list[str] | None = None) -> int:
     own, cmd = argv[:split], argv[split + 1 :]
     p = argparse.ArgumentParser(prog="tip-mcp-proxy")
     p.add_argument("--server-id", required=True, help="Stable identifier for the wrapped server")
-    p.add_argument("--agent-id", default=os.getenv("TIP_AGENT_ID"))
+    p.add_argument("--agent-id", default=os.getenv("TIP_AGENT_ID"),
+                   help="Required (or TIP_AGENT_ID): the agent this proxy is deployed for")
     p.add_argument("--log", default=os.getenv("TIP_AGENT_EVENTS", str(DEFAULT_EVENTS_PATH)))
     args = p.parse_args(own)
     if not cmd:
         p.error("missing server command after --")
+    if not args.agent_id:
+        p.error("--agent-id (or TIP_AGENT_ID) is required; the client's self-reported name is not trusted")
     observer = Observer(EventLog(args.log), server_id=args.server_id, agent_id=args.agent_id)
     return run_proxy(cmd, observer, sys.stdin.buffer, sys.stdout.buffer)
 

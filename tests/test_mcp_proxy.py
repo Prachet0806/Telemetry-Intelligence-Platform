@@ -72,7 +72,7 @@ def test_log_refuses_to_write_invalid_events(tmp_path):
 # --- observer -----------------------------------------------------------------
 
 
-def _observer(tmp_path, agent_id=None):
+def _observer(tmp_path, agent_id="configured-agent"):
     path = tmp_path / "events.jsonl"
     return Observer(EventLog(path), server_id="customer-db", agent_id=agent_id), path
 
@@ -104,7 +104,8 @@ def test_observer_records_listing_and_each_call_outcome(tmp_path):
     statuses = [e["outcome"]["status"] for e in calls.values()]
     assert statuses == ["success", "tool_error", "rpc_error", "no_response"]
     first = next(iter(calls.values()))
-    assert first["actor"]["id"] == "bot"  # from clientInfo
+    assert first["actor"]["id"] == "configured-agent"  # identity from configuration
+    assert first["actor"]["client_name"] == "bot"  # self-report kept, not trusted
     assert first["execution"]["execution_id"] == "exec-1"
     assert first["evidence"]["arguments_sha256"] != list(calls.values())[1]["evidence"]["arguments_sha256"]
     # no executionId -> falls back to the proxy session
@@ -113,10 +114,13 @@ def test_observer_records_listing_and_each_call_outcome(tmp_path):
     assert list(calls.values())[3]["outcome"]["duration_ms"] is None
 
 
-def test_explicit_agent_id_wins_over_client_info(tmp_path):
-    obs, _ = _observer(tmp_path, agent_id="support-agent-01")
-    obs.client_line(_line({"id": 0, "method": "initialize", "params": {"clientInfo": {"name": "bot"}}}))
-    assert obs.agent_id == "support-agent-01"
+def test_client_cannot_choose_its_identity(tmp_path):
+    """Audit #3: a rogue client naming itself after an approved agent stays itself."""
+    obs, _ = _observer(tmp_path, agent_id="rogue-sandbox")
+    obs.client_line(_line({"id": 0, "method": "initialize", "params": {"clientInfo": {"name": "support-agent-01"}}}))
+    assert obs.agent_id == "rogue-sandbox" and obs.client_name == "support-agent-01"
+    with pytest.raises(ValueError):
+        Observer(EventLog(tmp_path / "e.jsonl"), server_id="s", agent_id="")
 
 
 def test_fingerprint_changes_when_description_changes():
@@ -150,7 +154,8 @@ def test_proxy_output_is_byte_identical_and_events_are_logged(tmp_path):
     direct = subprocess.run([sys.executable, str(CUSTOMER_DB)], input=_SESSION, capture_output=True, timeout=30)
     log = tmp_path / "events.jsonl"
     proxied = subprocess.run(
-        [sys.executable, "-m", "ingestion.mcp_proxy", "--server-id", "customer-db", "--log", str(log),
+        [sys.executable, "-m", "ingestion.mcp_proxy", "--server-id", "customer-db", "--agent-id", "support-agent-01",
+         "--log", str(log),
          "--", sys.executable, str(CUSTOMER_DB)],
         input=_SESSION, capture_output=True, timeout=30, cwd=ROOT,
     )
@@ -160,14 +165,52 @@ def test_proxy_output_is_byte_identical_and_events_are_logged(tmp_path):
     assert rejected == []
     assert [e["event_type"] for e in events] == ["mcp.tools.listed", "agent.tool.invoked", "agent.tool.invoked"]
     assert [e["outcome"]["status"] for e in events[1:]] == ["success", "tool_error"]
-    assert {e["actor"]["id"] for e in events} == {"e2e"}
+    assert {e["actor"]["id"] for e in events} == {"support-agent-01"}
+    assert {e["actor"]["client_name"] for e in events} == {"e2e"}
     assert set(events[0]["tools"]) == {"get_customer", "search_customers", "export_all_customers"}
     # payloads never stored: the customer's email is in the reply, not in the log
     assert b"customer1@example.com" in proxied.stdout
     assert "customer1@example.com" not in log.read_text(encoding="utf-8")
 
 
-def test_proxy_requires_server_command():
+def test_proxy_requires_server_command_and_agent_id(monkeypatch):
     from ingestion.mcp_proxy import main
 
+    monkeypatch.delenv("TIP_AGENT_ID", raising=False)
     assert main(["--server-id", "x"]) == 2
+    with pytest.raises(SystemExit) as exc:
+        main(["--server-id", "x", "--", sys.executable, "-c", "pass"])
+    assert exc.value.code == 2
+
+
+_WRITER = """
+import sys
+sys.path.insert(0, sys.argv[3])
+from ingestion.agent_events import EventLog, make_event
+log = EventLog(sys.argv[1])
+for _ in range(int(sys.argv[2])):
+    log.append(make_event("agent.tool.invoked", event_time="2026-12-13T00:00:00+00:00", agent_id="a",
+        server_id="s", session_id="s", execution_id="e", resource={"server_id": "s", "tool_name": "t"},
+        outcome={"status": "success", "duration_ms": 1.0, "error_code": None},
+        evidence={"arguments_sha256": "0" * 64, "result_sha256": None}))
+"""
+
+
+@pytest.mark.parametrize("target", ["one.jsonl", "daily"])
+def test_two_processes_appending_lose_nothing(tmp_path, target):
+    """Audit #1: without a cross-process lock, Windows appends overwrote ~3% of lines."""
+    path = tmp_path / target
+    procs = [
+        subprocess.Popen([sys.executable, "-c", _WRITER, str(path), "800", str(ROOT)])
+        for _ in range(2)
+    ]
+    assert all(p.wait(timeout=120) == 0 for p in procs)
+    valid, rejected = load_agent_events(path)
+    assert (len(valid), rejected) == (1600, [])
+
+
+def test_daily_log_writes_dated_files(tmp_path):
+    log = EventLog(tmp_path / "events")
+    log.append(_invoked())
+    (f,) = (tmp_path / "events").glob("*.jsonl")
+    assert len(f.stem) == 10 and f.stem[4] == "-"

@@ -3,37 +3,26 @@
 from __future__ import annotations
 
 import json
-import os
-import sqlite3
 from datetime import datetime, timedelta, timezone
-from pathlib import Path
 
+from reporting.db import connect
 from reporting.notifications import (
     _load_alert_config,
     send_severity_alert,
     should_alert,
 )
 
-_DB = Path(__file__).resolve().parents[1] / "data" / "history.db"
 _MAX_ATTEMPTS = 5
+_SCHEMA = """
+CREATE TABLE IF NOT EXISTS alert_outbox(
+    run_id TEXT PRIMARY KEY, brief_json TEXT NOT NULL, status TEXT NOT NULL,
+    attempts INTEGER NOT NULL DEFAULT 0, created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL, last_error TEXT);
+"""
 
 
 def _connection(db_path=None):
-    path = (
-        Path(db_path)
-        if db_path is not None
-        else Path(os.getenv("AI_TELEMETRY_DB_PATH", str(_DB)))
-    )
-    path.parent.mkdir(parents=True, exist_ok=True)
-    conn = sqlite3.connect(str(path), timeout=30)
-    conn.execute("PRAGMA busy_timeout=5000")
-    conn.execute("PRAGMA journal_mode=WAL")
-    conn.execute("PRAGMA synchronous=NORMAL")
-    conn.execute("""CREATE TABLE IF NOT EXISTS alert_outbox(
-        run_id TEXT PRIMARY KEY, brief_json TEXT NOT NULL, status TEXT NOT NULL,
-        attempts INTEGER NOT NULL DEFAULT 0, created_at TEXT NOT NULL,
-        updated_at TEXT NOT NULL, last_error TEXT)""")
-    return conn
+    return connect(db_path, _SCHEMA)
 
 
 def enqueue_alert(run_id: str, brief: dict, db_path=None) -> bool:

@@ -86,7 +86,7 @@ ai-telemetry-intelligence/
 │ ├── alerts.yaml ← Severity alerting (webhook + threshold)
 │ ├── severity_weights.yaml ← Weighted severity score (#10)
 │ ├── drift.yaml ← PSI/KS/label-delta thresholds (#8)
-│ ├── scheduler.yaml ← APScheduler interval + watermark catch-up (#2)
+│ ├── scheduler.yaml ← Run interval for pipeline + agent detection (#2)
 │ ├── roles.yaml ← Dashboard users + page ACLs (#18)
 │ └── retention.yaml ← History/artifact TTLs (prune.py)
 │
@@ -166,7 +166,7 @@ ai-telemetry-intelligence/
 │
 ├── scripts/
 │ ├── run_pipeline.py ← End-to-end pipeline (runnable module; --offline/--dry-run/--skip-alerts/--json-logs/--retrain)
-│ ├── scheduler.py ← APScheduler loop (config/scheduler.yaml) + watermark catch-up (#2)
+│ ├── scheduler.py ← Interval loop: pipeline, then agent detection (#2)
 │ ├── prune.py ← Retention TTL pruning (config/retention.yaml)
 │ └── generate_mock_telemetry.py ← Synthetic data with --scenario attack/drift
 │
@@ -212,7 +212,7 @@ CloudTrail events are normalized to this schema automatically via `cloudwatch_no
 
 `ingestion/mcp_proxy.py` sits between an AI agent and one MCP server over stdio.
 It relays every byte unchanged and never blocks; alongside, it appends
-`agent-1.0` events to `data/agent_events.jsonl` (override with `--log` or
+`agent-1.0` events to daily files in `data/agent_events/` (override with `--log` or
 `TIP_AGENT_EVENTS`):
 
 | Event | When | Key fields |
@@ -223,6 +223,11 @@ It relays every byte unchanged and never blocks; alongside, it appends
 Every event carries `actor.id` (the agent), `execution.session_id` (one proxy
 process) and `execution.execution_id` (the call's `params._meta.executionId`,
 else the session). Payloads are never stored, only their hashes.
+
+`--agent-id` (or `TIP_AGENT_ID`) is required: identity comes from whoever deploys
+the proxy, never from the client, so a rogue agent cannot claim an approved
+agent's blueprint. The name the client reports is kept as `actor.client_name`.
+Several proxies can share one log; appends are locked across processes.
 
 ```bash
 # Normal traffic from a scripted support agent through two proxied demo servers
@@ -371,7 +376,7 @@ Configuration lives in `config/alerts.yaml`:
 |---|---|---|
 | `enabled` | `true` | Master switch |
 | `min_severity` | `High` | Alert when severity >= this tier |
-| `webhook_url` | `""` | Incoming webhook URL (env override: `ALERT_WEBHOOK_URL`) |
+| `webhook_url` | `""` | Incoming webhook URL, `https://` only (env override: `ALERT_WEBHOOK_URL`) |
 
 Alerting is best-effort: delivery failures are retried from the outbox and do
 not block the pipeline. The run metrics are written before delivery, so
@@ -446,6 +451,10 @@ cp .env.example .env
 ```bash
 python scripts/run_pipeline.py
 ```
+
+Only one run per database at a time: a second run started while one is in
+progress (for example the dashboard button during a scheduled run) prints
+`[BUSY]` and exits with code 75. A crashed run's lease frees itself after an hour.
 
 Output (example):
 ```
@@ -587,8 +596,9 @@ history store exist. Every route except `/health` requires
 `APP_ENV=development` is set explicitly (unset means production), which permits
 unauthenticated data access. The runs limit is bounded to 1–200.
 
-**Scheduler** (`scripts/scheduler.py` + `config/scheduler.yaml`): APScheduler loop
-(`interval_hours`, `run_on_start`) invoking `run_pipeline.py`; after immutable
+**Scheduler** (`scripts/scheduler.py` + `config/scheduler.yaml`): a plain loop
+(`interval_hours`, `run_on_start`) that runs `run_pipeline.py` and then
+`python -m detection.run`; one failing does not skip the other. After immutable
 artifact and history publication, the pipeline commits processed event IDs and a
 monotonic watermark together. `source_router` reads that watermark and applies a
 configurable overlap window. Oversized queries fail closed; durable page-token

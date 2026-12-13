@@ -3,41 +3,29 @@
 
 from __future__ import annotations
 
-import os
 import sqlite3
 from datetime import datetime, timezone
 from pathlib import Path
 
-_DB = Path(__file__).resolve().parents[1] / "data" / "history.db"
+from reporting.db import connect, connect_readonly
+
+_SCHEMA = """
+CREATE TABLE IF NOT EXISTS triage(
+    run_id TEXT, action_id TEXT, title TEXT, owner TEXT, priority TEXT,
+    status TEXT DEFAULT 'open', updated_at TEXT,
+    PRIMARY KEY (run_id, action_id));
+CREATE TABLE IF NOT EXISTS triage_events(
+    event_id INTEGER PRIMARY KEY AUTOINCREMENT, run_id TEXT NOT NULL,
+    action_id TEXT NOT NULL, old_status TEXT NOT NULL, new_status TEXT NOT NULL,
+    actor TEXT NOT NULL, reason TEXT NOT NULL, changed_at TEXT NOT NULL);
+"""
 
 
 def _conn(db_path: Path | str | None = None):
-    p = Path(db_path) if db_path else Path(os.getenv("AI_TELEMETRY_DB_PATH", str(_DB)))
-    p.parent.mkdir(parents=True, exist_ok=True)
-    c = sqlite3.connect(str(p), timeout=30.0, check_same_thread=False)
-    # WAL-safe for concurrent pipeline/dashboard/API readers+writers.
-    try:
-        c.execute("PRAGMA journal_mode=WAL;")
-        c.execute("PRAGMA busy_timeout=5000;")
-        c.execute("PRAGMA synchronous=NORMAL;")
-    except Exception:
-        pass
-    c.execute("""CREATE TABLE IF NOT EXISTS triage(
-        run_id TEXT, action_id TEXT, title TEXT, owner TEXT, priority TEXT,
-        status TEXT DEFAULT 'open', updated_at TEXT,
-        PRIMARY KEY (run_id, action_id))""")
-    c.execute("""CREATE TABLE IF NOT EXISTS triage_events(
-        event_id INTEGER PRIMARY KEY AUTOINCREMENT, run_id TEXT NOT NULL,
-        action_id TEXT NOT NULL, old_status TEXT NOT NULL, new_status TEXT NOT NULL,
-        actor TEXT NOT NULL, reason TEXT NOT NULL, changed_at TEXT NOT NULL)""")
-    return c
+    return connect(db_path, _SCHEMA)
 
 
-def _read_conn(db_path: Path | str | None = None):
-    p = Path(db_path) if db_path else Path(os.getenv("AI_TELEMETRY_DB_PATH", str(_DB)))
-    if not p.is_file():
-        return None
-    return sqlite3.connect(p.resolve().as_uri() + "?mode=ro", uri=True, timeout=5.0)
+_read_conn = connect_readonly
 
 
 def init_run(run_id: str, actions: list[dict], db_path=None) -> None:
@@ -91,6 +79,14 @@ def set_status(
             raise ValueError(f"transition {old_status!r} -> {status!r} is not allowed")
         if status == old_status and not reason:
             return
+        # Compare-and-set: if another user changed the status since the read above,
+        # refuse rather than log a transition from a state that no longer holds.
+        cur = c.execute(
+            "UPDATE triage SET status=?, updated_at=? WHERE run_id=? AND action_id=? AND status=?",
+            (status, now, run_id, action_id, old_status),
+        )
+        if cur.rowcount != 1:
+            raise ValueError(f"status of {action_id!r} changed concurrently; reload and retry")
         c.execute(
             "INSERT INTO triage_events(run_id,action_id,old_status,new_status,actor,reason,changed_at) "
             "VALUES(?,?,?,?,?,?,?)",
@@ -103,10 +99,6 @@ def set_status(
                 str(reason)[:1000],
                 now,
             ),
-        )
-        c.execute(
-            "UPDATE triage SET status=?, updated_at=? WHERE run_id=? AND action_id=?",
-            (status, now, run_id, action_id),
         )
 
 

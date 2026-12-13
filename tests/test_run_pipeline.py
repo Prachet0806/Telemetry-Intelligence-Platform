@@ -6,6 +6,8 @@ main() guard), making it unimportable and untestable. These tests pin the
 fixed behaviour: import is side-effect free; main() is the only entrypoint.
 """
 
+import pytest
+
 from scripts import run_pipeline as rp
 
 
@@ -57,3 +59,52 @@ def test_manifest_lists_only_existing_artifacts_with_hashes(tmp_path):
     assert all(len(h) == 64 for h in m["artifacts"].values())
     assert m["input_events_sha256"] == "abc"
     assert {"drift", "severity_weights", "detection"} <= set(m["config_hashes"])
+
+
+def test_lease_allows_one_holder_and_frees_on_release_or_expiry(tmp_path):
+    """Audit #5: two runs at once must not both proceed."""
+    from reporting.history_store import acquire_lease, release_lease
+
+    db = tmp_path / "h.db"
+    assert acquire_lease("pipeline", "a", 3600, db_path=db)
+    assert not acquire_lease("pipeline", "b", 3600, db_path=db)
+    assert acquire_lease("pipeline", "a", 3600, db_path=db)  # holder may renew
+    release_lease("pipeline", "a", db_path=db)
+    assert acquire_lease("pipeline", "b", 0, db_path=db)  # zero TTL: expires at once
+    assert acquire_lease("pipeline", "c", 3600, db_path=db)  # b's lease already expired
+
+
+def test_main_skips_when_another_run_holds_the_lease(monkeypatch):
+    from reporting.history_store import acquire_lease
+
+    assert acquire_lease(rp.LEASE_NAME, "other-process", 3600)
+    monkeypatch.setattr(rp, "_run", lambda args: pytest.fail("must not run"))
+    assert rp.main(["--offline"]) == rp.EXIT_BUSY
+
+
+def test_main_releases_the_lease_even_when_the_run_fails(monkeypatch):
+    from reporting.history_store import acquire_lease
+
+    def boom(args):
+        raise RuntimeError("crash")
+
+    monkeypatch.setattr(rp, "_run", boom)
+    with pytest.raises(RuntimeError):
+        rp.main(["--offline"])
+    assert acquire_lease(rp.LEASE_NAME, "next-run", 3600)
+
+
+def test_checkpoint_advances_past_rejected_events(tmp_path, monkeypatch):
+    """Audit #2: one invalid or skipped CloudTrail record must not freeze the checkpoint."""
+    import pandas as pd
+
+    from reporting.history_store import get_watermark, processed_event_ids
+
+    monkeypatch.setenv("AI_TELEMETRY_DB_PATH", str(tmp_path / "h.db"))
+    df = pd.DataFrame({"event_id": ["e1", "e2"], "timestamp": ["2026-12-01T10:00:00Z", "2026-12-01T11:00:00Z"]})
+    stats = {"data_source": "cloudwatch", "invalid_events": 1, "cloudwatch_normalization_skipped": 2}
+    metrics = {"unsupervised": {"anomaly_rate": 0.0}}
+    payload = {"high_risk_percentage": 0.0, "total_events": 2}
+    assert rp._persist("r1", {"Severity": "Low"}, metrics, payload, [], df, stats) is None
+    assert get_watermark("cloudwatch").startswith("2026-12-01T11:00:00")
+    assert processed_event_ids("cloudwatch", ["e1", "e2"]) == {"e1", "e2"}

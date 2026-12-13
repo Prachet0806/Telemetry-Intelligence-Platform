@@ -2,11 +2,11 @@
 
 from __future__ import annotations
 
-from functools import lru_cache
 from pathlib import Path
 
 import yaml
 
+from decision.config_cache import reload_on_change
 from decision.decision_context import DecisionContext
 
 _CONFIG_PATH = (
@@ -27,7 +27,7 @@ def _validate_unit(signal: str, value: float) -> None:
             raise ValueError(f"{signal} must be a fraction in [0, 1], got {value}")
 
 
-@lru_cache(maxsize=1)
+@reload_on_change(_CONFIG_PATH)
 def _load_thresholds() -> dict:
     try:
         with open(_CONFIG_PATH, "r", encoding="utf-8") as f:
@@ -41,14 +41,7 @@ def _load_thresholds() -> dict:
     return data["thresholds"]
 
 
-def reload_thresholds() -> dict:
-    """Clear the cached thresholds (tests / config edits)."""
-    _load_thresholds.cache_clear()
-    _load_weights.cache_clear()
-    return _load_thresholds()
-
-
-@lru_cache(maxsize=1)
+@reload_on_change(_WEIGHTS_PATH)
 def _load_weights() -> dict:
     try:
         with open(_WEIGHTS_PATH, "r", encoding="utf-8") as f:

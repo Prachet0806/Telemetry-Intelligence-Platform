@@ -4,44 +4,68 @@
 from __future__ import annotations
 
 import json
-import os
 import sqlite3
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
-_DB = Path(__file__).resolve().parents[1] / "data" / "history.db"
+from reporting.db import connect, connect_readonly
+
+_SCHEMA = """
+CREATE TABLE IF NOT EXISTS runs(
+    run_id TEXT PRIMARY KEY, timestamp TEXT, severity TEXT,
+    exposure REAL, anomaly_rate REAL, high_risk_pct REAL,
+    total_events INTEGER, brief_json TEXT);
+CREATE TABLE IF NOT EXISTS watermark(
+    source TEXT PRIMARY KEY, last_event_time TEXT);
+CREATE TABLE IF NOT EXISTS source_events(
+    source TEXT NOT NULL, event_id TEXT NOT NULL, event_time TEXT,
+    first_seen_at TEXT NOT NULL, PRIMARY KEY(source,event_id));
+CREATE TABLE IF NOT EXISTS run_lease(
+    name TEXT PRIMARY KEY, holder TEXT NOT NULL, expires_at TEXT NOT NULL);
+"""
+_UNHELD = "1970-01-01T00:00:00+00:00"
+
+
+def acquire_lease(name: str, holder: str, ttl_seconds: float, db_path=None) -> bool:
+    """Take the named lease unless another holder has it and it has not expired.
+
+    One UPDATE decides, and SQLite serialises writers, so two processes racing for
+    it cannot both win. A crashed holder's lease frees itself after ``ttl_seconds``.
+    """
+    now = datetime.now(timezone.utc)
+    expires = (now + timedelta(seconds=ttl_seconds)).isoformat()
+    with _conn(db_path) as c:
+        c.execute("INSERT OR IGNORE INTO run_lease VALUES(?,?,?)", (name, "", _UNHELD))
+        cur = c.execute(
+            "UPDATE run_lease SET holder=?, expires_at=? WHERE name=? AND (expires_at < ? OR holder=?)",
+            (holder, expires, name, now.isoformat(), holder),
+        )
+        return cur.rowcount == 1
+
+
+def release_lease(name: str, holder: str, db_path=None) -> None:
+    with _conn(db_path) as c:
+        c.execute("UPDATE run_lease SET expires_at=? WHERE name=? AND holder=?", (_UNHELD, name, holder))
+
+
+def lease_expiry(name: str, db_path=None) -> str | None:
+    c = _read_conn(db_path)
+    if c is None:
+        return None
+    try:
+        r = c.execute("SELECT expires_at FROM run_lease WHERE name=?", (name,)).fetchone()
+        return r[0] if r else None
+    except sqlite3.OperationalError:
+        return None
+    finally:
+        c.close()
 
 
 def _conn(db_path: Path | str | None = None):
-    p = Path(db_path) if db_path else Path(os.getenv("AI_TELEMETRY_DB_PATH", str(_DB)))
-    p.parent.mkdir(parents=True, exist_ok=True)
-    c = sqlite3.connect(str(p), timeout=30.0, check_same_thread=False)
-    # WAL-safe for concurrent pipeline/dashboard/API readers+writers.
-    try:
-        c.execute("PRAGMA journal_mode=WAL;")
-        c.execute("PRAGMA busy_timeout=5000;")
-        c.execute("PRAGMA synchronous=NORMAL;")
-    except Exception:
-        pass
-    c.execute("""CREATE TABLE IF NOT EXISTS runs(
-        run_id TEXT PRIMARY KEY, timestamp TEXT, severity TEXT,
-        exposure REAL, anomaly_rate REAL, high_risk_pct REAL,
-        total_events INTEGER, brief_json TEXT)""")
-    c.execute("""CREATE TABLE IF NOT EXISTS watermark(
-        source TEXT PRIMARY KEY, last_event_time TEXT)""")
-    c.execute("""CREATE TABLE IF NOT EXISTS source_events(
-        source TEXT NOT NULL, event_id TEXT NOT NULL, event_time TEXT,
-        first_seen_at TEXT NOT NULL, PRIMARY KEY(source,event_id))""")
-    return c
+    return connect(db_path, _SCHEMA)
 
 
-def _read_conn(db_path: Path | str | None = None):
-    """Open an existing SQLite store read-only without creating files or schema."""
-    p = Path(db_path) if db_path else Path(os.getenv("AI_TELEMETRY_DB_PATH", str(_DB)))
-    if not p.is_file():
-        return None
-    uri = p.resolve().as_uri() + "?mode=ro"
-    return sqlite3.connect(uri, uri=True, timeout=5.0)
+_read_conn = connect_readonly
 
 
 def record_run(run_id: str, brief: dict, signals: dict, db_path=None) -> None:

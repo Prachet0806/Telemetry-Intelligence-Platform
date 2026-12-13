@@ -66,3 +66,9 @@ def events_df() -> pd.DataFrame:
     df = pd.json_normalize(rows)
     df["timestamp"] = pd.to_datetime(df["timestamp"])
     return df
+
+
+@pytest.fixture(autouse=True)
+def _isolated_database(tmp_path, monkeypatch):
+    """No test may read or write the real data/history.db (watermarks, leases, findings)."""
+    monkeypatch.setenv("AI_TELEMETRY_DB_PATH", str(tmp_path / "test-history.db"))

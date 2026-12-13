@@ -1,6 +1,6 @@
 """Run agent detection over the proxy event log.
 
-    python -m detection.run [--log data/agent_events.jsonl] [--db data/history.db]
+    python -m detection.run [--log data/agent_events] [--db data/history.db]
 
 Only events not seen by an earlier run are evaluated, so reruns are idempotent.
 Findings, baseline updates and the processed-event marks commit together.
@@ -22,6 +22,37 @@ from ingestion.agent_events import DEFAULT_EVENTS_PATH, load_agent_events
 
 THRESHOLDS_PATH = Path(__file__).resolve().parents[1] / "config" / "agent_detection.yaml"
 
+# section -> key -> (type, minimum). Unknown keys are errors: a typo must not
+# silently fall back to a default.
+_THRESHOLD_SPEC = {
+    "denied_retry_burst": {"min_failures": (int, 1), "window_seconds": (float, 1)},
+    "call_rate": {"bucket_minutes": (int, 1), "warmup_buckets": (int, 0),
+                  "z_threshold": (float, 0.1), "min_calls": (int, 0)},
+    "novel_sequence": {"warmup_executions": (int, 0)},
+}
+
+
+def load_thresholds(path=THRESHOLDS_PATH) -> dict:
+    data = yaml.safe_load(Path(path).read_text(encoding="utf-8")) or {}
+    if not isinstance(data, dict):
+        raise ValueError(f"{Path(path).name} must be a mapping")
+    for section, values in data.items():
+        spec = _THRESHOLD_SPEC.get(section)
+        if spec is None:
+            raise ValueError(f"{Path(path).name}: unknown section {section!r}")
+        if not isinstance(values, dict):
+            raise ValueError(f"{Path(path).name}: {section} must be a mapping")
+        for key, value in values.items():
+            if key not in spec:
+                raise ValueError(f"{Path(path).name}: unknown key {section}.{key}")
+            kind, minimum = spec[key]
+            ok = isinstance(value, (int, float)) and not isinstance(value, bool)
+            if kind is int:
+                ok = ok and float(value).is_integer()
+            if not ok or value < minimum:
+                raise ValueError(f"{Path(path).name}: {section}.{key} must be a number >= {minimum}, got {value!r}")
+    return data
+
 
 def run_detection(
     log_path=DEFAULT_EVENTS_PATH,
@@ -30,7 +61,7 @@ def run_detection(
     tool_classes_path=TOOL_CLASSES_PATH,
     thresholds_path=THRESHOLDS_PATH,
 ) -> dict:
-    thresholds = yaml.safe_load(Path(thresholds_path).read_text(encoding="utf-8")) or {}
+    thresholds = load_thresholds(thresholds_path)
     blueprints = load_blueprints(blueprint_dir)
     tool_classes = load_tool_classes(tool_classes_path)
     events, rejected = load_agent_events(log_path)

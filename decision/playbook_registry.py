@@ -2,18 +2,19 @@
 
 from __future__ import annotations
 
-from functools import lru_cache
 from pathlib import Path
+
+from decision.config_cache import reload_on_change
 
 import yaml
 
 _CONFIG_PATH = Path(__file__).resolve().parents[1] / "config" / "playbooks.yaml"
 
 
-@lru_cache(maxsize=1)
+@reload_on_change(_CONFIG_PATH)
 def load_playbooks() -> dict[str, list[str]]:
     """
-    Load and cache the playbook registry from config/playbooks.yaml.
+    Load the playbook registry from config/playbooks.yaml (re-read when it changes).
 
     Returns
     -------

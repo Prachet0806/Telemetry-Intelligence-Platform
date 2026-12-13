@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+import hmac
 import os
 from pathlib import Path
 
@@ -47,7 +48,8 @@ def check_login(username: str, password: str) -> str | None:
     # Local-only convenience credentials must never authenticate in production.
     if not expected and _dev_mode():
         expected = _DEV_DEFAULTS.get(username, "")
-    if password == expected and expected:
+    # Constant-time: response timing must not reveal how much of the password matched.
+    if expected and hmac.compare_digest(password.encode("utf-8"), expected.encode("utf-8")):
         return str(u.get("role", "operator"))
     return None
 

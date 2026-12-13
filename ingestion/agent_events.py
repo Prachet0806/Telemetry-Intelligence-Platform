@@ -17,8 +17,10 @@ from __future__ import annotations
 
 import hashlib
 import json
+import os
 import threading
 import uuid
+from contextlib import contextmanager
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
@@ -27,7 +29,9 @@ SCHEMA_VERSION = "agent-1.0"
 EVENT_TYPES = {"mcp.tools.listed", "agent.tool.invoked"}
 OUTCOME_STATUSES = {"success", "tool_error", "rpc_error", "no_response"}
 
-DEFAULT_EVENTS_PATH = Path(__file__).resolve().parents[1] / "data" / "agent_events.jsonl"
+# A folder of daily files (YYYY-MM-DD.jsonl, UTC write date), so retention can drop
+# whole days. A path ending in .jsonl is used as a single file instead.
+DEFAULT_EVENTS_PATH = Path(__file__).resolve().parents[1] / "data" / "agent_events"
 
 
 def now_iso() -> str:
@@ -105,6 +109,8 @@ def validate_agent_event(event: dict) -> dict:
     _require(event["source"].get("type") == "mcp_proxy", "source.type must be mcp_proxy")
     _nonempty_str(event, "actor", "id")
     _require(event["actor"].get("type") == "agent", "actor.type must be agent")
+    client = event["actor"].get("client_name")
+    _require(client is None or isinstance(client, str), "actor.client_name must be a string")
     _nonempty_str(event, "execution", "session_id")
     _nonempty_str(event, "execution", "execution_id")
 
@@ -128,35 +134,84 @@ def validate_agent_event(event: dict) -> dict:
     return event
 
 
+@contextmanager
+def _process_lock(lock_path: Path):
+    """Exclusive lock shared by every process appending to the same log.
+
+    Appends from two processes are not atomic on Windows (seek-to-end, then
+    write), so two proxies on one file can overwrite each other's lines.
+    """
+    with open(lock_path, "a+b") as fh:
+        if os.name == "nt":
+            import msvcrt
+
+            fh.seek(0)
+            while True:
+                try:
+                    msvcrt.locking(fh.fileno(), msvcrt.LK_LOCK, 1)
+                    break
+                except OSError:  # LK_LOCK gives up after ~10 s; keep waiting
+                    continue
+            try:
+                yield
+            finally:
+                fh.seek(0)
+                msvcrt.locking(fh.fileno(), msvcrt.LK_UNLCK, 1)
+        else:
+            import fcntl
+
+            fcntl.flock(fh, fcntl.LOCK_EX)
+            try:
+                yield
+            finally:
+                fcntl.flock(fh, fcntl.LOCK_UN)
+
+
+def _is_single_file(path: Path) -> bool:
+    return path.suffix == ".jsonl"
+
+
 class EventLog:
-    """Append-only JSONL writer, safe across the proxy's relay threads."""
+    """Append-only JSONL writer, safe across threads and across processes."""
 
     def __init__(self, path: str | Path):
         self.path = Path(path)
-        self.path.parent.mkdir(parents=True, exist_ok=True)
+        (self.path.parent if _is_single_file(self.path) else self.path).mkdir(parents=True, exist_ok=True)
         self._lock = threading.Lock()
+
+    def target(self) -> Path:
+        if _is_single_file(self.path):
+            return self.path
+        return self.path / f"{datetime.now(timezone.utc):%Y-%m-%d}.jsonl"
 
     def append(self, event: dict) -> None:
         line = json.dumps(validate_agent_event(event), separators=(",", ":")) + "\n"
-        with self._lock, open(self.path, "a", encoding="utf-8") as f:
+        target = self.target()
+        with self._lock, _process_lock(target.with_suffix(".lock")), open(target, "a", encoding="utf-8") as f:
             f.write(line)
+
+
+def log_files(path: str | Path = DEFAULT_EVENTS_PATH) -> list[Path]:
+    """The JSONL files behind a log path, oldest first."""
+    path = Path(path)
+    if _is_single_file(path):
+        return [path] if path.is_file() else []
+    return sorted(path.glob("*.jsonl")) if path.is_dir() else []
 
 
 def load_agent_events(path: str | Path = DEFAULT_EVENTS_PATH) -> tuple[list[dict], list[dict]]:
     """Read the log. Returns (valid events, rejected rows with their reason).
 
-    A missing file is an empty log; unreadable lines are rejected, not dropped.
+    A missing log is empty; unreadable lines are rejected, not dropped.
     """
-    path = Path(path)
-    if not path.exists():
-        return [], []
     valid, rejected = [], []
-    with open(path, encoding="utf-8") as f:
-        for lineno, line in enumerate(f, 1):
-            if not line.strip():
-                continue
-            try:
-                valid.append(validate_agent_event(json.loads(line)))
-            except (ValueError, TypeError) as exc:
-                rejected.append({"line": lineno, "reason": str(exc)})
+    for file in log_files(path):
+        with open(file, encoding="utf-8") as f:
+            for lineno, line in enumerate(f, 1):
+                if not line.strip():
+                    continue
+                try:
+                    valid.append(validate_agent_event(json.loads(line)))
+                except (ValueError, TypeError) as exc:
+                    rejected.append({"file": file.name, "line": lineno, "reason": str(exc)})
     return valid, rejected

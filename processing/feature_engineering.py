@@ -5,11 +5,6 @@ import numpy as np
 import pandas as pd
 
 
-def _freq_map(series: pd.Series) -> dict:
-    vc = series.fillna("__missing__").value_counts()
-    return vc.to_dict()
-
-
 def engineer_features(df: pd.DataFrame) -> pd.DataFrame:
     if df is None or df.empty:
         raise ValueError("engineer_features: input DataFrame is empty")

@@ -1,6 +1,6 @@
 """Scripted customer-support agent: generates normal MCP traffic through tip-mcp-proxy.
 
-    python demo/support_agent.py --executions 25 [--log data/agent_events.jsonl]
+    python demo/support_agent.py --executions 25 [--log data/agent_events]
 
 Each execution is one support case: look up the customer, check their tickets and
 usually open a new one. Every call carries ``_meta.executionId`` so TIP can rebuild
@@ -21,6 +21,10 @@ import uuid
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
+if str(ROOT) not in sys.path:
+    sys.path.insert(0, str(ROOT))
+
+from ingestion.agent_events import DEFAULT_EVENTS_PATH  # noqa: E402
 SERVERS = {
     "customer-db": ROOT / "demo" / "mcp_servers" / "customer_db.py",
     "ticketing": ROOT / "demo" / "mcp_servers" / "ticketing.py",
@@ -106,7 +110,7 @@ def run(executions: int, log: str, agent_id: str = "support-agent-01", seed: int
 def main(argv: list[str] | None = None) -> int:
     p = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     p.add_argument("--executions", type=int, default=25)
-    p.add_argument("--log", default=str(ROOT / "data" / "agent_events.jsonl"))
+    p.add_argument("--log", default=str(DEFAULT_EVENTS_PATH))
     p.add_argument("--agent-id", default="support-agent-01")
     p.add_argument("--seed", type=int, default=7)
     args = p.parse_args(argv)

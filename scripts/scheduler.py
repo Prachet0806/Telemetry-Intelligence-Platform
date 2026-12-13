@@ -1,5 +1,10 @@
 # scripts/scheduler.py
-"""Scheduled / incremental runner (#2): APScheduler loop with watermark catch-up."""
+"""Scheduled runner (#2): the pipeline, then agent detection, every interval_hours.
+
+Catch-up after downtime comes from the pipeline's watermark and detection's
+processed-event marks, not from the scheduler: each run picks up where the last
+committed one stopped. Runs are sequential, so they never overlap here.
+"""
 
 from __future__ import annotations
 
@@ -11,6 +16,10 @@ from pathlib import Path
 import yaml
 
 PROJECT_ROOT = Path(__file__).resolve().parents[1]
+STEPS = {
+    "pipeline": [sys.executable, str(PROJECT_ROOT / "scripts" / "run_pipeline.py")],
+    "agent detection": [sys.executable, "-m", "detection.run"],
+}
 
 
 def _cfg() -> dict:
@@ -20,13 +29,14 @@ def _cfg() -> dict:
 
 
 def run_once() -> int:
-    r = subprocess.run(
-        [sys.executable, str(PROJECT_ROOT / "scripts" / "run_pipeline.py")],
-        cwd=str(PROJECT_ROOT),
-    )
-    if r.returncode:
-        print(f"[SCHEDULER] pipeline failed with exit code {r.returncode}")
-    return r.returncode
+    """Run every step; one failing does not skip the others. Returns the worst exit code."""
+    worst = 0
+    for name, cmd in STEPS.items():
+        r = subprocess.run(cmd, cwd=str(PROJECT_ROOT))
+        if r.returncode:
+            print(f"[SCHEDULER] {name} failed with exit code {r.returncode}")
+            worst = worst or r.returncode
+    return worst
 
 
 def main() -> int:
@@ -37,31 +47,13 @@ def main() -> int:
     if not cfg.get("enabled", False):
         print("[SCHEDULER] disabled by config/scheduler.yaml")
         return 0
-    interval_hours = float(cfg["interval_hours"])
-    interval = interval_hours * 3600
-    misfire_grace = max(1, int(float(cfg["catchup_hours"]) * 3600))
+    interval = float(cfg["interval_hours"]) * 3600
+    print(f"[SCHEDULER] every {interval / 3600:g}h")
     if cfg.get("run_on_start", True):
         run_once()
-    try:
-        from apscheduler.schedulers.blocking import BlockingScheduler  # type: ignore
-
-        s = BlockingScheduler()
-        s.add_job(
-            run_once,
-            "interval",
-            hours=interval_hours,
-            max_instances=1,
-            coalesce=True,
-            misfire_grace_time=misfire_grace,
-        )
-        print(f"[SCHEDULER] every {interval_hours:g}h (APScheduler)")
-        s.start()
-    except ImportError:
-        print(f"[SCHEDULER] APScheduler missing; simple loop every {interval / 3600}h")
-        while True:
-            time.sleep(interval)
-            run_once()
-    return 0
+    while True:
+        time.sleep(interval)
+        run_once()
 
 
 if __name__ == "__main__":

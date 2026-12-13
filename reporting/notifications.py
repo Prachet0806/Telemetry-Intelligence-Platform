@@ -112,7 +112,7 @@ def _is_url_allowed(url: str) -> bool:
         parts = urlsplit(url)
     except Exception:
         return False
-    if parts.scheme not in ("https", "http"):
+    if parts.scheme != "https":  # webhook URLs often carry their secret token in the path
         return False
     host = (parts.hostname or "").lower()
     if not host or parts.username or parts.password:

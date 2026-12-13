@@ -26,7 +26,6 @@ boto3==1.42.16
 fastapi==0.115.0
 uvicorn==0.30.0
 reportlab==4.2.0
-apscheduler==3.10.4
 
 # Drift KS-test (#8, optional — ml/drift.py falls back to empirical CDF distance)
 # Uncomment for exact scipy KS statistic:

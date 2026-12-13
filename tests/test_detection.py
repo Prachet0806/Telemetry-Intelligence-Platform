@@ -273,3 +273,29 @@ def test_dashboard_reader_never_creates_the_database(tmp_path):
     assert read_findings(missing) == [] and not missing.exists()
     sqlite3.connect(tmp_path / "empty.db").close()  # exists, detection never ran
     assert read_findings(tmp_path / "empty.db") == []
+
+
+@pytest.mark.parametrize(
+    "body, needle",
+    [
+        ("call_rate: {bucket_minutes: 0}", "bucket_minutes"),
+        ("denied_retry_burst: {min_failure: 3}", "min_failure"),
+        ("call_rate: {z_threshold: high}", "z_threshold"),
+        ("novel_sequence: {warmup_executions: 2.5}", "warmup_executions"),
+        ("bursts: {}", "bursts"),
+    ],
+)
+def test_bad_thresholds_fail_loudly(tmp_path, body, needle):
+    """Audit #6: a zero bucket crashed every run; a typo silently used the default."""
+    from detection.run import load_thresholds
+
+    p = tmp_path / "t.yaml"
+    p.write_text(body, encoding="utf-8")
+    with pytest.raises(ValueError, match=needle):
+        load_thresholds(p)
+
+
+def test_repo_thresholds_are_valid():
+    from detection.run import load_thresholds
+
+    assert load_thresholds()["call_rate"]["bucket_minutes"] == 60

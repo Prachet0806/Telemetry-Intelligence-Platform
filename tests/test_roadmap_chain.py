@@ -273,3 +273,21 @@ def test_s3_adapter_propagates_errors_and_cleans_up(monkeypatch, tmp_path):
     fake.client = lambda *a, **k: _Denied()
     with pytest.raises(PermissionError):
         S3Adapter("b", "k.csv").fetch()
+
+
+def test_scheduler_runs_pipeline_then_detection_even_if_first_fails(monkeypatch):
+    """Audit #4: agent detection must run on the schedule, not only by hand."""
+    import types
+
+    from scripts import scheduler
+
+    calls = []
+
+    def fake_run(cmd, cwd):
+        calls.append(cmd)
+        return types.SimpleNamespace(returncode=1 if len(calls) == 1 else 0)
+
+    monkeypatch.setattr(scheduler.subprocess, "run", fake_run)
+    assert scheduler.run_once() == 1
+    assert calls[0][-1].endswith("run_pipeline.py")
+    assert calls[1][-2:] == ["-m", "detection.run"]

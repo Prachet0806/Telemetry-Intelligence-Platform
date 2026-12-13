@@ -2,17 +2,17 @@
 
 from __future__ import annotations
 
-from functools import lru_cache
 from pathlib import Path
 
 import yaml
 
+from decision.config_cache import reload_on_change
 from decision.decision_context import DecisionContext
 
 _CONFIG_PATH = Path(__file__).resolve().parents[1] / "config" / "impact_model.yaml"
 
 
-@lru_cache(maxsize=1)
+@reload_on_change(_CONFIG_PATH)
 def _load_model() -> dict:
     with open(_CONFIG_PATH, "r") as f:
         return yaml.safe_load(f)["impact_model"]
@@ -36,12 +36,6 @@ def _apply_severity_cap(cost: float, severity: str) -> float:
         raise ValueError(f"Unknown severity tier: {severity!r}")
     cap = norm.get(key)
     return cost if cap is None else min(cost, float(cap))
-
-
-def reload_model() -> dict:
-    """Clear cached model (tests / config edits)."""
-    _load_model.cache_clear()
-    return _load_model()
 
 
 def estimate_impact(ctx: DecisionContext, severity: str | None = None) -> float:
