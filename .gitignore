@@ -20,6 +20,7 @@ data/*.db-shm
 data/processed/reference_stats.json
 data/processed/*.tmp
 data/*.tmp
+data/agent_events.jsonl
 
 # Model artifacts
 *.joblib

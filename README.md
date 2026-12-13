@@ -100,6 +100,8 @@ ai-telemetry-intelligence/
 ├── ingestion/
 │ ├── load_logs.py ← Core JSON loader + schema validation
 │ ├── validate_schema.py ← Field-level schema enforcement
+│ ├── agent_events.py ← agent-1.0 event schema + append-only JSONL store (M1)
+│ ├── mcp_proxy.py ← Observe-only stdio MCP proxy (M1)
 │ ├── cloudwatch_connector.py ← boto3 CloudWatch fetcher (paginated, watermark-aware)
 │ ├── cloudwatch_normalizer.py ← CloudTrail → internal schema mapping
 │ ├── base.py ← SourceAdapter protocol (#3)
@@ -156,7 +158,8 @@ ai-telemetry-intelligence/
 │ ├── 2_Security.py ← SOC view
 │ ├── 3_Executive.py ← C-Suite view (exposure + sensitivity range chart)
 │ ├── 4_Technical.py ← Engineering view (PR-AUC + drift)
-│ └── 5_History.py ← Trends, recommendation follow-through, briefing quality, CSV exports (#17)
+│ ├── 5_History.py ← Trends, recommendation follow-through, briefing quality, CSV exports (#17)
+│ └── 6_Agent_Activity.py ← Agent tool-call timeline, execution chains, tool catalogue (M1)
 │
 ├── scripts/
 │ ├── run_pipeline.py ← End-to-end pipeline (runnable module; --offline/--dry-run/--skip-alerts/--json-logs/--retrain)
@@ -199,6 +202,37 @@ All events (from CloudWatch or mock generator) conform to this internal schema:
 ```
 
 CloudTrail events are normalized to this schema automatically via `cloudwatch_normalizer.py`.
+
+---
+
+## Agent Telemetry (MCP proxy)
+
+`ingestion/mcp_proxy.py` sits between an AI agent and one MCP server over stdio.
+It relays every byte unchanged and never blocks; alongside, it appends
+`agent-1.0` events to `data/agent_events.jsonl` (override with `--log` or
+`TIP_AGENT_EVENTS`):
+
+| Event | When | Key fields |
+|---|---|---|
+| `mcp.tools.listed` | `tools/list` response | SHA-256 per tool of name + description + input schema |
+| `agent.tool.invoked` | `tools/call` round trip | tool, outcome (`success` / `tool_error` / `rpc_error` / `no_response`), duration, argument and result hashes |
+
+Every event carries `actor.id` (the agent), `execution.session_id` (one proxy
+process) and `execution.execution_id` (the call's `params._meta.executionId`,
+else the session). Payloads are never stored, only their hashes.
+
+```bash
+# Normal traffic from a scripted support agent through two proxied demo servers
+python demo/support_agent.py --executions 25
+
+# Wrap any stdio MCP server (e.g. register this command as an MCP server in Claude Code)
+python -m ingestion.mcp_proxy --server-id customer-db --agent-id claude-code \
+  -- python demo/mcp_servers/customer_db.py
+```
+
+The **Agent Activity** dashboard page shows the tool-call timeline, execution
+chains and the tool catalogue. Demo servers live in `demo/mcp_servers/` and
+need no MCP SDK.
 
 ---
 
@@ -323,6 +357,7 @@ streamlit run dashboard/app.py
 | ** Security** | SOC / Security Eng | Detection charts, model report, feature explorer |
 | ** Executive** | C-Suite / Board | Risk level, exposure + sensitivity range chart, GenAI consulting narrative labelled with its source and an automatic consistency check |
 | **⚙ Technical** | Engineering / ML | Full metrics, PR-AUC, drift, raw JSON |
+| **Agent Activity** | Security / Engineering | Agent tool-call timeline, execution chains, tool catalogue with definition hashes |
 | **History** | All (RBAC-gated) | Exposure/anomaly time-series, run table, recommendation follow-through, executive-briefing quality, CSV exports, per-run brief inspector |
 
 RBAC lives in `dashboard/auth.py` + `config/roles.yaml` and is enforced before

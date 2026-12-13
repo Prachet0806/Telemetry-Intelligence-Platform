@@ -12,3 +12,4 @@ pages:
   Executive: [executive, admin]
   Technical: [admin, analyst]
   History: [operator, analyst, executive, admin]
+  Agent Activity: [analyst, admin]

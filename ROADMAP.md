@@ -40,7 +40,7 @@ TIP stays standalone. Integration with GenAI IAM Governance is a **file contract
 
 ## 3. Milestones
 
-### M0 - Credibility fixes (1 week) - **done** except the patch decision
+### M0 - Credibility fixes (1 week) - **done**
 
 Only what a technical reviewer would catch.
 
@@ -57,7 +57,7 @@ Plus: land or drop the uncommitted `claude-recommendation-metrics.patch`.
 
 **Done when:** each fix has a regression test and CI is green.
 
-### M1 - MCP proxy and agent events (2 weeks)
+### M1 - MCP proxy and agent events (2 weeks) - **done** (stdio; HTTP transport and a real-LLM corpus open)
 
 - **`tip-mcp-proxy`**: transparent JSON-RPC relay, `tip-mcp-proxy -- <server cmd>`.
   stdio first, HTTP after.
