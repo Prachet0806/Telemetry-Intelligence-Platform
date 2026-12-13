@@ -97,7 +97,7 @@ Plus: land or drop the uncommitted `claude-recommendation-metrics.patch`.
 - **`docs/detection-catalogue.md`**: each detector mapped to OWASP LLM Top 10,
   OWASP agentic threats and MITRE ATLAS.
 
-### M3 - Attack scenarios and evaluation (2 weeks)
+### M3 - Attack scenarios and evaluation (2 weeks) - **done** (results: docs/eval-results.md)
 
 This is the differentiator: most portfolio security projects never measure.
 

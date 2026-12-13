@@ -280,8 +280,13 @@ DETECTORS = [
 
 
 def baseline_updates(events, findings: list[Finding], minutes: int):
-    """What this run teaches the baselines. Flagged traffic is not learned as normal."""
-    flagged = {i for f in findings for i in f.evidence_event_ids}
+    """What this run teaches the baselines.
+
+    Traffic behind a medium or high finding is not learned as normal. Low findings
+    (novel sequences) are: novelty is a one-time signal, and refusing to learn it
+    would re-flag a rare but benign path forever.
+    """
+    flagged = {i for f in findings if f.severity != "low" for i in f.evidence_event_ids}
     rate = Counter()
     for e in invoked(events):
         if e["event_id"] not in flagged:

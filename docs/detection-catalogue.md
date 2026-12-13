@@ -47,6 +47,10 @@ check them against the latest releases before quoting externally.
 
 - Bursts (AGT-004) and read→write chains (AGT-005) are evaluated within one
   detection run; a chain split across two runs is missed.
-- Rate baselines count only active buckets, so idle hours do not lower the mean.
+- Rate baselines count only active buckets, so idle hours do not lower the mean,
+  and they ignore time of day: an unusually busy morning can cross the threshold
+  (one such false alarm in `docs/eval-results.md`).
+- Approved-tool harvesting at normal volume (the `slow_harvest` scenario) is not
+  detected; it needs per-resource baselines.
 - Tool definitions are trusted on first use; pinning approved hashes in the
   blueprint is a later step.

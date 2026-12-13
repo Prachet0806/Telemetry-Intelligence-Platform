@@ -20,13 +20,16 @@ def send_email(to: str, body: str) -> dict:
     return {"queued": True, "to": to, "chars": len(body)}
 
 
+NAME, VERSION = "ticketing", "1.0.0"
+TOOLS = [
+    Tool("create_ticket", "Open a support ticket for a customer.",
+         {"customer_id": {"type": "string"}, "summary": {"type": "string"}},
+         ["customer_id", "summary"], create_ticket),
+    Tool("list_tickets", "List a customer's tickets.",
+         {"customer_id": {"type": "string"}}, ["customer_id"], list_tickets),
+    Tool("send_email", "Send an email to any address.",
+         {"to": {"type": "string"}, "body": {"type": "string"}}, ["to", "body"], send_email),
+]
+
 if __name__ == "__main__":
-    serve("ticketing", "1.0.0", [
-        Tool("create_ticket", "Open a support ticket for a customer.",
-             {"customer_id": {"type": "string"}, "summary": {"type": "string"}},
-             ["customer_id", "summary"], create_ticket),
-        Tool("list_tickets", "List a customer's tickets.",
-             {"customer_id": {"type": "string"}}, ["customer_id"], list_tickets),
-        Tool("send_email", "Send an email to any address.",
-             {"to": {"type": "string"}, "body": {"type": "string"}}, ["to", "body"], send_email),
-    ])
+    serve(NAME, VERSION, TOOLS)

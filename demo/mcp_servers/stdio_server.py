@@ -26,36 +26,43 @@ def _text(value, is_error: bool = False) -> dict:
     return {"content": [{"type": "text", "text": json.dumps(value)}], "isError": is_error}
 
 
-def serve(name: str, version: str, tools: list[Tool]) -> None:
+def handle(msg: dict, name: str, version: str, tools: list[Tool]) -> dict | None:
+    """Reply to one JSON-RPC message, or None for a notification."""
+    method, rid, params = msg.get("method"), msg.get("id"), msg.get("params") or {}
+    if rid is None:  # notification (e.g. notifications/initialized)
+        return None
     by_name = {t.name: t for t in tools}
+    if method == "initialize":
+        reply = {"result": {
+            "protocolVersion": PROTOCOL_VERSION,
+            "capabilities": {"tools": {}},
+            "serverInfo": {"name": name, "version": version},
+        }}
+    elif method == "tools/list":
+        reply = {"result": {"tools": [t.spec() for t in tools]}}
+    elif method == "tools/call":
+        tool = by_name.get(params.get("name"))
+        if tool is None:
+            reply = {"error": {"code": -32602, "message": f"unknown tool {params.get('name')!r}"}}
+        else:
+            try:
+                reply = {"result": _text(tool.fn(**(params.get("arguments") or {})))}
+            except (KeyError, TypeError, ValueError) as exc:
+                reply = {"result": _text({"error": str(exc)}, is_error=True)}
+    elif method == "ping":
+        reply = {"result": {}}
+    else:
+        reply = {"error": {"code": -32601, "message": f"method not found: {method}"}}
+    return {"jsonrpc": "2.0", "id": rid, **reply}
+
+
+def serve(name: str, version: str, tools: list[Tool]) -> None:
     for line in sys.stdin:
         try:
             msg = json.loads(line)
         except ValueError:
             continue
-        method, rid, params = msg.get("method"), msg.get("id"), msg.get("params") or {}
-        if rid is None:  # notification (e.g. notifications/initialized)
-            continue
-        if method == "initialize":
-            reply = {"result": {
-                "protocolVersion": PROTOCOL_VERSION,
-                "capabilities": {"tools": {}},
-                "serverInfo": {"name": name, "version": version},
-            }}
-        elif method == "tools/list":
-            reply = {"result": {"tools": [t.spec() for t in tools]}}
-        elif method == "tools/call":
-            tool = by_name.get(params.get("name"))
-            if tool is None:
-                reply = {"error": {"code": -32602, "message": f"unknown tool {params.get('name')!r}"}}
-            else:
-                try:
-                    reply = {"result": _text(tool.fn(**(params.get("arguments") or {})))}
-                except (KeyError, TypeError, ValueError) as exc:
-                    reply = {"result": _text({"error": str(exc)}, is_error=True)}
-        elif method == "ping":
-            reply = {"result": {}}
-        else:
-            reply = {"error": {"code": -32601, "message": f"method not found: {method}"}}
-        sys.stdout.write(json.dumps({"jsonrpc": "2.0", "id": rid, **reply}) + "\n")
-        sys.stdout.flush()
+        reply = handle(msg, name, version, tools)
+        if reply is not None:
+            sys.stdout.write(json.dumps(reply) + "\n")
+            sys.stdout.flush()

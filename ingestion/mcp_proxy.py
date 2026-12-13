@@ -30,7 +30,7 @@ import sys
 import threading
 import time
 import uuid
-from typing import IO, Any
+from typing import IO, Any, Callable
 
 from ingestion.agent_events import DEFAULT_EVENTS_PATH, EventLog, make_event, now_iso, sha256_json
 
@@ -49,8 +49,11 @@ def tool_fingerprint(tool: dict) -> str:
 class Observer:
     """Turns JSON-RPC messages into agent events. Holds no stream handles."""
 
-    def __init__(self, log: EventLog, server_id: str, agent_id: str | None = None):
+    def __init__(
+        self, log: EventLog, server_id: str, agent_id: str | None = None, clock: Callable[[], str] = now_iso
+    ):
         self.log = log
+        self.clock = clock  # event_time source; the scenario harness passes a simulated clock
         self.server_id = server_id
         self.agent_id = agent_id
         self.session_id = str(uuid.uuid4())
@@ -100,7 +103,7 @@ class Observer:
                     "tool_name": params.get("name"),
                     "arguments_sha256": sha256_json(params.get("arguments") or {}),
                     "execution_id": str(execution_id or self.session_id),
-                    "event_time": now_iso(),
+                    "event_time": self.clock(),
                     "started": time.perf_counter(),
                 }
 

@@ -122,6 +122,7 @@ ai-telemetry-intelligence/
 │
 ├── blueprints/ ← Per-agent approved tools, owner, delegation expiry (versioned, M2)
 ├── detection/ ← Agent detectors AGT-001..007, baselines, runner (M2)
+├── scenarios/ ← Seeded attack simulation + evaluation report and CI gate (M3)
 ├── decision/ ← Decision Intelligence Layer
 │ ├── decision_context.py ← DecisionContext dataclass (signal snapshot)
 │ ├── severity_engine.py ← Cascade + weighted score_severity (#10)
@@ -246,6 +247,25 @@ that compare against persistent per-agent baselines in the history database
 and stay silent until warmed up. Each event is judged against the blueprint
 version in force at its own time. Findings, baseline updates and processed
 events commit in one transaction, so reruns never duplicate anything.
+
+### Detection evaluation
+
+```bash
+python -m scenarios.evaluate --check   # ~30 s; writes docs/eval-results.md
+```
+
+A seeded 7-day simulation runs a support agent and a billing agent through the
+real proxy parser and real demo tool handlers on a simulated clock, with 21
+attack instances across 7 scenarios (tool poisoning, schema swap after
+approval, prompt-injected export and exfiltration, denied-call retry loop,
+runaway call loop, expired delegation, and a deliberately undetected slow
+harvest). Detection runs hourly. On the committed seed, every targeted scenario
+is caught by its expected rules (median 35–47 minutes at an hourly cadence),
+with 1.6 false alarms per 1,000 benign calls over the week and none in the
+attack window, against 21 per 1,000 for the existing Isolation Forest on the
+same window. Full results: [docs/eval-results.md](docs/eval-results.md).
+CI fails if any targeted scenario stops being caught or false alarms rise
+above 2 per 1,000.
 
 The **Agent Activity** dashboard page shows findings, the tool-call timeline,
 execution chains and the tool catalogue. Demo servers live in `demo/mcp_servers/` and

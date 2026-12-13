@@ -231,7 +231,7 @@ def test_agt006_silent_before_warmup(tmp_path):
     assert env.findings("AGT-006") == []
 
 
-def test_agt007_novel_sequence_after_warmup_and_not_learned(tmp_path):
+def test_agt007_novel_sequence_fires_once_then_is_learned(tmp_path):
     env = Env(tmp_path)
     env.run([e for i in range(20) for e in normal_execution(f"n{i}", i * 60)])
     odd = [call("list_tickets", "ticketing", t=5000, ex="odd"), call("get_customer", t=5001, ex="odd")]
@@ -240,7 +240,21 @@ def test_agt007_novel_sequence_after_warmup_and_not_learned(tmp_path):
     assert len(f) == 1 and f[0]["severity"] == "low" and "list_tickets" in f[0]["reason"]
     store = DetectionStore(env.db)
     try:
-        assert ("^", "ticketing:list_tickets") not in store.bigrams(AGENT)
+        assert ("^", "ticketing:list_tickets") in store.bigrams(AGENT)
+    finally:
+        store.close()
+    again = [call("list_tickets", "ticketing", t=6000, ex="odd2"), call("get_customer", t=6001, ex="odd2")]
+    env.run(again)
+    assert len(env.findings("AGT-007")) == 1
+
+
+def test_high_severity_traffic_is_not_learned(tmp_path):
+    env = Env(tmp_path)
+    env.run([e for i in range(20) for e in normal_execution(f"n{i}", i * 60)])
+    env.run([call("get_customer", t=5000, ex="x"), call("export_all_customers", t=5001, ex="x")])
+    store = DetectionStore(env.db)
+    try:
+        assert ("customer-db:get_customer", "customer-db:export_all_customers") not in store.bigrams(AGENT)
     finally:
         store.close()
 

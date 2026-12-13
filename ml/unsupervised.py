@@ -86,6 +86,7 @@ def train_unsupervised_model(
     full_scores = iso.score_samples(scaler.transform(X_arr))
     flags = (full_scores <= threshold).astype(int)
     model.evaluation_indices_ = np.asarray(idx_eval)
+    model.score_threshold_ = threshold  # lets callers score new rows with the same frozen cut
 
     if isinstance(X, pd.DataFrame):
         return model, pd.Series(flags, index=X.index)

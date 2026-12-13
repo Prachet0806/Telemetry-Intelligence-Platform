@@ -22,13 +22,18 @@ jobs:
           pip install -r requirements-dev.txt
 
       - name: Syntax check (compileall)
-        run: python -m compileall -q api ingestion processing ml decision reporting explainability dashboard scripts tests demo detection
+        run: python -m compileall -q api ingestion processing ml decision reporting explainability dashboard scripts tests demo detection scenarios
 
       - name: Config validation gate
         run: python -m decision.config_validation
 
       - name: Test suite
         run: pytest -q
+
+      - name: Agent detection evaluation (regression gate)
+        run: |
+          python -m scenarios.evaluate --check
+          git diff --exit-code docs/eval-results.md || echo "::warning::docs/eval-results.md differs from the committed report; regenerate and commit it"
 
       - name: Generate deterministic telemetry for smoke run
         run: >-
