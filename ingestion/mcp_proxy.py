@@ -70,7 +70,8 @@ class Observer:
     """Turns JSON-RPC messages into agent events. Holds no stream handles."""
 
     def __init__(
-        self, log: EventLog, server_id: str, agent_id: str, clock: Callable[[], str] = now_iso
+        self, log: EventLog, server_id: str, agent_id: str, clock: Callable[[], str] = now_iso,
+        host_session: str | None = None,
     ):
         if not agent_id:
             raise ValueError("agent_id is required: identity must come from configuration, not the client")
@@ -79,13 +80,17 @@ class Observer:
         self.server_id = server_id
         self.agent_id = agent_id
         self.session_id = str(uuid.uuid4())
+        # Set by whoever launches the agent's proxies (never by the model): groups this proxy
+        # with the agent's other proxies, so one task can span servers.
+        self.host_session = host_session
         self.server_name: str | None = None
         self.client_name: str | None = None  # self-reported by the client: untrusted
         self._pending: dict[Any, dict] = {}  # request id -> call context
         self._lock = threading.Lock()
 
     # -- helpers ---------------------------------------------------------------
-    def _emit(self, event_type: str, *, event_time: str, execution_id: str, trace=None, **body) -> None:
+    def _emit(self, event_type: str, *, event_time: str, execution_id: str, trace=None,
+              correlation: str = "session", **body) -> None:
         event = make_event(
             event_type,
             event_time=event_time,
@@ -99,6 +104,11 @@ class Observer:
             event["actor"]["client_name"] = self.client_name[:256]
         if trace:  # W3C trace context: links this call to the agent's model and cloud spans
             event["execution"]["trace_id"], event["execution"]["parent_span_id"] = trace
+        if self.host_session:
+            event["execution"]["host_session"] = self.host_session
+        # "execution": the client named the task (executionId or trace); "session": it did not,
+        # so the whole proxy session is the only correlation available.
+        event["execution"]["correlation"] = correlation
         self.log.append(event)
 
     @staticmethod
@@ -133,6 +143,7 @@ class Observer:
                     "tool_name": params.get("name"),
                     "arguments_sha256": sha256_json(params.get("arguments") or {}),
                     "execution_id": str(execution_id),
+                    "correlation": "session" if execution_id == self.session_id else "execution",
                     "trace": trace,
                     "event_time": self.clock(),
                     "started": time.perf_counter(),
@@ -164,6 +175,7 @@ class Observer:
             event_time=call["event_time"],
             execution_id=call["execution_id"],
             trace=call.get("trace"),
+            correlation=call.get("correlation", "session"),
             resource={"server_id": self.server_id, "server_name": self.server_name},
             tools={
                 t["name"]: tool_fingerprint(t)
@@ -193,6 +205,7 @@ class Observer:
             event_time=call["event_time"],
             execution_id=call["execution_id"],
             trace=call.get("trace"),
+            correlation=call.get("correlation", "session"),
             resource={
                 "server_id": self.server_id,
                 "server_name": self.server_name,
@@ -360,6 +373,8 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--agent-id", default=os.getenv("TIP_AGENT_ID"),
                    help="Required (or TIP_AGENT_ID): the agent this proxy is deployed for")
     p.add_argument("--log", default=os.getenv("TIP_AGENT_EVENTS", str(DEFAULT_EVENTS_PATH)))
+    p.add_argument("--host-session", default=os.getenv("TIP_HOST_SESSION"),
+                   help="Agent-host session id shared by this agent's proxies (set by the launcher, not the model)")
     p.add_argument("--http-upstream", help="MCP server URL (Streamable HTTP); instead of a command after --")
     p.add_argument("--listen", default="127.0.0.1:8765", help="host:port to serve on in HTTP mode")
     args = p.parse_args(own)
@@ -369,7 +384,8 @@ def main(argv: list[str] | None = None) -> int:
         return 2
     if not args.agent_id:
         p.error("--agent-id (or TIP_AGENT_ID) is required; the client's self-reported name is not trusted")
-    observer = Observer(EventLog(args.log), server_id=args.server_id, agent_id=args.agent_id)
+    observer = Observer(EventLog(args.log), server_id=args.server_id, agent_id=args.agent_id,
+                        host_session=args.host_session)
     if cmd:
         return run_proxy(cmd, observer, sys.stdin.buffer, sys.stdout.buffer)
     host, _, port = args.listen.rpartition(":")

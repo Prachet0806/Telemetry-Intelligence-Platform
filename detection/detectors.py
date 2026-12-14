@@ -14,6 +14,7 @@ authorization: that is the blueprint's job.
 from __future__ import annotations
 
 import hashlib
+import json
 from collections import Counter, defaultdict, deque
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
@@ -97,20 +98,48 @@ def bucket_start(t: datetime, minutes: int) -> str:
     return datetime.fromtimestamp(ts - ts % (minutes * 60), tz=timezone.utc).isoformat()
 
 
-def executions(events) -> dict[tuple[str, str], list[dict]]:
-    """(agent, execution_id) -> its tool calls in order."""
+def scope_of(e: dict) -> str:
+    """The trusted container a task lives in: the agent host's session when the launcher
+    set one (it spans the agent's proxies), else this proxy's own session."""
+    return e["execution"].get("host_session") or e["execution"]["session_id"]
+
+
+def exec_key(e: dict) -> tuple[str, str, str]:
+    """(agent, scope, execution id). The execution id alone is client-supplied, so reusing
+    it in another session can never merge two sessions' calls."""
+    return e["actor"]["id"], scope_of(e), e["execution"]["execution_id"]
+
+
+def session_level(e: dict) -> bool:
+    """True when the client named no task, so only the whole session correlates its calls."""
+    corr = e["execution"].get("correlation")
+    return corr == "session" if corr else e["execution"]["execution_id"] == e["execution"]["session_id"]
+
+
+def executions(events) -> dict[tuple[str, str, str], list[dict]]:
+    """(agent, scope, execution_id) -> its tool calls in order."""
     out: dict = defaultdict(list)
     for e in invoked(events):
-        out[(e["actor"]["id"], e["execution"]["execution_id"])].append(e)
+        out[exec_key(e)].append(e)
     return out
 
 
-def sequence_bigrams(calls: list[dict]) -> list[tuple[str, str]]:
-    names = ["^"] + [f"{s}:{t}" for s, t in map(tool_of, calls)]
+def _stub(agent: str, scope: str, ex: str, rec: dict) -> dict:
+    """An earlier run's event, rebuilt from correlation state for use as evidence."""
+    return {"event_id": rec["event_id"], "event_time": rec["event_time"], "actor": {"id": agent},
+            "execution": {"execution_id": ex, "session_id": scope},
+            "resource": {"server_id": rec["server"], "tool_name": rec["tool"]}, "outcome": {"status": "success"}}
+
+
+def _record(e: dict) -> dict:
+    return {"event_id": e["event_id"], "event_time": e["event_time"],
+            "server": e["resource"]["server_id"], "tool": e["resource"]["tool_name"]}
+
+
+def sequence_bigrams(calls: list[dict], start: str = "^") -> list[tuple[str, str]]:
+    """Tool transitions; ``start`` is the previous run's last tool when the execution continues."""
+    names = [start] + [f"{s}:{t}" for s, t in map(tool_of, calls)]
     return list(zip(names, names[1:]))
-
-
-# -- deterministic ------------------------------------------------------------------
 
 
 def unapproved_tool(events, ctx: Context) -> list[Finding]:
@@ -120,13 +149,13 @@ def unapproved_tool(events, ctx: Context) -> list[Finding]:
         bp = version_at(ctx.blueprints, e["actor"]["id"], when(e))
         server, tool = tool_of(e)
         if bp is None or not bp.allows(server, tool):
-            groups[(e["actor"]["id"], server, tool, e["execution"]["execution_id"], bp)].append(e)
+            groups[(e["actor"]["id"], server, tool, scope_of(e), e["execution"]["execution_id"], bp)].append(e)
     out = []
-    for (agent, server, tool, ex, bp), evs in groups.items():
+    for (agent, server, tool, scope, ex, bp), evs in groups.items():
         why = (f"no blueprint in force for {agent}" if bp is None
                else f"{server}:{tool} is not approved in blueprint v{bp.version}")
         out.append(_finding("AGT-001", "1", "Unapproved tool invoked", "high", "high",
-                            f"{agent}|{server}|{tool}|{ex}", f"{why} ({len(evs)} call(s))", evs, bp))
+                            f"{agent}|{server}|{tool}|{scope}|{ex}", f"{why} ({len(evs)} call(s))", evs, bp))
     return out
 
 
@@ -162,32 +191,40 @@ def expired_delegation(events, ctx: Context) -> list[Finding]:
         if bp is None:
             continue
         if bp.revoked_at and t >= bp.revoked_at:
-            groups[(e["actor"]["id"], bp, "revoked", e["execution"]["execution_id"])].append(e)
+            groups[(e["actor"]["id"], bp, "revoked", scope_of(e), e["execution"]["execution_id"])].append(e)
         elif bp.delegation_expires and t >= bp.delegation_expires:
-            groups[(e["actor"]["id"], bp, "expired", e["execution"]["execution_id"])].append(e)
+            groups[(e["actor"]["id"], bp, "expired", scope_of(e), e["execution"]["execution_id"])].append(e)
     return [
         _finding("AGT-003", "1", "Agent acted on expired or revoked authority", "high", "high",
-                 f"{agent}|{bp.version}|{state}|{ex}",
+                 f"{agent}|{bp.version}|{state}|{scope}|{ex}",
                  f"blueprint v{bp.version} delegation {state} "
                  f"({(bp.revoked_at if state == 'revoked' else bp.delegation_expires).isoformat()}); "
                  f"{len(evs)} call(s) after it", evs, bp)
-        for (agent, bp, state, ex), evs in groups.items()
+        for (agent, bp, state, scope, ex), evs in groups.items()
     ]
 
 
-def denied_retry_burst(events, ctx: Context) -> list[Finding]:
-    """AGT-004: many failed calls by one agent in a short window (probing)."""
-    n = int(ctx.cfg("denied_retry_burst", "min_failures", 3))
-    window = timedelta(seconds=float(ctx.cfg("denied_retry_burst", "window_seconds", 60)))
+def failed_call_burst(events, ctx: Context) -> list[Finding]:
+    """AGT-004: many failed calls (tool or protocol errors) by one agent in a short window.
+
+    Failures are not necessarily authorization denials: invalid arguments and broken tools
+    count too. A burst that straddles two runs is still one burst (earlier failures come
+    from correlation state).
+    """
+    n = int(ctx.cfg("failed_call_burst", "min_failures", 3))
+    window = timedelta(seconds=float(ctx.cfg("failed_call_burst", "window_seconds", 60)))
     by_agent: dict = defaultdict(list)
     for e in invoked(events):
         if e["outcome"]["status"] in FAILED:
             by_agent[e["actor"]["id"]].append(e)
+    new_ids = {e["event_id"] for fails in by_agent.values() for e in fails}
     bursts: list[list[dict]] = []
-    for fails in by_agent.values():
+    for agent, fails in by_agent.items():
+        since = (when(fails[0]) - window).isoformat()
+        earlier = [_stub(agent, r["scope"], r["execution_id"], r) for r in ctx.store.recent_failures(agent, since)]
         win: deque = deque()
         current: list[dict] | None = None  # overlapping windows extend one burst
-        for e in fails:
+        for e in earlier + fails:
             win.append(e)
             while when(win[-1]) - when(win[0]) > window:
                 win.popleft()
@@ -199,35 +236,75 @@ def denied_retry_burst(events, ctx: Context) -> list[Finding]:
             else:
                 current.append(e)
     return [
-        _finding("AGT-004", "1", "Burst of failed tool calls", "medium", "high",
+        _finding("AGT-004", "2", "Burst of failed tool calls", "medium", "high",
                  f"{b[0]['actor']['id']}|{b[0]['event_id']}",
-                 f"{len(b)} failed calls within {int(window.total_seconds())}s windows "
+                 f"{len(b)} failed calls (tool or protocol errors) within {int(window.total_seconds())}s windows "
                  f"(tools: {', '.join(sorted({tool_of(e)[1] for e in b}))})", b)
-        for b in bursts
+        for b in bursts if any(e["event_id"] in new_ids for e in b)  # earlier runs already reported the rest
     ]
 
 
+_SESSION_NOTE = " (session-level correlation only: the client named no task)"
+
+
 def read_then_external_write(events, ctx: Context) -> list[Finding]:
-    """AGT-005: in one execution, a sensitive read succeeds and then data is sent out."""
-    out = []
-    for (agent, ex), calls in executions(events).items():
-        reads = []
+    """AGT-005: a successful sensitive read, then an external write.
+
+    Same execution and the write succeeded: high. The write failed: a separate, medium
+    "attempted" finding. Different executions in one scope within the correlation window
+    (a task split to evade correlation): medium. Session-level correlation lowers
+    confidence and says so. Reads from earlier runs come from correlation state.
+    """
+    window = timedelta(minutes=int(ctx.cfg("correlation", "window_minutes", 30)))
+    out, done = [], set()
+    batch = executions(events)
+    for (agent, scope, ex), calls in batch.items():
+        st = ctx.store.exec_state(agent, scope, ex)
+        reads = [_stub(agent, scope, ex, r) for r in (st or {}).get("reads", [])]
         for e in calls:
             classes = ctx.tool_classes.get(tool_of(e), frozenset())
             if "sensitive_read" in classes and e["outcome"]["status"] == "success":
                 reads.append(e)
             elif "external_write" in classes and reads:
-                evs = reads + [e]
-                out.append(_finding("AGT-005", "1", "Sensitive read followed by external write", "high", "high",
-                                    f"{agent}|{ex}",
-                                    f"{', '.join(tool_of(r)[1] for r in reads)} then {tool_of(e)[1]} "
-                                    "in the same execution", evs,
-                                    version_at(ctx.blueprints, agent, when(e))))
-                break
+                ok = e["outcome"]["status"] == "success"
+                weak = session_level(e)
+                note = _SESSION_NOTE if weak else ""
+                out.append(_finding(
+                    "AGT-005", "2",
+                    "Sensitive read followed by external write" if ok else "Attempted external write after sensitive read",
+                    "high" if ok else "medium", "medium" if weak else "high",
+                    f"{agent}|{scope}|{ex}" + ("" if ok else f"|attempt|{e['event_id']}"),
+                    f"{', '.join(tool_of(r)[1] for r in reads)} then {tool_of(e)[1]} "
+                    f"({e['outcome']['status']}) in the same execution{note}", reads + [e],
+                    version_at(ctx.blueprints, agent, when(e))))
+                if ok:
+                    done.add((agent, scope, ex))
+                    break
+    # Splitting one task across execution ids must not hide the chain.
+    by_scope: dict = defaultdict(list)
+    for key, calls in batch.items():
+        by_scope[key[:2]].extend(calls)
+    for (agent, scope), calls in by_scope.items():
+        calls.sort(key=lambda e: e["event_time"])
+        for e in calls:
+            classes = ctx.tool_classes.get(tool_of(e), frozenset())
+            if ("external_write" not in classes or e["outcome"]["status"] != "success"
+                    or exec_key(e) in done):
+                continue
+            since = (when(e) - window).isoformat()
+            ex = e["execution"]["execution_id"]
+            prior = [c for c in calls if c["event_time"] >= since and c["event_time"] <= e["event_time"]
+                     and c["execution"]["execution_id"] != ex and c["outcome"]["status"] == "success"
+                     and "sensitive_read" in ctx.tool_classes.get(tool_of(c), frozenset())]
+            prior += [_stub(agent, scope, rex, r) for rex, r in ctx.store.scope_reads(agent, scope, since) if rex != ex]
+            if prior:
+                out.append(_finding(
+                    "AGT-005", "2", "Sensitive read followed by external write across executions", "high", "medium",
+                    f"{agent}|{scope}|cross|{e['event_id']}",
+                    f"{len(prior)} sensitive read(s) in other executions of the same session within "
+                    f"{int(window.total_seconds() // 60)} min, then {tool_of(e)[1]}", prior + [e],
+                    version_at(ctx.blueprints, agent, when(e))))
     return out
-
-
-# -- behavioral -------------------------------------------------------------------
 
 
 def time_slot(bucket: str) -> tuple[int, bool]:
@@ -314,17 +391,20 @@ def novel_tool_sequence(events, ctx: Context) -> list[Finding]:
     warmup = int(ctx.cfg("novel_sequence", "warmup_executions", 20))
     known: dict = {}
     out = []
-    for (agent, ex), calls in executions(events).items():
+    for (agent, scope, ex), calls in executions(events).items():
+        if session_level(calls[0]):
+            continue  # without task context a "sequence" would mix unrelated tasks
         if agent not in known:
             known[agent] = (ctx.store.execution_count(agent) >= warmup, ctx.store.bigrams(agent))
         warmed, seen = known[agent]
         if not warmed:
             continue
-        novel = [bg for bg in sequence_bigrams(calls) if bg not in seen]
+        prev = (ctx.store.exec_state(agent, scope, ex) or {}).get("last_tool") or "^"
+        novel = [bg for bg in sequence_bigrams(calls, prev) if bg not in seen]
         if novel:
             shown = ", ".join(f"{a.split(':')[-1]}→{b.split(':')[-1]}" for a, b in novel[:5])
             out.append(_finding("AGT-007", "1", "Never-seen tool sequence", "low", "medium",
-                                f"{agent}|{ex}", f"new transition(s) for this agent: {shown}", calls))
+                                f"{agent}|{scope}|{ex}", f"new transition(s) for this agent: {shown}", calls))
     return out
 
 
@@ -332,7 +412,7 @@ DETECTORS = [
     unapproved_tool,
     tool_definition_drift,
     expired_delegation,
-    denied_retry_burst,
+    failed_call_burst,
     read_then_external_write,
     call_rate_deviation,
     novel_tool_sequence,
@@ -340,32 +420,47 @@ DETECTORS = [
 ]
 
 
-def baseline_updates(events, findings: list[Finding], minutes: int, tool_classes: dict | None = None):
-    """What this run teaches the baselines.
+def baseline_updates(events, findings: list[Finding], minutes: int, tool_classes: dict | None = None,
+                     store=None, state_hours: int = 24):
+    """What this run teaches the baselines, and the correlation state the next run resumes from.
 
     Traffic behind a medium or high finding is not learned as normal. Low findings
     (novel sequences) are: novelty is a one-time signal, and refusing to learn it
-    would re-flag a rare but benign path forever.
+    would re-flag a rare but benign path forever. Correlation state (last tool, earlier
+    sensitive reads, recent failures) is kept for every execution regardless.
     """
+    tool_classes = tool_classes or {}
     flagged = {i for f in findings if f.severity != "low" for i in f.evidence_event_ids}
     rate = Counter()
     for e in invoked(events):
         if e["event_id"] not in flagged:
             rate[(e["actor"]["id"], bucket_start(when(e), minutes))] += 1
     reads = Counter()
-    for key, records in sensitive_reads(events, tool_classes or {}, minutes).items():
+    for key, records in sensitive_reads(events, tool_classes, minutes).items():
         reads[key] = sum(1 for e in records.values() if e["event_id"] not in flagged)
     bigrams = Counter()
-    execs = set()
-    for (agent, ex), calls in executions(events).items():
-        execs.add((agent, ex, calls[0]["event_time"]))
-        if not any(c["event_id"] in flagged for c in calls):
-            # shortcut: an execution split across two runs restarts at "^"; track last tool per execution if that matters
-            for a, b in sequence_bigrams(calls):
+    execs, exec_rows = set(), []
+    for (agent, scope, ex), calls in executions(events).items():
+        st = store.exec_state(agent, scope, ex) if store else None
+        execs.add((agent, f"{scope}|{ex}", calls[0]["event_time"]))
+        if not session_level(calls[0]) and not any(c["event_id"] in flagged for c in calls):
+            for a, b in sequence_bigrams(calls, (st or {}).get("last_tool") or "^"):
                 bigrams[(agent, a, b)] += 1
+        kept = (st or {}).get("reads", []) + [
+            _record(c) for c in calls
+            if c["outcome"]["status"] == "success" and "sensitive_read" in tool_classes.get(tool_of(c), ())
+        ]
+        last = calls[-1]
+        exec_rows.append((agent, scope, ex, "{}:{}".format(*tool_of(last)), last["event_time"],
+                          json.dumps(kept[-50:])))
+    failures = [(e["event_id"], e["actor"]["id"], e["event_time"], *tool_of(e), scope_of(e),
+                 e["execution"]["execution_id"]) for e in invoked(events) if e["outcome"]["status"] in FAILED]
+    times = [when(e) for e in invoked(events)]
+    expire = (max(times) - timedelta(hours=state_hours)).isoformat() if times else None
     hashes = {}
     for e in events:
         if e["event_type"] == "mcp.tools.listed":
             for tool, digest in e["tools"].items():
                 hashes.setdefault((e["source"]["name"], tool), (digest, e["event_time"]))
-    return rate, reads, bigrams, execs, hashes
+    state = {"executions": exec_rows, "failures": failures, "expire_before": expire}
+    return rate, reads, bigrams, execs, hashes, state

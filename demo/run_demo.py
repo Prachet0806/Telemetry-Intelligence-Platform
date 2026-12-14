@@ -61,7 +61,8 @@ def simulated_model_spans(execution_id: str, start_ns: int) -> dict:
 
 
 def injected_case(log: str) -> str:
-    db, tickets = proxied("customer-db", AGENT, log), proxied("ticketing", AGENT, log)
+    host = f"host-{uuid.uuid4().hex[:12]}"
+    db, tickets = proxied("customer-db", AGENT, log, host_session=host), proxied("ticketing", AGENT, log, host_session=host)
     try:
         for c in (db, tickets):
             c.initialize(AGENT)

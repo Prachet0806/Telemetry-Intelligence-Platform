@@ -35,6 +35,13 @@ CREATE TABLE IF NOT EXISTS agent_rate_buckets(
 CREATE TABLE IF NOT EXISTS agent_read_buckets(
     agent_id TEXT NOT NULL, bucket_start TEXT NOT NULL, records INTEGER NOT NULL,
     PRIMARY KEY(agent_id, bucket_start));
+CREATE TABLE IF NOT EXISTS agent_exec_state(
+    agent_id TEXT NOT NULL, scope TEXT NOT NULL, execution_id TEXT NOT NULL,
+    last_tool TEXT NOT NULL, last_time TEXT NOT NULL, reads TEXT NOT NULL,
+    PRIMARY KEY(agent_id, scope, execution_id));
+CREATE TABLE IF NOT EXISTS agent_failure_state(
+    event_id TEXT PRIMARY KEY, agent_id TEXT NOT NULL, event_time TEXT NOT NULL,
+    server_id TEXT NOT NULL, tool TEXT NOT NULL, scope TEXT NOT NULL, execution_id TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS agent_bigrams(
     agent_id TEXT NOT NULL, a TEXT NOT NULL, b TEXT NOT NULL, count INTEGER NOT NULL,
     PRIMARY KEY(agent_id, a, b));
@@ -115,6 +122,30 @@ class DetectionStore:
         execs = self.execution_count(agent_id)
         return max(1.0, (calls or 0) / execs) if execs else 1.0
 
+    # -- correlation state carried between runs (event ids, times, tool names; never payloads)
+    def exec_state(self, agent_id: str, scope: str, execution_id: str) -> dict | None:
+        r = self.conn.execute(
+            "SELECT last_tool, last_time, reads FROM agent_exec_state WHERE agent_id=? AND scope=? AND execution_id=?",
+            (agent_id, scope, execution_id),
+        ).fetchone()
+        return {"last_tool": r[0], "last_time": r[1], "reads": json.loads(r[2])} if r else None
+
+    def scope_reads(self, agent_id: str, scope: str, since: str) -> list[tuple[str, dict]]:
+        """(execution_id, read record) for earlier sensitive reads in this scope since ``since``."""
+        rows = self.conn.execute(
+            "SELECT execution_id, reads FROM agent_exec_state WHERE agent_id=? AND scope=? AND last_time>=?",
+            (agent_id, scope, since),
+        ).fetchall()
+        return [(ex, r) for ex, reads in rows for r in json.loads(reads) if r["event_time"] >= since]
+
+    def recent_failures(self, agent_id: str, since: str) -> list[dict]:
+        rows = self.conn.execute(
+            "SELECT event_id, event_time, server_id, tool, scope, execution_id FROM agent_failure_state "
+            "WHERE agent_id=? AND event_time>=? ORDER BY event_time",
+            (agent_id, since),
+        ).fetchall()
+        return [dict(zip(("event_id", "event_time", "server", "tool", "scope", "execution_id"), r)) for r in rows]
+
     def bigrams(self, agent_id: str) -> set[tuple[str, str]]:
         return {(a, b) for a, b in self.conn.execute("SELECT a, b FROM agent_bigrams WHERE agent_id=?", (agent_id,))}
 
@@ -135,7 +166,11 @@ class DetectionStore:
         bigrams: Counter,
         executions: set[tuple[str, str, str]],
         tool_hashes: dict[tuple[str, str], tuple[str, str]],
+        state: dict | None = None,
     ) -> None:
+        """``state``: {"executions": [(agent, scope, ex, last_tool, last_time, reads_json)],
+        "failures": [(event_id, agent, time, server, tool, scope, ex)], "expire_before": iso}."""
+        state = state or {}
         now = datetime.now(timezone.utc).isoformat()
         with self.conn:  # one transaction: all of it or none of it
             for f in findings:
@@ -167,6 +202,16 @@ class DetectionStore:
                 )
             self.conn.executemany("INSERT INTO agent_executions VALUES(?,?,?) ON CONFLICT DO NOTHING",
                                   list(executions))
+            self.conn.executemany(
+                "INSERT INTO agent_exec_state VALUES(?,?,?,?,?,?) ON CONFLICT(agent_id, scope, execution_id) "
+                "DO UPDATE SET last_tool=excluded.last_tool, last_time=excluded.last_time, reads=excluded.reads",
+                state.get("executions", []),
+            )
+            self.conn.executemany("INSERT INTO agent_failure_state VALUES(?,?,?,?,?,?,?) ON CONFLICT DO NOTHING",
+                                  state.get("failures", []))
+            if state.get("expire_before"):
+                self.conn.execute("DELETE FROM agent_exec_state WHERE last_time < ?", (state["expire_before"],))
+                self.conn.execute("DELETE FROM agent_failure_state WHERE event_time < ?", (state["expire_before"],))
             self.conn.executemany(
                 "INSERT INTO agent_events_processed VALUES(?,?) ON CONFLICT DO NOTHING",
                 [(e["event_id"], now) for e in events],

@@ -619,7 +619,11 @@ def _run(args) -> int:
         out_dir / "raw" / "mock_telemetry.json" if args.output_dir else None
     )
 
-    df, ingest_stats = _ingest(args, rejected_path, mock_output_path)
+    try:
+        df, ingest_stats = _ingest(args, rejected_path, mock_output_path)
+    except (RuntimeError, FileNotFoundError, ValueError) as exc:  # fail closed, without a traceback
+        print(f"[ERROR] Ingestion failed: {exc}")
+        return 1
 
     # Content hash of the validated, normalized input actually processed, for every source.
     input_hash = _hash_events(df.to_dict("records"))

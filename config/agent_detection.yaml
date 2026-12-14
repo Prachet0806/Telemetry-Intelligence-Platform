@@ -1,5 +1,5 @@
 # Thresholds for agent detectors (see docs/detection-catalogue.md).
-denied_retry_burst:
+failed_call_burst:        # AGT-004: tool or protocol errors, not necessarily authorization denials
   min_failures: 3        # failed calls by one agent ...
   window_seconds: 60     # ... within this window
 call_rate:
@@ -14,3 +14,6 @@ novel_sequence:
   warmup_executions: 20  # executions of history before the detector fires
 incidents:
   window_minutes: 60     # a finding joins the agent's active incident if it starts within this of its last activity
+correlation:
+  window_minutes: 30     # AGT-005: a read in another execution of the same session within this counts
+  state_hours: 24        # how long an execution's state (last tool, reads, failures) carries between runs

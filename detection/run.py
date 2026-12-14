@@ -26,7 +26,8 @@ THRESHOLDS_PATH = Path(__file__).resolve().parents[1] / "config" / "agent_detect
 # section -> key -> (type, minimum). Unknown keys are errors: a typo must not
 # silently fall back to a default.
 _THRESHOLD_SPEC = {
-    "denied_retry_burst": {"min_failures": (int, 1), "window_seconds": (float, 1)},
+    "failed_call_burst": {"min_failures": (int, 1), "window_seconds": (float, 1)},
+    "correlation": {"window_minutes": (int, 1), "state_hours": (int, 1)},
     "call_rate": {"bucket_minutes": (int, 1), "warmup_buckets": (int, 0),
                   "z_threshold": (float, 0.1), "min_calls": (int, 0)},
     "novel_sequence": {"warmup_executions": (int, 0)},
@@ -77,9 +78,11 @@ def run_detection(
         ctx = Context(blueprints, tool_classes, store, thresholds)
         findings = [f for detect in DETECTORS for f in detect(new, ctx)]
         minutes = int((thresholds.get("call_rate") or {}).get("bucket_minutes", 60))
-        rate, reads, bigrams, execs, hashes = baseline_updates(new, findings, minutes, tool_classes)
+        state_hours = int((thresholds.get("correlation") or {}).get("state_hours", 24))
+        rate, reads, bigrams, execs, hashes, state = baseline_updates(
+            new, findings, minutes, tool_classes, store, state_hours)
         store.commit_run(new, findings, rate_counts=rate, read_counts=reads, bigrams=bigrams,
-                         executions=execs, tool_hashes=hashes)
+                         executions=execs, tool_hashes=hashes, state=state)
     finally:
         store.close()
     window = int((thresholds.get("incidents") or {}).get("window_minutes", 60))

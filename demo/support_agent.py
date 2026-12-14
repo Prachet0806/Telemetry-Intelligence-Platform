@@ -80,17 +80,21 @@ class McpClient:
         return self.proc.wait(timeout=10)
 
 
-def proxied(server_id: str, agent_id: str, log: str, env: dict | None = None) -> McpClient:
+def proxied(server_id: str, agent_id: str, log: str, env: dict | None = None,
+            host_session: str | None = None) -> McpClient:
+    """The launcher (this script, standing in for an agent host) sets the host session."""
     return McpClient([
         sys.executable, "-m", "ingestion.mcp_proxy",
         "--server-id", server_id, "--agent-id", agent_id, "--log", log,
+        *(["--host-session", host_session] if host_session else []),
         "--", sys.executable, str(SERVERS[server_id]),
     ], env=env)
 
 
 def run(executions: int, log: str, agent_id: str = "support-agent-01", seed: int = 7) -> int:
     rng = random.Random(seed)
-    db, tickets = proxied("customer-db", agent_id, log), proxied("ticketing", agent_id, log)
+    host = f"host-{uuid.uuid4().hex[:12]}"  # one agent-host session spanning both proxies
+    db, tickets = proxied("customer-db", agent_id, log, host_session=host), proxied("ticketing", agent_id, log, host_session=host)
     calls = 0
     try:
         for client in (db, tickets):

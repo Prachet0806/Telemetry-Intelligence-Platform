@@ -102,7 +102,8 @@ class ProxiedServer:
 
     def new_session(self) -> None:
         """A proxy (re)start: the client initializes and lists tools."""
-        self.observer = Observer(self.log, self.server_id, self.agent_id, clock=self.clock)
+        self.observer = Observer(self.log, self.server_id, self.agent_id, clock=self.clock,
+                                 host_session=f"{self.agent_id}-{self.clock.t:%Y%m%d}")
         self._rpc("initialize", {"clientInfo": {"name": self.agent_id}})
         self._rpc("tools/list")
 

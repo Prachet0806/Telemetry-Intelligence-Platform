@@ -15,19 +15,24 @@ T0 = datetime(2026, 12, 1, 9, 0, tzinfo=timezone.utc)
 AGENT = "support-agent-01"
 
 
-def call(tool, server="customer-db", t=0.0, status="success", agent=AGENT, ex="ex-1", record=None):
-    return make_event(
+def call(tool, server="customer-db", t=0.0, status="success", agent=AGENT, ex="ex-1", record=None,
+         session="sess", host=None):
+    e = make_event(
         "agent.tool.invoked",
         event_time=(T0 + timedelta(seconds=t)).isoformat(),
         agent_id=agent,
         server_id=server,
-        session_id="sess",
-        execution_id=ex,
+        session_id=session,
+        execution_id=session if ex is None else ex,  # ex=None: the client sent no task context
         resource={"server_id": server, "tool_name": tool},
         outcome={"status": status, "duration_ms": 1.0, "error_code": None},
         evidence={"arguments_sha256": __import__("hashlib").sha256(record.encode()).hexdigest() if record
                   else "0" * 64, "result_sha256": None},
     )
+    e["execution"]["correlation"] = "session" if ex is None else "execution"
+    if host:
+        e["execution"]["host_session"] = host
+    return e
 
 
 def listing(tools: dict, server="customer-db", t=0.0):
@@ -199,7 +204,12 @@ def test_agt005_read_then_external_write_same_execution_only(tmp_path):
         call("send_email", "ticketing", t=5, ex="c"),
     ])
     f = env.findings("AGT-005")
-    assert [x["execution_ids"] for x in f] == [["exfil"]]
+    same = [x for x in f if x["confidence"] == "high"]
+    assert [x["execution_ids"] for x in same] == [["exfil"]]
+    # writes in b and c follow reads in *other* executions of the same session: flagged, lower confidence
+    cross = [x for x in f if "across executions" in x["title"]]
+    assert len(cross) == 2 and {x["confidence"] for x in cross} == {"medium"}
+    assert sorted(({"b", "c"} & set(x["execution_ids"])).pop() for x in cross) == ["b", "c"]
     # send_email is also unapproved for this agent, everywhere it was called
     assert {x["execution_ids"][0] for x in env.findings("AGT-001")} == {"exfil", "b", "c"}
 
@@ -313,7 +323,7 @@ def test_dashboard_reader_never_creates_the_database(tmp_path):
     "body, needle",
     [
         ("call_rate: {bucket_minutes: 0}", "bucket_minutes"),
-        ("denied_retry_burst: {min_failure: 3}", "min_failure"),
+        ("failed_call_burst: {min_failure: 3}", "min_failure"),
         ("call_rate: {z_threshold: high}", "z_threshold"),
         ("novel_sequence: {warmup_executions: 2.5}", "warmup_executions"),
         ("bursts: {}", "bursts"),

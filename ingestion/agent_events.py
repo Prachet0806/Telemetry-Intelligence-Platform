@@ -134,6 +134,10 @@ def validate_agent_event(event: dict) -> dict:
     _nonempty_str(event, "execution", "session_id")
     _nonempty_str(event, "execution", "execution_id")
     _hex(event["execution"].get("trace_id"), 32, "execution.trace_id", optional=True)
+    host = event["execution"].get("host_session")
+    _require(host is None or (isinstance(host, str) and host.strip() != ""), "execution.host_session must be non-empty")
+    _require(event["execution"].get("correlation") in (None, "execution", "session"),
+             "execution.correlation must be 'execution' or 'session'")
     _hex(event["execution"].get("parent_span_id"), 16, "execution.parent_span_id", optional=True)
 
     if etype == "trace.span":
