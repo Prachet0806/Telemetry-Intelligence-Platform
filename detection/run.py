@@ -25,7 +25,7 @@ THRESHOLDS_PATH = Path(__file__).resolve().parents[1] / "config" / "agent_detect
 
 # section -> key -> (type, minimum). Unknown keys are errors: a typo must not
 # silently fall back to a default.
-_THRESHOLD_SPEC = {
+_THRESHOLD_SPEC: dict[str, dict[str, tuple[type, float]]] = {
     "failed_call_burst": {"min_failures": (int, 1), "window_seconds": (float, 1)},
     "correlation": {"window_minutes": (int, 1), "state_hours": (int, 1)},
     "call_rate": {"bucket_minutes": (int, 1), "warmup_buckets": (int, 0),
@@ -119,7 +119,8 @@ def _alert(escalated: list[dict], db) -> int:
 
     queued = 0
     for inc in escalated:
-        brief = alert_brief(inc, sorted({f["rule_id"] for f in incident_detail(inc["incident_id"], db)["findings"]}))
+        detail = incident_detail(inc["incident_id"], db) or {"findings": []}
+        brief = alert_brief(inc, sorted({f["rule_id"] for f in detail["findings"]}))
         if should_alert(brief["Severity"]):  # below min_severity: stays unalerted, may escalate later
             queued += enqueue_alert(f"{inc['incident_id']}-{inc['severity']}", brief, db_path=db)
             mark_alerted(inc["incident_id"], inc["severity"], db)

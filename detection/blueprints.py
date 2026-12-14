@@ -19,9 +19,8 @@ BLUEPRINT_DIR = ROOT / "blueprints"
 TOOL_CLASSES_PATH = ROOT / "config" / "tool_classes.yaml"
 
 
-def parse_time(value) -> datetime | None:
-    if value is None:
-        return None
+def parse_time(value) -> datetime:
+    """A timezone-aware datetime from an ISO-8601 string (or an aware/YAML datetime)."""
     if isinstance(value, datetime):
         # PyYAML parses unquoted timestamps to naive datetimes already in UTC.
         return value if value.tzinfo else value.replace(tzinfo=timezone.utc)
@@ -97,11 +96,14 @@ def _version(agent_id: str, owner: str, raw: dict, src: str) -> BlueprintVersion
         _bp_time(approval.get("at"), "approval.at", src)
     if not _names(str(raw["version"])):
         raise ValueError(f"{src}: version must be non-empty")
+    effective_from = _bp_time(raw["effective_from"], "effective_from", src)
+    if effective_from is None:
+        raise ValueError(f"{src}: effective_from must be set")
     return BlueprintVersion(
         agent_id=agent_id,
         owner=owner,
         version=str(raw["version"]),
-        effective_from=_bp_time(raw["effective_from"], "effective_from", src),
+        effective_from=effective_from,
         delegation_expires=_bp_time(raw.get("delegation_expires"), "delegation_expires", src),
         revoked_at=_bp_time(raw.get("revoked_at"), "revoked_at", src),
         approved_tools={s: frozenset(t) for s, t in tools.items()},

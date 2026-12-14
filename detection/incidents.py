@@ -209,7 +209,8 @@ def list_incidents(db=None, agent_id: str | None = None) -> list[dict]:
         return []
     try:
         where, args = ("WHERE agent_id=? ", (agent_id,)) if agent_id else ("", ())
-        return _rows(c, f"SELECT * FROM agent_incidents {where}ORDER BY last_seen DESC", args)
+        # SQL identifiers here are code constants; every value is a bound parameter.
+        return _rows(c, f"SELECT * FROM agent_incidents {where}ORDER BY last_seen DESC", args)  # nosec B608
     except sqlite3.OperationalError:  # detection has not created incidents yet
         return []
     finally:

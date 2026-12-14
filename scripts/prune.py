@@ -126,7 +126,8 @@ def main() -> int:
                 c.execute("DELETE FROM watermark")
             for table, column in _AGENT_TABLES.items():
                 if table in tables:
-                    c.execute(f"DELETE FROM {table} WHERE {column} < ?", (cutoff,))
+                    # SQL identifiers here are code constants; every value is a bound parameter.
+                    c.execute(f"DELETE FROM {table} WHERE {column} < ?", (cutoff,))  # nosec B608
         conn.close()
     prune_agent_logs(Path(os.getenv("TIP_AGENT_EVENTS", str(DEFAULT_EVENTS_PATH))), cutoff[:10])
     # Keep the latest immutable snapshot; expire old snapshots and abandoned staging dirs.

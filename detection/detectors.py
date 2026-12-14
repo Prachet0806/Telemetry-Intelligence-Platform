@@ -21,7 +21,12 @@ from datetime import datetime, timedelta, timezone
 from math import sqrt
 from statistics import mean, pstdev
 
+from typing import TYPE_CHECKING
+
 from detection.blueprints import BlueprintVersion, parse_time, version_at
+
+if TYPE_CHECKING:
+    from detection.store import DetectionStore
 
 MAX_EVIDENCE = 200  # cap stored evidence ids per finding; counts stay exact in the reason
 FAILED = {"tool_error", "rpc_error"}
@@ -52,7 +57,7 @@ class Finding:
 class Context:
     blueprints: dict
     tool_classes: dict  # (server_id, tool) -> frozenset of classes
-    store: object  # DetectionStore, read before this run's commit
+    store: DetectionStore  # read before this run's commit
     thresholds: dict = field(default_factory=dict)
 
     def cfg(self, section: str, key: str, default):
@@ -171,7 +176,7 @@ def tool_definition_drift(events, ctx: Context) -> list[Finding]:
         bp = version_at(ctx.blueprints, e["actor"]["id"], when(e))
         pins = bp.tool_hashes.get(server, {}) if bp else {}
         for tool, digest in e["tools"].items():
-            if tool in pins:  # pinned: checked from the very first listing, never learned
+            if bp and tool in pins:  # pinned: checked from the very first listing, never learned
                 expected, why = pins[tool], f"hash pinned in blueprint v{bp.version}" + (
                     f", approved by {bp.approved_by}" if bp.approved_by else "")
             else:
@@ -439,15 +444,16 @@ def baseline_updates(events, findings: list[Finding], minutes: int, tool_classes
     """
     tool_classes = tool_classes or {}
     flagged = {i for f in findings if f.severity != "low" for i in f.evidence_event_ids}
-    rate = Counter()
+    rate: Counter = Counter()
     for e in invoked(events):
         if e["event_id"] not in flagged:
             rate[(e["actor"]["id"], bucket_start(when(e), minutes))] += 1
-    reads = Counter()
+    reads: Counter = Counter()
     for key, records in sensitive_reads(events, tool_classes, minutes).items():
         reads[key] = sum(1 for e in records.values() if e["event_id"] not in flagged)
-    bigrams = Counter()
-    execs, exec_rows = set(), []
+    bigrams: Counter = Counter()
+    execs: set = set()
+    exec_rows: list = []
     for (agent, scope, ex), calls in executions(events).items():
         st = store.exec_state(agent, scope, ex) if store else None
         execs.add((agent, f"{scope}|{ex}", calls[0]["event_time"]))
@@ -465,7 +471,7 @@ def baseline_updates(events, findings: list[Finding], minutes: int, tool_classes
                  e["execution"]["execution_id"]) for e in invoked(events) if e["outcome"]["status"] in FAILED]
     times = [when(e) for e in invoked(events)]
     expire = (max(times) - timedelta(hours=state_hours)).isoformat() if times else None
-    hashes = {}
+    hashes: dict = {}
     for e in events:
         if e["event_type"] == "mcp.tools.listed":
             for tool, digest in e["tools"].items():

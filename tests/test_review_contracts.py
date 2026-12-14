@@ -113,3 +113,11 @@ def test_pinned_tool_is_never_reported_unverified(tmp_path):
     env = Env(tmp_path, _PINNED)
     env.run([listing({"get_customer": "a" * 64})])
     assert env.findings("AGT-002") == []
+
+
+def test_null_effective_from_is_rejected(tmp_path):
+    """Found by the type check: a null effective_from used to pass and crash later."""
+    (tmp_path / "a.yaml").write_text(_OK.replace('effective_from: "2026-01-01T00:00:00Z"', "effective_from: null"),
+                                     encoding="utf-8")
+    with pytest.raises(ValueError, match="effective_from"):
+        load_blueprints(tmp_path)

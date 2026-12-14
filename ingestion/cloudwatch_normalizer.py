@@ -236,7 +236,8 @@ def normalize_cloudtrail_event(raw: dict[str, Any]) -> dict[str, Any] | None:
         event_name = raw.get("eventName", "")
         event_source = raw.get("eventSource", "")
         aws_region = raw.get("awsRegion", "us-east-1")
-        source_ip = raw.get("sourceIPAddress", "0.0.0.0")
+        # "0.0.0.0" is a default source-IP value, not a bind address.
+        source_ip = raw.get("sourceIPAddress", "0.0.0.0")  # nosec B104
         timestamp_str = raw.get("eventTime", "")
         user_identity = raw.get("userIdentity", {})
         if not isinstance(user_identity, dict):

@@ -18,6 +18,7 @@ import os
 import re
 import sqlite3
 from pathlib import Path
+from typing import Any
 
 DEFAULT_DB = Path(__file__).resolve().parents[1] / "data" / "history.db"
 _PG_SCHEMA_DONE: set = set()  # schema runs once per process per database, not on every connection
@@ -33,9 +34,10 @@ def _postgres_url(path) -> str | None:
     return target if target.startswith(("postgresql://", "postgres://")) else None
 
 
-def connect(path: str | Path | None = None, schema: str = ""):
+def connect(path: str | Path | None = None, schema: str = "") -> Any:
     """Writable connection; creates the database/tables as needed (CREATE IF NOT EXISTS)."""
     url = _postgres_url(path)
+    conn: Any
     if url:
         conn = _PgConnection(url)
         if schema and (url, schema) not in _PG_SCHEMA_DONE:

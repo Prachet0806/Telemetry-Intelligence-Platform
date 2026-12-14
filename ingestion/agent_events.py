@@ -18,6 +18,7 @@ from __future__ import annotations
 import hashlib
 import json
 import os
+import sys
 import threading
 import uuid
 from contextlib import contextmanager
@@ -107,6 +108,13 @@ def _hex(value, n: int, field: str, optional: bool = False) -> None:
     _require(bool(ok), f"{field} must be {n} lowercase hex characters")
 
 
+def _obj(event: dict, key: str, msg: str) -> dict:
+    value = event.get(key)
+    if not isinstance(value, dict):
+        raise ValueError(msg)
+    return value
+
+
 def _require(cond: bool, msg: str) -> None:
     if not cond:
         raise ValueError(msg)
@@ -169,12 +177,11 @@ def validate_agent_event(event: dict) -> dict:
     _hex(event["execution"].get("parent_span_id"), 16, "execution.parent_span_id", optional=True)
 
     if etype == "proxy.message.oversize":
-        msg = event.get("message")
-        _require(isinstance(msg, dict) and msg.get("direction") in ("client", "server"), "bad message.direction")
+        msg = _obj(event, "message", "missing message")
+        _require(msg.get("direction") in ("client", "server"), "bad message.direction")
         _require(isinstance(msg.get("bytes"), int) and isinstance(msg.get("limit"), int), "bad message size")
     elif etype == "trace.span":
-        span = event.get("span")
-        _require(isinstance(span, dict), "missing span")
+        span = _obj(event, "span", "missing span")
         _hex(span.get("trace_id"), 32, "span.trace_id")
         _hex(span.get("span_id"), 16, "span.span_id")
         _hex(span.get("parent_span_id"), 16, "span.parent_span_id", optional=True)
@@ -187,20 +194,17 @@ def validate_agent_event(event: dict) -> dict:
                  "span.attributes must map names to scalars")
     elif etype == "mcp.tools.listed":
         _require(event.get("fingerprint_version") in (None, 1, 2), "fingerprint_version must be 1 or 2")
-        tools = event.get("tools")
-        _require(isinstance(tools, dict), "tools must be an object of name -> hash")
+        tools = _obj(event, "tools", "tools must be an object of name -> hash")
         for name, digest in tools.items():
-            _require(isinstance(name, str) and name, "tool names must be strings")
+            _require(isinstance(name, str) and name != "", "tool names must be strings")
             _hash(digest, f"tools.{name}")
     else:
         _nonempty_str(event, "resource", "server_id")  # detection keys every call by server and tool
         _nonempty_str(event, "resource", "tool_name")
-        outcome = event.get("outcome")
-        _require(isinstance(outcome, dict), "missing outcome")
+        outcome = _obj(event, "outcome", "missing outcome")
         _require(outcome.get("status") in OUTCOME_STATUSES, f"bad outcome.status {outcome.get('status')!r}")
         _duration(outcome.get("duration_ms"), "outcome.duration_ms", optional=True)
-        evidence = event.get("evidence")
-        _require(isinstance(evidence, dict), "missing evidence")
+        evidence = _obj(event, "evidence", "missing evidence")
         _hash(evidence.get("arguments_sha256"), "evidence.arguments_sha256")
         _hash(evidence.get("result_sha256"), "evidence.result_sha256")
         method = evidence.get("digest", "sha256")
@@ -217,7 +221,7 @@ def _process_lock(lock_path: Path):
     write), so two proxies on one file can overwrite each other's lines.
     """
     with open(lock_path, "a+b") as fh:
-        if os.name == "nt":
+        if sys.platform == "win32":
             import msvcrt
 
             fh.seek(0)

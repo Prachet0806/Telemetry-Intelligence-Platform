@@ -210,3 +210,11 @@ def test_home_page_offers_sso_only_when_auth_is_configured(monkeypatch):
     assert not at.exception
     assert [b.label for b in at.button] == ["Log in with SSO"]
     assert not [t for t in at.text_input if t.label in ("Username", "Password")]
+
+
+def test_plain_http_issuer_is_refused_outside_development(monkeypatch):
+    api._jwks_client.cache_clear()
+    monkeypatch.setenv("APP_ENV", "production")
+    with pytest.raises(RuntimeError, match="https"):
+        api._jwks_client("http://idp.example")
+    api._jwks_client.cache_clear()

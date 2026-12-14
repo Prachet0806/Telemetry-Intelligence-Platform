@@ -137,7 +137,7 @@ class Observer:
                 self.client_name = name if isinstance(name, str) else None
             if rid is None or method not in ("tools/list", "tools/call"):
                 continue
-            meta = params.get("_meta") if isinstance(params.get("_meta"), dict) else {}
+            meta: dict = params["_meta"] if isinstance(params.get("_meta"), dict) else {}
             trace = parse_traceparent(meta.get("traceparent") or traceparent)
             execution_id = meta.get("executionId") or (trace[0] if trace else None) or self.session_id
             with self._lock:
@@ -295,6 +295,7 @@ def _pump(src: IO[bytes], dst: IO[bytes], observe, on_eof, observe_first: bool =
 def run_proxy(cmd: list[str], observer: Observer, stdin: IO[bytes], stdout: IO[bytes],
               max_bytes: int = DEFAULT_MAX_MESSAGE_BYTES) -> int:
     child = subprocess.Popen(cmd, stdin=subprocess.PIPE, stdout=subprocess.PIPE, bufsize=0)
+    assert child.stdin is not None and child.stdout is not None  # both are PIPE
 
     def close_child_stdin():
         try:

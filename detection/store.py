@@ -59,7 +59,8 @@ CREATE TABLE IF NOT EXISTS agent_executions(
 
 def _findings(conn: sqlite3.Connection, limit: int, agent_id: str | None = None) -> list[dict]:
     where, args = ("WHERE agent_id=? ", [agent_id]) if agent_id else ("", [])
-    cur = conn.execute(f"SELECT * FROM agent_findings {where}ORDER BY last_seen DESC LIMIT ?", (*args, limit))
+    # SQL identifiers here are code constants; every value is a bound parameter.
+    cur = conn.execute(f"SELECT * FROM agent_findings {where}ORDER BY last_seen DESC LIMIT ?", (*args, limit))  # nosec B608
     cols = [d[0] for d in cur.description]
     out = []
     for row in cur.fetchall():
@@ -95,7 +96,8 @@ class DetectionStore:
         seen: set[str] = set()
         for i in range(0, len(event_ids), 500):
             chunk = event_ids[i : i + 500]
-            q = "SELECT event_id FROM agent_events_processed WHERE event_id IN (%s)" % ",".join("?" * len(chunk))
+            # SQL identifiers here are code constants; every value is a bound parameter.
+            q = "SELECT event_id FROM agent_events_processed WHERE event_id IN (%s)" % ",".join("?" * len(chunk))  # nosec B608
             seen.update(r[0] for r in self.conn.execute(q, chunk))
         return set(event_ids) - seen
 
@@ -109,7 +111,8 @@ class DetectionStore:
         """(bucket_start, value) for the agent's past buckets, newest first (8 weeks of hours)."""
         table, col = self._BUCKETS[metric]
         rows = self.conn.execute(
-            f"SELECT bucket_start, {col} FROM {table} WHERE agent_id=? AND bucket_start<>? "
+            # SQL identifiers here are code constants; every value is a bound parameter.
+            f"SELECT bucket_start, {col} FROM {table} WHERE agent_id=? AND bucket_start<>? "  # nosec B608
             "ORDER BY bucket_start DESC LIMIT ?",
             (agent_id, exclude_bucket, limit),
         )
@@ -118,7 +121,8 @@ class DetectionStore:
     def bucket_value(self, metric: str, agent_id: str, bucket: str) -> int:
         table, col = self._BUCKETS[metric]
         r = self.conn.execute(
-            f"SELECT {col} FROM {table} WHERE agent_id=? AND bucket_start=?", (agent_id, bucket)
+            # SQL identifiers here are code constants; every value is a bound parameter.
+            f"SELECT {col} FROM {table} WHERE agent_id=? AND bucket_start=?", (agent_id, bucket)  # nosec B608
         ).fetchone()
         return r[0] if r else 0
 
@@ -180,7 +184,8 @@ class DetectionStore:
         now = datetime.now(timezone.utc).isoformat()
         with self.conn:
             for table in self._BASELINE_TABLES:
-                self.conn.execute(f"DELETE FROM {table}")
+                # SQL identifiers here are code constants; every value is a bound parameter.
+                self.conn.execute(f"DELETE FROM {table}")  # nosec B608
             self.conn.execute("DELETE FROM agent_baseline_meta WHERE key='bucket_minutes'")
             self.conn.execute("INSERT INTO agent_baseline_meta VALUES('baseline_version', ?) "
                               "ON CONFLICT(key) DO UPDATE SET value=excluded.value", (version,))

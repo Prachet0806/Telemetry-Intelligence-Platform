@@ -186,7 +186,8 @@ def processed_event_ids(source: str, event_ids: list[str], db_path=None) -> set[
             batch = event_ids[start : start + 900]
             marks = ",".join("?" for _ in batch)
             rows = c.execute(
-                f"SELECT event_id FROM source_events WHERE source=? AND event_id IN ({marks})",
+                # SQL identifiers here are code constants; every value is a bound parameter.
+                f"SELECT event_id FROM source_events WHERE source=? AND event_id IN ({marks})",  # nosec B608
                 [source, *batch],
             ).fetchall()
             found.update(row[0] for row in rows)

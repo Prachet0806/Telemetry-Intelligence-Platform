@@ -32,7 +32,11 @@ def _jwks_client(issuer: str):
 
     import jwt
 
-    with urllib.request.urlopen(issuer.rstrip("/") + "/.well-known/openid-configuration", timeout=10) as r:
+    if not issuer.startswith("https://") and not is_development():
+        raise RuntimeError("OIDC_ISSUER must be an https:// URL outside development")
+    url = issuer.rstrip("/") + "/.well-known/openid-configuration"
+    # Scheme is checked just above: https only outside development.
+    with urllib.request.urlopen(url, timeout=10) as r:  # nosec B310
         meta = json.load(r)
     if meta.get("issuer", "").rstrip("/") != issuer.rstrip("/"):
         raise RuntimeError("OIDC discovery document is for a different issuer")
