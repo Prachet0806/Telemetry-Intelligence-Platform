@@ -87,6 +87,8 @@ class Env:
 def test_blueprint_version_is_resolved_by_event_time(tmp_path):
     (tmp_path / "a.yaml").write_text(
         """
+schema_version: 1
+owner: o
 agent_id: a
 versions:
   - {version: 2, effective_from: "2026-12-01T10:00:00Z", approved_tools: {s: [x, y]}}
@@ -103,10 +105,10 @@ versions:
 @pytest.mark.parametrize(
     "body",
     [
-        "agent_id: a\n",
-        "agent_id: a\nversions: [{version: 1, approved_tools: {}}]\n",
-        "agent_id: a\nversions: [{version: 1, effective_from: '2026-01-01', approved_tools: {s: [x]}}]\n",
-        "agent_id: a\nversions: [{version: 1, effective_from: '2026-01-01T00:00:00Z', approved_tools: [x]}]\n",
+        "schema_version: 1\nowner: o\nagent_id: a\n",
+        "schema_version: 1\nowner: o\nagent_id: a\nversions: [{version: 1, approved_tools: {}}]\n",
+        "schema_version: 1\nowner: o\nagent_id: a\nversions: [{version: 1, effective_from: '2026-01-01', approved_tools: {s: [x]}}]\n",
+        "schema_version: 1\nowner: o\nagent_id: a\nversions: [{version: 1, effective_from: '2026-01-01T00:00:00Z', approved_tools: [x]}]\n",
     ],
 )
 def test_invalid_blueprints_raise(tmp_path, body):
@@ -161,6 +163,8 @@ def test_agt002_tool_definition_drift_keeps_first_hash_trusted(tmp_path):
 
 def test_agt003_expired_and_revoked_delegation(tmp_path):
     env = Env(tmp_path, """
+schema_version: 1
+owner: o
 agent_id: support-agent-01
 versions:
   - version: 1
@@ -346,11 +350,14 @@ def test_repo_thresholds_are_valid():
 
 
 _PINNED = """
+schema_version: 1
+owner: o
 agent_id: support-agent-01
 versions:
   - version: 3
     effective_from: "2026-01-01T00:00:00Z"
     approved_tools: {customer-db: [get_customer]}
+    approval: {by: reviewer, at: "2026-01-01T00:00:00Z"}
     tool_hashes: {customer-db: {get_customer: "%s"}}
 """ % ("a" * 64)
 

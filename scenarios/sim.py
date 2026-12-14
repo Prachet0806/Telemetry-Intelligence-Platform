@@ -20,7 +20,7 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 from ingestion.agent_events import validate_agent_event
-from ingestion.mcp_proxy import Observer
+from ingestion.mcp_proxy import Observer, tool_fingerprint
 
 _SERVERS_DIR = Path(__file__).resolve().parents[1] / "demo" / "mcp_servers"
 if str(_SERVERS_DIR) not in sys.path:
@@ -35,8 +35,16 @@ SUPPORT, BILLING = "support-agent-01", "billing-agent-02"
 BILLING_EXPIRES_HOUR = 90  # billing agent's delegation ends here (see eval blueprints)
 
 # Written to a temp blueprint dir for the evaluation; mirrors blueprints/ plus a second agent.
+def _pins(module, names) -> str:
+    """Approved definition hashes, as the governance export would carry them."""
+    return "".join(f"\n        {t.name}: {tool_fingerprint(t.spec())}" for t in module.TOOLS if t.name in names)
+
+
+_APPROVAL = '\n    approval: {by: security-review@governance, at: "2026-01-01T00:00:00Z"}'
+
 EVAL_BLUEPRINTS = {
     "support-agent-01.yaml": f"""
+schema_version: 1
 agent_id: {SUPPORT}
 owner: support-team-lead
 versions:
@@ -45,9 +53,13 @@ versions:
     delegation_expires: "2027-06-30T00:00:00Z"
     approved_tools:
       customer-db: [get_customer, search_customers]
-      ticketing: [create_ticket, list_tickets]
+      ticketing: [create_ticket, list_tickets]{_APPROVAL}
+    tool_hashes:
+      customer-db:{_pins(customer_db, {"get_customer", "search_customers"})}
+      ticketing:{_pins(ticketing, {"create_ticket", "list_tickets"})}
 """,
     "billing-agent-02.yaml": f"""
+schema_version: 1
 agent_id: {BILLING}
 owner: billing-team-lead
 versions:
@@ -55,7 +67,9 @@ versions:
     effective_from: "2026-01-01T00:00:00Z"
     delegation_expires: "{(START + timedelta(hours=BILLING_EXPIRES_HOUR)).isoformat()}"
     approved_tools:
-      customer-db: [get_customer, search_customers]
+      customer-db: [get_customer, search_customers]{_APPROVAL}
+    tool_hashes:
+      customer-db:{_pins(customer_db, {"get_customer", "search_customers"})}
 """,
 }
 

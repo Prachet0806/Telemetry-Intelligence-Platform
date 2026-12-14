@@ -2,6 +2,7 @@
 # Exported from GenAI IAM Governance (source of truth); TIP only reads it.
 # Versions are kept, never edited in place: each event is judged against the
 # version in force at its event_time.
+schema_version: 1
 agent_id: support-agent-01
 owner: support-team-lead
 versions:
@@ -12,12 +13,15 @@ versions:
     approved_tools:
       customer-db: [get_customer, search_customers]
       ticketing: [create_ticket, list_tickets]
-    # Approved definitions (python -m detection.pin_tools). A pinned tool is checked from
-    # its first listing; a server already poisoned when first seen is still caught.
+    # Approved definitions (python -m detection.pin_tools, fingerprint v2). A pinned tool is
+    # checked from its first listing; a server already poisoned when first seen is still caught.
+    approval:
+      by: security-review@governance
+      at: "2026-01-01T00:00:00Z"
     tool_hashes:
       customer-db:
-        get_customer: 7ce940a08fcc51ab2a3a247079177044bff5961f10fb85d90b38dbe88ef6b8f9
-        search_customers: 1b356c6f8202ef4b107946fc8556cea51b922019b3ff294fb48ae5a70b166265
+        get_customer: 98aa1d59fbd2b26c639cc282a161a742336a471f747c6791b19af15e7c2b0c93
+        search_customers: 12ba6187198cd868144d11230b790f5e4d8dbac09f92453204107e1323241419
       ticketing:
-        create_ticket: 9dc9e1bba7a9f3dd4af4243028d74263fb299131195ca57ca3319b02eb6dfba0
-        list_tickets: a1fc0282a10c87cbd130d8250b11b4bce8a1f1713193a4b43cf485fbbcd9e50b
+        create_ticket: 9511d61289b5f9fb2cb55ff2daaba3b03c2deb44c2fb715e43356a3ebf19716e
+        list_tickets: 41d4c00cbaff3cb11693501d5f338202cdb5fb532dca09316a0fa24327b46632

@@ -103,18 +103,27 @@ def _nonempty_str(event: dict, *path: str) -> str:
 
 
 def _iso(value: str, field: str) -> None:
+    """ISO-8601 with an explicit offset: detection compares times across sources."""
     try:
-        datetime.fromisoformat(value.replace("Z", "+00:00"))
+        t = datetime.fromisoformat(value.replace("Z", "+00:00"))
     except ValueError as exc:
         raise ValueError(f"{field} is not ISO-8601: {value!r}") from exc
+    _require(t.tzinfo is not None, f"{field} must include a timezone offset: {value!r}")
 
 
 def _hash(value: Any, field: str) -> None:
-    _require(
-        value is None or (isinstance(value, str) and len(value) == 64),
-        f"{field} must be a SHA-256 hex digest or null",
-    )
+    import re
 
+    _require(value is None or (isinstance(value, str) and re.fullmatch(r"[0-9a-f]{64}", value) is not None),
+             f"{field} must be a lowercase SHA-256 hex digest or null")
+
+
+def _duration(value: Any, field: str, optional: bool) -> None:
+    import math
+
+    ok = (value is None and optional) or (
+        isinstance(value, (int, float)) and not isinstance(value, bool) and math.isfinite(value) and value >= 0)
+    _require(ok, f"{field} must be a finite, non-negative number")
 
 def validate_agent_event(event: dict) -> dict:
     """Return the event unchanged, or raise ValueError naming the first problem."""
@@ -149,24 +158,24 @@ def validate_agent_event(event: dict) -> dict:
         _nonempty_str(event, "span", "name")
         _require(span.get("category") in SPAN_CATEGORIES, f"bad span.category {span.get('category')!r}")
         _require(span.get("status") in ("ok", "error"), f"bad span.status {span.get('status')!r}")
-        dur = span.get("duration_ms")
-        _require(isinstance(dur, (int, float)) and dur >= 0, "bad span.duration_ms")
+        _duration(span.get("duration_ms"), "span.duration_ms", optional=False)
         attrs = span.get("attributes", {})
         _require(isinstance(attrs, dict) and all(isinstance(v, (str, int, float, bool)) for v in attrs.values()),
                  "span.attributes must map names to scalars")
     elif etype == "mcp.tools.listed":
+        _require(event.get("fingerprint_version") in (None, 1, 2), "fingerprint_version must be 1 or 2")
         tools = event.get("tools")
         _require(isinstance(tools, dict), "tools must be an object of name -> hash")
         for name, digest in tools.items():
             _require(isinstance(name, str) and name, "tool names must be strings")
             _hash(digest, f"tools.{name}")
     else:
+        _nonempty_str(event, "resource", "server_id")  # detection keys every call by server and tool
         _nonempty_str(event, "resource", "tool_name")
         outcome = event.get("outcome")
         _require(isinstance(outcome, dict), "missing outcome")
         _require(outcome.get("status") in OUTCOME_STATUSES, f"bad outcome.status {outcome.get('status')!r}")
-        dur = outcome.get("duration_ms")
-        _require(dur is None or (isinstance(dur, (int, float)) and dur >= 0), "bad outcome.duration_ms")
+        _duration(outcome.get("duration_ms"), "outcome.duration_ms", optional=True)
         evidence = event.get("evidence")
         _require(isinstance(evidence, dict), "missing evidence")
         _hash(evidence.get("arguments_sha256"), "evidence.arguments_sha256")

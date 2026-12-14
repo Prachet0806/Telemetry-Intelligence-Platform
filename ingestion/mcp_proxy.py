@@ -55,15 +55,17 @@ from ingestion.agent_events import (
 )
 
 
+FINGERPRINT_VERSION = 2  # 1: name, description, inputSchema. 2: adds outputSchema and annotations.
+
+
 def tool_fingerprint(tool: dict) -> str:
-    """Hash of what the model sees for a tool; any change here is definition drift."""
-    return sha256_json(
-        {
-            "name": tool.get("name"),
-            "description": tool.get("description"),
-            "inputSchema": tool.get("inputSchema"),
-        }
-    )
+    """Hash of every security-relevant part of a tool definition; any change is drift.
+
+    Annotations say whether a tool is read-only, destructive or open-world, and the
+    output schema shapes what the model receives, so both are covered. Canonical JSON
+    (sorted keys) makes key order irrelevant.
+    """
+    return sha256_json({k: tool.get(k) for k in ("name", "description", "inputSchema", "outputSchema", "annotations")})
 
 
 class Observer:
@@ -177,6 +179,7 @@ class Observer:
             trace=call.get("trace"),
             correlation=call.get("correlation", "session"),
             resource={"server_id": self.server_id, "server_name": self.server_name},
+            fingerprint_version=FINGERPRINT_VERSION,
             tools={
                 t["name"]: tool_fingerprint(t)
                 for t in tools

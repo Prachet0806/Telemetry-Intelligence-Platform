@@ -172,9 +172,17 @@ def tool_definition_drift(events, ctx: Context) -> list[Finding]:
         pins = bp.tool_hashes.get(server, {}) if bp else {}
         for tool, digest in e["tools"].items():
             if tool in pins:  # pinned: checked from the very first listing, never learned
-                expected, why = pins[tool], f"hash pinned in blueprint v{bp.version}"
+                expected, why = pins[tool], f"hash pinned in blueprint v{bp.version}" + (
+                    f", approved by {bp.approved_by}" if bp.approved_by else "")
             else:
+                first = (server, tool) not in trusted
                 expected, why = trusted.setdefault((server, tool), digest), "first hash seen"
+                if first and bp and bp.allows(server, tool):  # approved to call, but nothing vouches for its text
+                    out.append(_finding("AGT-002", "2", "Unverified tool definition", "low", "high",
+                                        f"{server}|{tool}|{digest}|unverified",
+                                        f"{server}:{tool} is approved in blueprint v{bp.version} but has no pinned "
+                                        f"definition hash; first seen as {digest[:12]} (pin it with detection.pin_tools)",
+                                        [e], bp))
             if expected != digest:
                 out.append(_finding("AGT-002", "2", "Tool definition differs from the approved one", "high", "high",
                                     f"{server}|{tool}|{digest}",
