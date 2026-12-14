@@ -28,6 +28,21 @@ class CloudWatchFetchError(RuntimeError):
     """CloudWatch could not be queried; distinct from a query that matched nothing."""
 
 
+class CloudWatchFetch(list):
+    """Parsed CloudTrail records plus an account of every log message seen.
+
+    ``malformed`` identifies (log stream and event id, never content) messages that were
+    not JSON or had no record list; ``max_time`` is the newest log-event time, so even a
+    batch with nothing usable can move the watermark past itself.
+    """
+
+    def __init__(self):
+        super().__init__()
+        self.messages = 0
+        self.malformed: list[str] = []
+        self.max_time: str | None = None
+
+
 def pd_to_ms(v) -> float:
     """Parse ISO str / datetime to epoch ms."""
     from datetime import datetime as _dt
@@ -144,7 +159,7 @@ def fetch_cloudwatch_events(
         session = _make_session(region)
         client = session.client("logs")
 
-        raw_events: list[dict] = []
+        raw_events = CloudWatchFetch()
         kwargs: dict[str, Any] = {
             "logGroupName": log_group,
             "startTime": start_ms,
@@ -179,30 +194,31 @@ def fetch_cloudwatch_events(
                     continue
                 raise
             for log_event in resp.get("events", []):
-                message = (
-                    log_event.get("message") if isinstance(log_event, dict) else None
-                )
-                if not isinstance(message, str):
+                raw_events.messages += 1
+                if not isinstance(log_event, dict):
+                    raw_events.malformed.append("<non-object log event>")
                     continue
+                ident = f"{log_event.get('logStreamName', '?')}/{log_event.get('eventId', '?')}"
+                ts = log_event.get("timestamp")
+                if isinstance(ts, (int, float)):
+                    iso = datetime.fromtimestamp(ts / 1000, tz=timezone.utc).isoformat()
+                    raw_events.max_time = max(raw_events.max_time or iso, iso)
+                message = log_event.get("message")
                 try:
-                    body = json.loads(message)
+                    body = json.loads(message) if isinstance(message, str) else None
                 except (json.JSONDecodeError, TypeError):
-                    # Skip malformed log entries
+                    body = None
+                if isinstance(body, dict):
+                    records = body.get("Records", [body])
+                    records = [body] if records is None else records
+                elif isinstance(body, list):
+                    records = body
+                else:
+                    records = None
+                if not isinstance(records, list) or not all(isinstance(r, dict) for r in records):
+                    raw_events.malformed.append(ident)  # counted and identified, never silently dropped
                     continue
-                try:
-                    if isinstance(body, dict):
-                        records = body.get("Records", [body])
-                        if records is None:
-                            records = [body]
-                    elif isinstance(body, list):
-                        records = body
-                    else:
-                        continue
-                    if not isinstance(records, list):
-                        continue
-                    raw_events.extend(r for r in records if isinstance(r, dict))
-                except (AttributeError, TypeError):
-                    continue
+                raw_events.extend(records)
 
                 if len(raw_events) > max_events:
                     raise EventLimitExceeded(
@@ -216,9 +232,10 @@ def fetch_cloudwatch_events(
                     f"CloudWatch query reached max_events={max_events} with more pages available; "
                     "no partial batch was returned. Increase the limit or narrow the time window."
                 )
-            if not next_token or next_token in seen_tokens:
-                if next_token in seen_tokens:
-                    logger.warning("Repeated pagination token — stopping.")
+            if next_token in seen_tokens:
+                # Pages may be missing: never return a partial batch as a complete one.
+                raise CloudWatchFetchError("CloudWatch repeated a pagination token; the fetch is incomplete")
+            if not next_token:
                 break
             seen_tokens.add(next_token)
             kwargs["nextToken"] = next_token
@@ -230,7 +247,7 @@ def fetch_cloudwatch_events(
 
     except ImportError as exc:
         raise CloudWatchFetchError("boto3 is not installed") from exc
-    except EventLimitExceeded:
+    except (EventLimitExceeded, CloudWatchFetchError):
         raise
     except Exception as exc:
         # Covers: NoCredentialsError, ClientError, EndpointResolutionError, etc.

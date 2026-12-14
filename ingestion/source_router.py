@@ -40,7 +40,8 @@ from ingestion.cloudwatch_connector import (
     fetch_cloudwatch_events,
     is_cloudwatch_available,
 )
-from ingestion.cloudwatch_normalizer import normalize_cloudtrail_batch
+from ingestion.cloudwatch_normalizer import normalize_cloudtrail_event
+from reporting.history_store import StateStoreError
 from ingestion.load_logs import events_to_frame, load_telemetry
 
 logger = logging.getLogger(__name__)
@@ -49,10 +50,14 @@ logger = logging.getLogger(__name__)
 class NormalizedCloudWatchBatch(list):
     """Normalized events with raw provider count for provenance metadata."""
 
-    def __init__(self, events, raw_count: int):
+    def __init__(self, events, raw_count: int, rejected=(), messages: int = 0, malformed=(), max_time=None):
         super().__init__(events)
         self.raw_count = raw_count
         self.normalization_skipped = max(0, raw_count - len(events))
+        self.rejected = list(rejected)  # (event_id, event_time, reason) for records normalization dropped
+        self.messages = messages
+        self.malformed = list(malformed)
+        self.max_time = max_time
 
 
 _PROJECT_ROOT = Path(__file__).resolve().parents[1]
@@ -222,16 +227,27 @@ def _fetch_and_normalize(cfg: dict[str, Any]) -> list[dict] | None:
         ),
     )
 
-    if not raw_events:
+    messages = getattr(raw_events, "messages", len(raw_events))
+    if not raw_events and not messages:
         logger.info("CloudWatch returned 0 events.")
         cfg["_outcome"] = "empty"
         return None
 
-    normalized = normalize_cloudtrail_batch(raw_events)
+    normalized, rejected = [], []
+    for r in raw_events:
+        n = normalize_cloudtrail_event(r)
+        if n is not None:
+            normalized.append(n)
+        else:
+            rejected.append((r.get("eventID") or "", r.get("eventTime"), "normalization_failed"))
     logger.info(
-        "Normalized %d / %d CloudWatch events.", len(normalized), len(raw_events)
+        "Normalized %d / %d CloudWatch records from %d messages (%d malformed).",
+        len(normalized), len(raw_events), messages, len(getattr(raw_events, "malformed", [])),
     )
-    return NormalizedCloudWatchBatch(normalized, raw_count=len(raw_events))
+    return NormalizedCloudWatchBatch(
+        normalized, raw_count=len(raw_events), rejected=rejected, messages=messages,
+        malformed=getattr(raw_events, "malformed", []), max_time=getattr(raw_events, "max_time", None),
+    )
 
 
 def _cache_events(events: list[dict], raw_path: str) -> None:
@@ -293,7 +309,7 @@ def load_telemetry_auto(
         fetch_cfg = {**cfg, "_skip_checkpoint": dry_run}
         try:
             cw_events = _fetch_and_normalize(fetch_cfg)
-        except ValueError:
+        except (ValueError, StateStoreError):  # bad window, or checkpoint state unreadable: never fall back
             raise
         except Exception as exc:
             logger.warning("CloudWatch path failed, using local fallback: %s", exc)
@@ -336,13 +352,25 @@ def load_telemetry_auto(
                 prior_duplicates = len(cw_events) - len(fresh_events)
                 raw_count = getattr(cw_events, "raw_count", len(cw_events))
                 normalization_skipped = getattr(cw_events, "normalization_skipped", 0)
-                cw_events = NormalizedCloudWatchBatch(fresh_events, raw_count=raw_count)
+                cw_events = NormalizedCloudWatchBatch(
+                    fresh_events, raw_count=raw_count, rejected=getattr(cw_events, "rejected", []),
+                    messages=getattr(cw_events, "messages", 0), malformed=getattr(cw_events, "malformed", []),
+                    max_time=getattr(cw_events, "max_time", None))
                 cw_events.normalization_skipped = normalization_skipped
             except Exception as exc:
                 raise RuntimeError(
                     "Unable to verify CloudWatch event idempotency"
                 ) from exc
         df, stats = events_to_frame(cw_events, rejected_path=reject_output)
+        accepted = set(df["event_id"]) if "event_id" in df.columns else set()
+        schema_rejected = [(e.get("event_id") or "", e.get("timestamp"), "schema_invalid")
+                           for e in cw_events if e.get("event_id") not in accepted]
+        # Every source record ends up accepted, rejected (with why), or a known duplicate.
+        stats["cloudwatch_rejected"] = getattr(cw_events, "rejected", []) + schema_rejected
+        stats["cloudwatch_messages"] = getattr(cw_events, "messages", 0)
+        stats["cloudwatch_malformed_messages"] = len(getattr(cw_events, "malformed", []))
+        stats["cloudwatch_malformed_ids"] = getattr(cw_events, "malformed", [])[:100]
+        stats["cloudwatch_max_event_time"] = getattr(cw_events, "max_time", None)
         stats["duplicates_from_prior_runs"] = prior_duplicates
         stats["cloudwatch_normalization_skipped"] = getattr(
             cw_events, "normalization_skipped", 0

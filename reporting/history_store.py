@@ -20,6 +20,9 @@ CREATE TABLE IF NOT EXISTS watermark(
 CREATE TABLE IF NOT EXISTS source_events(
     source TEXT NOT NULL, event_id TEXT NOT NULL, event_time TEXT,
     first_seen_at TEXT NOT NULL, PRIMARY KEY(source,event_id));
+CREATE TABLE IF NOT EXISTS source_rejects(
+    source TEXT NOT NULL, event_id TEXT NOT NULL, event_time TEXT, reason TEXT NOT NULL,
+    first_seen_at TEXT NOT NULL, PRIMARY KEY(source,event_id));
 CREATE TABLE IF NOT EXISTS run_lease(
     name TEXT PRIMARY KEY, holder TEXT NOT NULL, expires_at TEXT NOT NULL);
 """
@@ -119,7 +122,21 @@ def get_brief(run_id: str, db_path=None) -> dict | None:
         c.close()
 
 
+class StateStoreError(RuntimeError):
+    """The checkpoint store could not be read. Never to be mistaken for "no state yet"."""
+
+
+def _missing_table(exc: Exception) -> bool:
+    msg = str(exc).lower()
+    return "no such table" in msg or "does not exist" in msg  # SQLite / PostgreSQL
+
+
 def get_watermark(source: str = "cloudwatch", db_path=None) -> str | None:
+    """The stored watermark, or None when there is none yet (no database, table or row).
+
+    Any other read failure raises StateStoreError: treating a locked or broken database
+    as "no watermark" would silently fall back to the lookback window.
+    """
     c = _read_conn(db_path)
     if c is None:
         return None
@@ -128,8 +145,10 @@ def get_watermark(source: str = "cloudwatch", db_path=None) -> str | None:
             "SELECT last_event_time FROM watermark WHERE source=?", (source,)
         ).fetchone()
         return r[0] if r else None
-    except sqlite3.OperationalError:
-        return None
+    except sqlite3.OperationalError as exc:
+        if _missing_table(exc):
+            return None
+        raise StateStoreError(f"watermark unreadable: {exc}") from exc
     finally:
         c.close()
 
@@ -171,8 +190,10 @@ def processed_event_ids(source: str, event_ids: list[str], db_path=None) -> set[
                 [source, *batch],
             ).fetchall()
             found.update(row[0] for row in rows)
-    except sqlite3.OperationalError:
-        return set()
+    except sqlite3.OperationalError as exc:
+        if _missing_table(exc):
+            return set()  # nothing processed yet
+        raise StateStoreError(f"processed event ids unreadable: {exc}") from exc
     finally:
         c.close()
     return found
@@ -193,9 +214,13 @@ def storage_status(db_path=None) -> str:
 
 
 def commit_ingestion_checkpoint(
-    source: str, events: list[dict], last_event_time: str, db_path=None
+    source: str, events: list[dict], last_event_time: str | None, db_path=None, rejected=()
 ) -> None:
-    """Persist processed IDs and monotonic watermark in one SQLite transaction."""
+    """Persist processed IDs, rejected IDs (with why) and the monotonic watermark together.
+
+    ``rejected``: (event_id, event_time, reason) for source records that were processed
+    but not accepted, so "processed and rejected" is never confused with "not processed".
+    """
     now = datetime.now(timezone.utc).isoformat()
     records = [
         (source, str(event["event_id"]), str(event.get("timestamp", "")), now)
@@ -208,4 +233,10 @@ def commit_ingestion_checkpoint(
             "VALUES(?,?,?,?) ON CONFLICT DO NOTHING",
             records,
         )
-        c.execute(_WATERMARK_UPSERT, (source, _utc_iso(last_event_time)))
+        c.executemany(
+            "INSERT INTO source_rejects(source,event_id,event_time,reason,first_seen_at) "
+            "VALUES(?,?,?,?,?) ON CONFLICT DO NOTHING",
+            [(source, str(i), t, r, now) for i, t, r in rejected if i],
+        )
+        if last_event_time:
+            c.execute(_WATERMARK_UPSERT, (source, _utc_iso(last_event_time)))

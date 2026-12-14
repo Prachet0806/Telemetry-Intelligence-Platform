@@ -105,7 +105,8 @@ def _config_hashes() -> dict[str, str | None]:
 
 
 def _build_manifest(
-    run_dir: Path, *, run_id: str, generated_at: str, source: str, run_metadata: dict
+    run_dir: Path, *, run_id: str, generated_at: str, source: str, run_metadata: dict,
+    ingest_stats: dict | None = None,
 ) -> dict:
     """Manifest listing only artifacts that exist, each with its SHA-256."""
     artifacts = {
@@ -122,6 +123,8 @@ def _build_manifest(
         "input_events_sha256": run_metadata.get("input_events_sha256"),
         "raw_events_sha256": run_metadata.get("raw_events_sha256"),
         "config_hashes": run_metadata.get("config_hashes", {}),
+        # What came in and what was turned away, so the input hash can be read in context.
+        "ingestion": {k: (ingest_stats or {}).get(k) for k in _INGEST_COUNTS if k in (ingest_stats or {})},
         "artifacts": artifacts,
     }
 
@@ -301,6 +304,31 @@ def _queue_alerts(run_id: str, brief: dict, alert_eligible: bool) -> str | None:
         return f"alert outbox persistence failed ({type(exc).__name__})"
 
 
+_INGEST_COUNTS = ("total_events", "valid_events", "invalid_events", "duplicate_events", "duplicates_from_prior_runs",
+                  "cloudwatch_messages", "cloudwatch_malformed_messages", "cloudwatch_raw_events",
+                  "cloudwatch_normalization_skipped")
+
+
+def _commit_cloudwatch_checkpoint(df, ingest_stats: dict) -> None:
+    """Record accepted and rejected source events and move the watermark past the batch.
+
+    The watermark goes to the newest time seen in the batch, accepted or not, so records
+    that will never become valid are not fetched again forever.
+    """
+    from reporting.history_store import commit_ingestion_checkpoint
+
+    times = [t for t in (ingest_stats.get("cloudwatch_max_event_time"),) if t]
+    records = []
+    if not df.empty:
+        _ts = pd.to_datetime(df["timestamp"], utc=True, errors="coerce").max()
+        if pd.notna(_ts):
+            times.append(_ts.isoformat())
+        records = df[["event_id", "timestamp"]].to_dict("records")
+    latest = max(times, key=lambda t: pd.Timestamp(t)) if times else None
+    commit_ingestion_checkpoint("cloudwatch", records, latest,
+                                rejected=ingest_stats.get("cloudwatch_rejected", []))
+
+
 def _persist(run_id, brief, metrics, summary_payload, enriched, df, ingest_stats) -> str | None:
     """History, triage and the ingestion checkpoint, after publication.
 
@@ -309,7 +337,7 @@ def _persist(run_id, brief, metrics, summary_payload, enriched, df, ingest_stats
     """
     try:
         from decision.triage_store import init_run as _triage_init
-        from reporting.history_store import commit_ingestion_checkpoint, record_run
+        from reporting.history_store import record_run
 
         record_run(
             run_id,
@@ -326,10 +354,7 @@ def _persist(run_id, brief, metrics, summary_payload, enriched, df, ingest_stats
         # they are recorded in rejected_events.json, will never become valid, and
         # holding the checkpoint back would refetch them forever (audit #2).
         if ingest_stats.get("data_source") == "cloudwatch":
-            _ts = pd.to_datetime(df["timestamp"], utc=True, errors="coerce").max()
-            if pd.notna(_ts):
-                _records = df[["event_id", "timestamp"]].to_dict("records")
-                commit_ingestion_checkpoint("cloudwatch", _records, _ts.isoformat())
+            _commit_cloudwatch_checkpoint(df, ingest_stats)
         return None
     except Exception as exc:
         print(f"[WARN] History persist failed (continuing): {exc}")
@@ -629,6 +654,15 @@ def _run(args) -> int:
     input_hash = _hash_events(df.to_dict("records"))
 
     if df.empty:
+        rejected = len(ingest_stats.get("cloudwatch_rejected", [])) + int(
+            ingest_stats.get("cloudwatch_malformed_messages", 0))
+        if ingest_stats.get("data_source") == "cloudwatch" and rejected:
+            # Processed, but nothing usable: record the rejects and move on rather than refetch them forever.
+            if not args.dry_run:
+                _commit_cloudwatch_checkpoint(df, ingest_stats)
+            print(f"[WARN] All {rejected} new CloudWatch record(s)/message(s) were rejected; "
+                  "checkpoint advanced, details in rejected_events.json and the source_rejects table.")
+            return 0
         if (
             ingest_stats.get("data_source") == "cloudwatch"
             and int(ingest_stats.get("duplicates_from_prior_runs", 0)) > 0
@@ -743,6 +777,7 @@ def _run(args) -> int:
                 generated_at=run_started_wall.isoformat(),
                 source=ingest_stats.get("data_source", "unknown"),
                 run_metadata=metrics["run_metadata"],
+                ingest_stats=ingest_stats,
             )
             _atomic_json_dump(staging_dir / "manifest.json", manifest)
             from reporting.run_store import publish_run
