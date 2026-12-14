@@ -20,7 +20,7 @@ from datetime import datetime
 
 import pandas as pd
 
-from reporting.db import connect_readonly
+from reporting.db import connect_readonly, table_names
 
 STATUSES = ("done", "skipped", "in_progress", "open")
 COLUMNS = [
@@ -33,7 +33,7 @@ _read_conn = connect_readonly
 
 
 def _tables(conn) -> set[str]:
-    return {r[0] for r in conn.execute("SELECT name FROM sqlite_master WHERE type='table'")}
+    return table_names(conn)
 
 
 def _hours(start: str | None, end: str | None) -> float | None:

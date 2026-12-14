@@ -131,10 +131,10 @@ This is the differentiator: most portfolio security projects never measure.
 
 ### Stretch (only after M4 ships)
 
-- Webhook HTTPS + DNS-rebinding fix (TIP-12)
-- OpenTelemetry span correlation
-- PostgreSQL profile (TIP-14)
-- OIDC / scoped API access (TIP-10, TIP-11)
+- Webhook HTTPS + DNS-rebinding fix (TIP-12) - **done** (HTTPS only; connection pinned to the validated IP)
+- OpenTelemetry span correlation - **done** (trace context on tool calls; OTLP/JSON span import)
+- PostgreSQL profile (TIP-14) - **done** (`AI_TELEMETRY_DB_URL`; tested in CI)
+- OIDC / scoped API access (TIP-10, TIP-11) - **done** (JWT scopes for the API; SSO for the dashboard)
 - LegacyLock secret-access event feed
 
 ## 4. Explicitly out of scope

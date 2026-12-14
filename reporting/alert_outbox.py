@@ -33,9 +33,9 @@ def enqueue_alert(run_id: str, brief: dict, db_path=None) -> bool:
     now = datetime.now(timezone.utc).isoformat()
     with _connection(db_path) as conn:
         cur = conn.execute(
-            "INSERT OR IGNORE INTO alert_outbox"
+            "INSERT INTO alert_outbox"
             " (run_id,brief_json,status,attempts,created_at,updated_at,last_error)"
-            " VALUES(?,?,'pending',0,?,?,NULL)",
+            " VALUES(?,?,'pending',0,?,?,NULL) ON CONFLICT DO NOTHING",
             (run_id, json.dumps(brief, default=str), now, now),
         )
         return cur.rowcount == 1

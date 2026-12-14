@@ -150,24 +150,26 @@ class DetectionStore:
             for (agent, bucket), n in rate_counts.items():
                 self.conn.execute(
                     "INSERT INTO agent_rate_buckets VALUES(?,?,?) "
-                    "ON CONFLICT(agent_id, bucket_start) DO UPDATE SET calls=calls+excluded.calls",
+                    "ON CONFLICT(agent_id, bucket_start) DO UPDATE SET calls=agent_rate_buckets.calls+excluded.calls",
                     (agent, bucket, n),
                 )
             for (agent, bucket), n in (read_counts or {}).items():
                 self.conn.execute(
                     "INSERT INTO agent_read_buckets VALUES(?,?,?) "
-                    "ON CONFLICT(agent_id, bucket_start) DO UPDATE SET records=records+excluded.records",
+                    "ON CONFLICT(agent_id, bucket_start) DO UPDATE SET records=agent_read_buckets.records+excluded.records",
                     (agent, bucket, n),
                 )
             for (agent, a, b), n in bigrams.items():
                 self.conn.execute(
                     "INSERT INTO agent_bigrams VALUES(?,?,?,?) "
-                    "ON CONFLICT(agent_id, a, b) DO UPDATE SET count=count+excluded.count",
+                    "ON CONFLICT(agent_id, a, b) DO UPDATE SET count=agent_bigrams.count+excluded.count",
                     (agent, a, b, n),
                 )
-            self.conn.executemany("INSERT OR IGNORE INTO agent_executions VALUES(?,?,?)", list(executions))
+            self.conn.executemany("INSERT INTO agent_executions VALUES(?,?,?) ON CONFLICT DO NOTHING",
+                                  list(executions))
             self.conn.executemany(
-                "INSERT OR IGNORE INTO agent_events_processed VALUES(?,?)", [(e["event_id"], now) for e in events]
+                "INSERT INTO agent_events_processed VALUES(?,?) ON CONFLICT DO NOTHING",
+                [(e["event_id"], now) for e in events],
             )
 
     def _upsert_finding(self, f, now: str) -> None:
@@ -182,7 +184,12 @@ class DetectionStore:
             evidence = list(dict.fromkeys(json.loads(row[1]) + evidence))
             first, last = min(row[2], first), max(row[3], last)
         self.conn.execute(
-            "INSERT OR REPLACE INTO agent_findings VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+            "INSERT INTO agent_findings VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT(finding_id) DO UPDATE SET "
+            "rule_id=excluded.rule_id, rule_version=excluded.rule_version, title=excluded.title, "
+            "severity=excluded.severity, confidence=excluded.confidence, agent_id=excluded.agent_id, "
+            "reason=excluded.reason, blueprint_version=excluded.blueprint_version, "
+            "execution_ids=excluded.execution_ids, evidence_event_ids=excluded.evidence_event_ids, "
+            "first_seen=excluded.first_seen, last_seen=excluded.last_seen, detected_at=excluded.detected_at",
             (
                 f.finding_id, f.rule_id, f.rule_version, f.title, f.severity, f.confidence,
                 f.agent_id, f.reason, f.blueprint_version, json.dumps(executions),

@@ -7,7 +7,7 @@ import sqlite3
 from datetime import datetime, timezone
 from pathlib import Path
 
-from reporting.db import connect, connect_readonly
+from reporting.db import connect, connect_readonly, rows_as_dicts
 
 _SCHEMA = """
 CREATE TABLE IF NOT EXISTS triage(
@@ -33,8 +33,8 @@ def init_run(run_id: str, actions: list[dict], db_path=None) -> None:
     with _conn(db_path) as c:
         for a in actions:
             c.execute(
-                "INSERT OR IGNORE INTO triage(run_id,action_id,title,owner,priority,status,updated_at)"
-                " VALUES(?,?,?,?,?,'open',?)",
+                "INSERT INTO triage(run_id,action_id,title,owner,priority,status,updated_at)"
+                " VALUES(?,?,?,?,?,'open',?) ON CONFLICT DO NOTHING",
                 (
                     run_id,
                     a.get("id"),
@@ -107,11 +107,7 @@ def get_run(run_id: str, db_path=None) -> list[dict]:
     if c is None:
         return []
     try:
-        c.row_factory = sqlite3.Row
-        rows = c.execute(
-            "SELECT * FROM triage WHERE run_id=? ORDER BY action_id", (run_id,)
-        ).fetchall()
-        return [dict(r) for r in rows]
+        return rows_as_dicts(c.execute("SELECT * FROM triage WHERE run_id=? ORDER BY action_id", (run_id,)))
     except sqlite3.OperationalError:
         return []
     finally:

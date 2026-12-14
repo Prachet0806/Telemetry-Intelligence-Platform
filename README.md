@@ -524,6 +524,7 @@ cp .env.example .env
 | `ALERT_WEBHOOK_URL` | Optional | Webhook for severity alerts (overrides `config/alerts.yaml`) |
 | `DASH_PASS_OPERATOR` / `DASH_PASS_ANALYST` / `DASH_PASS_EXECUTIVE` / `DASH_PASS_ADMIN` | Required in production | Dashboard RBAC passwords; local development may use documented fallback passwords |
 | `API_KEY` | Required in production without OIDC | Legacy shared bearer key for API data and export routes; ignored once `OIDC_ISSUER` is set; `/health` remains public |
+| `AI_TELEMETRY_DB_URL` | Optional | `postgresql://...` to share one PostgreSQL database across instances instead of the local SQLite file; when set, every run uses it (including `--output-dir` runs) |
 | `OIDC_ISSUER`, `OIDC_AUDIENCE` | Recommended | API accepts only JWTs from this issuer for this audience (keys from its JWKS, asymmetric algorithms only); scope `tip:read` for briefs and runs, `tip:export` for exports |
 
 ### 3. Run the pipeline
@@ -675,6 +676,15 @@ history store exist. Every route except `/health` requires
 `Authorization: Bearer <key>`; a missing key fails closed unless
 `APP_ENV=development` is set explicitly (unset means production), which permits
 unauthenticated data access. The runs limit is bounded to 1–200.
+
+**PostgreSQL for several instances.** SQLite is the default and fine for one
+host. To run the scheduler, API and dashboards as separate instances on one
+database, start the bundled PostgreSQL (`POSTGRES_PASSWORD` in `.env`, then
+`docker compose --profile postgres up -d db`) and set
+`AI_TELEMETRY_DB_URL=postgresql://tip:<password>@db:5432/tip`. Tables are created
+on first use. The run lease, idempotent checkpoints and incident triage are
+single-statement updates, so concurrent instances cannot double-process or
+overwrite each other; CI runs `tests/test_postgres.py` against PostgreSQL 16.
 
 **Single sign-on for the dashboard.** Add Streamlit's OIDC settings to
 `.streamlit/secrets.toml` and password login switches off:

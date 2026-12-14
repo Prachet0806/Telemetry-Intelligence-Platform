@@ -8,7 +8,7 @@ import sqlite3
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
-from reporting.db import connect, connect_readonly
+from reporting.db import connect, connect_readonly, rows_as_dicts
 
 _SCHEMA = """
 CREATE TABLE IF NOT EXISTS runs(
@@ -35,7 +35,7 @@ def acquire_lease(name: str, holder: str, ttl_seconds: float, db_path=None) -> b
     now = datetime.now(timezone.utc)
     expires = (now + timedelta(seconds=ttl_seconds)).isoformat()
     with _conn(db_path) as c:
-        c.execute("INSERT OR IGNORE INTO run_lease VALUES(?,?,?)", (name, "", _UNHELD))
+        c.execute("INSERT INTO run_lease VALUES(?,?,?) ON CONFLICT DO NOTHING", (name, "", _UNHELD))
         cur = c.execute(
             "UPDATE run_lease SET holder=?, expires_at=? WHERE name=? AND (expires_at < ? OR holder=?)",
             (holder, expires, name, now.isoformat(), holder),
@@ -73,7 +73,10 @@ def record_run(run_id: str, brief: dict, signals: dict, db_path=None) -> None:
     raw = signals
     with _conn(db_path) as c:
         c.execute(
-            "INSERT OR REPLACE INTO runs VALUES(?,?,?,?,?,?,?,?)",
+            "INSERT INTO runs VALUES(?,?,?,?,?,?,?,?) ON CONFLICT(run_id) DO UPDATE SET "
+            "timestamp=excluded.timestamp, severity=excluded.severity, exposure=excluded.exposure, "
+            "anomaly_rate=excluded.anomaly_rate, high_risk_pct=excluded.high_risk_pct, "
+            "total_events=excluded.total_events, brief_json=excluded.brief_json",
             (
                 run_id,
                 brief.get("Generated At", now),
@@ -92,13 +95,11 @@ def list_runs(limit: int = 50, db_path=None) -> list[dict]:
     if c is None:
         return []
     try:
-        c.row_factory = sqlite3.Row
-        rows = c.execute(
+        return rows_as_dicts(c.execute(
             "SELECT run_id,timestamp,severity,exposure,anomaly_rate,high_risk_pct,total_events"
             " FROM runs ORDER BY timestamp DESC LIMIT ?",
             (limit,),
-        ).fetchall()
-        return [dict(r) for r in rows]
+        ))
     except sqlite3.OperationalError:
         return []
     finally:
@@ -110,11 +111,8 @@ def get_brief(run_id: str, db_path=None) -> dict | None:
     if c is None:
         return None
     try:
-        c.row_factory = sqlite3.Row
-        r = c.execute(
-            "SELECT brief_json FROM runs WHERE run_id=?", (run_id,)
-        ).fetchone()
-        return json.loads(r["brief_json"]) if r else None
+        r = c.execute("SELECT brief_json FROM runs WHERE run_id=?", (run_id,)).fetchone()
+        return json.loads(r[0]) if r else None
     except sqlite3.OperationalError:
         return None
     finally:
@@ -136,16 +134,24 @@ def get_watermark(source: str = "cloudwatch", db_path=None) -> str | None:
         c.close()
 
 
+# Monotonic: the watermark only moves forward. Values are normalised to ISO-8601 UTC
+# first, so comparing them as text is comparing them in time, on SQLite and PostgreSQL.
+_WATERMARK_UPSERT = (
+    "INSERT INTO watermark(source,last_event_time) VALUES(?,?) "
+    "ON CONFLICT(source) DO UPDATE SET last_event_time="
+    "CASE WHEN excluded.last_event_time > watermark.last_event_time "
+    "THEN excluded.last_event_time ELSE watermark.last_event_time END"
+)
+
+
+def _utc_iso(value: str) -> str:
+    t = datetime.fromisoformat(str(value).replace("Z", "+00:00"))
+    return (t if t.tzinfo else t.replace(tzinfo=timezone.utc)).astimezone(timezone.utc).isoformat()
+
+
 def set_watermark(source: str, last_event_time: str, db_path=None) -> None:
     with _conn(db_path) as c:
-        c.execute(
-            "INSERT INTO watermark(source,last_event_time) VALUES(?,?) "
-            "ON CONFLICT(source) DO UPDATE SET last_event_time="
-            "CASE WHEN julianday(watermark.last_event_time) IS NULL OR "
-            "julianday(excluded.last_event_time) > julianday(watermark.last_event_time) "
-            "THEN excluded.last_event_time ELSE watermark.last_event_time END",
-            (source, last_event_time),
-        )
+        c.execute(_WATERMARK_UPSERT, (source, _utc_iso(last_event_time)))
 
 
 def processed_event_ids(source: str, event_ids: list[str], db_path=None) -> set[str]:
@@ -198,15 +204,8 @@ def commit_ingestion_checkpoint(
     ]
     with _conn(db_path) as c:
         c.executemany(
-            "INSERT OR IGNORE INTO source_events(source,event_id,event_time,first_seen_at) "
-            "VALUES(?,?,?,?)",
+            "INSERT INTO source_events(source,event_id,event_time,first_seen_at) "
+            "VALUES(?,?,?,?) ON CONFLICT DO NOTHING",
             records,
         )
-        c.execute(
-            "INSERT INTO watermark(source,last_event_time) VALUES(?,?) "
-            "ON CONFLICT(source) DO UPDATE SET last_event_time="
-            "CASE WHEN julianday(watermark.last_event_time) IS NULL OR "
-            "julianday(excluded.last_event_time) > julianday(watermark.last_event_time) "
-            "THEN excluded.last_event_time ELSE watermark.last_event_time END",
-            (source, last_event_time),
-        )
+        c.execute(_WATERMARK_UPSERT, (source, _utc_iso(last_event_time)))

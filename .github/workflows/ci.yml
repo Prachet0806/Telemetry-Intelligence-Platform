@@ -8,6 +8,20 @@ on:
 jobs:
   test:
     runs-on: ubuntu-latest
+    services:
+      postgres:  # the PostgreSQL profile is tested on every push (tests/test_postgres.py)
+        image: postgres:16-alpine
+        env:
+          POSTGRES_USER: tip
+          POSTGRES_PASSWORD: tip
+          POSTGRES_DB: tip
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U tip -d tip"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
     steps:
       - uses: actions/checkout@v4
 
@@ -29,6 +43,8 @@ jobs:
 
       - name: Test suite
         run: pytest -q
+        env:
+          TIP_TEST_DB_URL: postgresql://tip:tip@localhost:5432/tip
 
       - name: Agent detection evaluation (regression gate)
         run: |

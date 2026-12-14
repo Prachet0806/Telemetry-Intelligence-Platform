@@ -32,6 +32,9 @@ PyJWT==2.11.0
 cryptography==46.0.3
 Authlib==1.9.11
 
+# PostgreSQL profile (AI_TELEMETRY_DB_URL); the binary extra bundles libpq
+psycopg[binary]==3.3.5
+
 # Drift KS-test (#8, optional — ml/drift.py falls back to empirical CDF distance)
 # Uncomment for exact scipy KS statistic:
 # scipy==1.14.1

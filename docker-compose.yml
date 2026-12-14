@@ -65,5 +65,24 @@ services:
       demo-seed:
         condition: service_completed_successfully
 
+  # Shared database for several instances: `docker compose --profile postgres up -d db`, then set
+  # AI_TELEMETRY_DB_URL=postgresql://tip:${POSTGRES_PASSWORD}@db:5432/tip in .env for the other services.
+  db:
+    profiles: [postgres]
+    image: postgres:16-alpine
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: tip
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-}  # required: the image refuses to start without it
+      POSTGRES_DB: tip
+    volumes:
+      - pg-data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD", "pg_isready", "-U", "tip", "-d", "tip"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+
 volumes:
   demo-data:
+  pg-data:

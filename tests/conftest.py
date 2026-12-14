@@ -72,3 +72,4 @@ def events_df() -> pd.DataFrame:
 def _isolated_database(tmp_path, monkeypatch):
     """No test may read or write the real data/history.db (watermarks, leases, findings)."""
     monkeypatch.setenv("AI_TELEMETRY_DB_PATH", str(tmp_path / "test-history.db"))
+    monkeypatch.delenv("AI_TELEMETRY_DB_URL", raising=False)  # PostgreSQL only where a test asks for it

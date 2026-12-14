@@ -19,7 +19,7 @@ if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
 from ingestion.agent_events import DEFAULT_EVENTS_PATH, log_files  # noqa: E402
-from reporting.db import connect_readonly, db_path  # noqa: E402
+from reporting.db import connect, connect_readonly, table_names  # noqa: E402
 
 # Agent tables pruned by their own time column. Bigrams and trusted tool hashes are
 # kept: they are the learned baseline, not history.
@@ -72,16 +72,12 @@ def main() -> int:
         pass
     hist_days = _days(cfg.get("history_days", 365), 365)
     cutoff = (datetime.now(timezone.utc) - timedelta(days=hist_days)).isoformat()
-    if connect_readonly() is not None:  # never create the database just to prune it
-        import sqlite3
-
-        with sqlite3.connect(str(db_path()), timeout=30.0) as c:
-            tables = {
-                row[0]
-                for row in c.execute(
-                    "SELECT name FROM sqlite_master WHERE type='table'"
-                )
-            }
+    probe = connect_readonly()  # never create the database just to prune it
+    if probe is not None:
+        probe.close()
+        conn = connect()
+        with conn as c:
+            tables = table_names(c)
             if "runs" in tables:
                 c.execute("DELETE FROM runs WHERE timestamp < ?", (cutoff,))
                 if "triage" in tables:
@@ -102,6 +98,7 @@ def main() -> int:
             for table, column in _AGENT_TABLES.items():
                 if table in tables:
                     c.execute(f"DELETE FROM {table} WHERE {column} < ?", (cutoff,))
+        conn.close()
     prune_agent_logs(Path(os.getenv("TIP_AGENT_EVENTS", str(DEFAULT_EVENTS_PATH))), cutoff[:10])
     # Keep the latest immutable snapshot; expire old snapshots and abandoned staging dirs.
     proc_days = _days(cfg.get("processed_days", 60), 60)
