@@ -258,7 +258,13 @@ def test_sso_without_mapped_group_grants_nothing_and_logged_out_clears_role():
 def test_home_page_offers_sso_only_when_auth_is_configured(monkeypatch):
     from streamlit.testing.v1 import AppTest
 
-    at = AppTest.from_file("dashboard/app.py", default_timeout=60)
+    from pathlib import Path
+
+    # Absolute: Streamlit 1.67 resolves relative paths against the calling file.
+    at = AppTest.from_file(
+        str(Path(__file__).resolve().parents[1] / "dashboard" / "app.py"),
+        default_timeout=60,
+    )
     at.secrets["auth"] = {
         "redirect_uri": "http://localhost:8501/oauth2callback",
         "cookie_secret": "x" * 32,

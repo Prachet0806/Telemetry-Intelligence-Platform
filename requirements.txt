@@ -3,18 +3,18 @@
 # against (see run_metadata in metrics.json). Keep in sync with your venv.
 pandas==2.3.3
 numpy==2.2.6
-pyarrow==22.0.0
+pyarrow==23.0.1
 
 # Machine Learning
 scikit-learn==1.7.1
 joblib==1.5.1
 
 # Dashboard / UI
-streamlit==1.53.0
+streamlit==1.67.0
 
 # Configuration & utilities
 pyyaml==6.0.2
-python-dotenv==1.2.1
+python-dotenv==1.2.4
 
 # GenAI (Gemini narratives & explanations)
 google-genai==1.58.0
@@ -23,13 +23,16 @@ google-genai==1.58.0
 boto3==1.42.16
 
 # Delivery & ops (#16, #2, #12-export)
-fastapi==0.115.0
+fastapi==0.168.1
+# Pinned directly: both arrive indirectly (FastAPI, Streamlit/ReportLab) and had known vulnerabilities
+starlette==1.10.0
+pillow==13.0.0
 uvicorn==0.30.0
 reportlab==4.2.0
 
 # Identity: OIDC tokens for the API, SSO login for the dashboard (st.login needs Authlib)
-PyJWT==2.11.0
-cryptography==46.0.3
+PyJWT==2.15.1
+cryptography==50.0.0
 Authlib==1.9.11
 
 # PostgreSQL profile (AI_TELEMETRY_DB_URL); the binary extra bundles libpq

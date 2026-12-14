@@ -52,8 +52,8 @@ jobs:
       - name: Static security analysis
         run: bandit -q -r api common dashboard decision detection ingestion ml processing reporting scripts scenarios demo -ll
 
-      - name: Dependency vulnerabilities (reported, not yet blocking)
-        run: pip-audit -r requirements.txt || echo "::warning::pip-audit found vulnerable pinned dependencies; see this step's log"
+      - name: Dependency vulnerabilities
+        run: pip-audit -r requirements.txt
 
       - name: Config validation gate
         run: python -m decision.config_validation
