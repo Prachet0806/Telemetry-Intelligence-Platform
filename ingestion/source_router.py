@@ -35,6 +35,7 @@ from typing import Any
 import pandas as pd
 import yaml
 
+from common.env import is_development
 from ingestion.cloudwatch_connector import (
     fetch_cloudwatch_events,
     is_cloudwatch_available,
@@ -347,7 +348,7 @@ def load_telemetry_auto(
             cw_events, "normalization_skipped", 0
         )
     else:
-        if os.getenv("APP_ENV", "development").lower() == "production" and cfg.get(
+        if not is_development() and cfg.get(
             "enabled", True
         ):
             raise RuntimeError(
@@ -358,7 +359,7 @@ def load_telemetry_auto(
         logger.info("[SOURCE] Using local fallback data.")
 
         if not Path(raw_path).exists():
-            if dry_run or os.getenv("APP_ENV", "development").lower() == "production":
+            if dry_run or not is_development():
                 raise FileNotFoundError(
                     f"Run requires existing local telemetry; missing: {raw_path}"
                 )
@@ -389,7 +390,7 @@ def load_telemetry_auto(
         try:
             df, stats = load_telemetry(raw_path, rejected_path=reject_output)
         except (FileNotFoundError, ValueError) as exc:
-            if dry_run or os.getenv("APP_ENV", "development").lower() == "production":
+            if dry_run or not is_development():
                 raise ValueError(
                     f"Run cannot replace unreadable local telemetry with mock data: {exc}"
                 ) from exc

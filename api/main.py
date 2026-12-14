@@ -10,6 +10,7 @@ import os
 from functools import lru_cache
 from pathlib import Path
 
+from common.env import is_development
 from fastapi import Depends, FastAPI, HTTPException, Query, Response
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 
@@ -81,7 +82,7 @@ def _require_api_key(token: str) -> None:
     expected = os.getenv("API_KEY", "").strip()
     if not expected:
         # Fail closed: an unset or unknown APP_ENV is treated as production.
-        if os.getenv("APP_ENV", "").strip().lower() != "development":
+        if not is_development():
             raise HTTPException(503, "API is not configured with an API key")
         return
     if not hmac.compare_digest(token, expected):

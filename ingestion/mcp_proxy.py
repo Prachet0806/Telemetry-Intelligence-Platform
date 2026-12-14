@@ -202,6 +202,12 @@ class Observer:
             evidence={"arguments_sha256": call["arguments_sha256"], "result_sha256": result_hash},
         )
 
+    def forget(self, line: bytes) -> None:
+        """Drop pending requests from a line that could not be forwarded."""
+        with self._lock:
+            for msg in self._messages(line):
+                self._pending.pop(msg.get("id"), None)
+
     def close(self) -> None:
         """Record calls the server never answered (crash, kill, client hang-up)."""
         with self._lock:
@@ -217,15 +223,22 @@ class Observer:
             print(f"[tip-mcp-proxy] observe error: {type(exc).__name__}: {exc}", file=sys.stderr)
 
 
-def _pump(src: IO[bytes], dst: IO[bytes], observe, on_eof) -> None:
+def _pump(src: IO[bytes], dst: IO[bytes], observe, on_eof, observe_first: bool = False, on_fail=None) -> None:
+    """Relay lines unchanged. ``observe_first``: register a request before forwarding it, so a
+    server that answers instantly can never reply before the proxy knows the request."""
     try:
         for line in iter(src.readline, b""):
+            if observe_first:
+                observe(line)
             try:
                 dst.write(line)
                 dst.flush()
             except (BrokenPipeError, OSError, ValueError):
+                if on_fail:
+                    on_fail(line)  # never delivered: not a no_response from the server
                 break
-            observe(line)
+            if not observe_first:
+                observe(line)
     finally:
         on_eof()
 
@@ -241,7 +254,8 @@ def run_proxy(cmd: list[str], observer: Observer, stdin: IO[bytes], stdout: IO[b
 
     upstream = threading.Thread(
         target=_pump,
-        args=(stdin, child.stdin, lambda b: observer._safe(observer.client_line, b), close_child_stdin),
+        args=(stdin, child.stdin, lambda b: observer._safe(observer.client_line, b), close_child_stdin,
+              True, lambda b: observer._safe(observer.forget, b)),
         daemon=True,
     )
     upstream.start()

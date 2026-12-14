@@ -9,6 +9,8 @@ from pathlib import Path
 
 import yaml
 
+from common.env import is_development as _dev_mode  # one rule for every module
+
 _ROOT = Path(__file__).resolve().parents[1]
 
 
@@ -24,9 +26,6 @@ def load_roles() -> dict:
         return {}
 
 
-def _dev_mode() -> bool:
-    """Dev conveniences need an explicit APP_ENV=development; unset means production."""
-    return os.getenv("APP_ENV", "").strip().lower() == "development"
 
 
 _DEV_DEFAULTS = {

@@ -36,7 +36,7 @@ jobs:
           pip install -r requirements-dev.txt
 
       - name: Syntax check (compileall)
-        run: python -m compileall -q api ingestion processing ml decision reporting explainability dashboard scripts tests demo detection scenarios
+        run: python -m compileall -q api ingestion processing ml decision reporting explainability dashboard scripts tests demo detection scenarios common
 
       - name: Config validation gate
         run: python -m decision.config_validation
@@ -61,6 +61,8 @@ jobs:
 
       - name: Pipeline smoke run
         run: python scripts/run_pipeline.py --offline --dry-run --skip-alerts
+        env:
+          APP_ENV: development  # offline means no CloudWatch; only development may use local data
 
       - name: Docker build
         run: docker build -t decision-intelligence:ci .
