@@ -26,7 +26,7 @@ from pathlib import Path
 from typing import Any
 
 SCHEMA_VERSION = "agent-1.0"
-EVENT_TYPES = {"mcp.tools.listed", "agent.tool.invoked", "trace.span"}
+EVENT_TYPES = {"mcp.tools.listed", "agent.tool.invoked", "trace.span", "proxy.message.oversize"}
 SOURCE_TYPES = {"mcp_proxy", "otel"}
 SPAN_CATEGORIES = {"model_call", "cloud_api", "tool_call", "other"}
 OUTCOME_STATUSES = {"success", "tool_error", "rpc_error", "no_response"}
@@ -44,6 +44,25 @@ def sha256_json(value: Any) -> str:
     """SHA-256 of canonical JSON (sorted keys, no whitespace)."""
     canonical = json.dumps(value, sort_keys=True, separators=(",", ":"), default=str)
     return hashlib.sha256(canonical.encode("utf-8")).hexdigest()
+
+
+def evidence_digest(value: Any) -> tuple[str, str]:
+    """(digest, method) for call arguments and results.
+
+    Plain SHA-256 of a low-entropy value (a customer id) can be reversed by guessing, so
+    with ``TIP_EVIDENCE_KEY`` set the digest is HMAC-SHA256 under that key. The method
+    names the key id (``TIP_EVIDENCE_KEY_ID``): rotate by setting a new key and id; older
+    events keep the id they were made with. Tool definitions stay plain SHA-256: they are
+    public, and pins must be computable without the key.
+    """
+    import hmac
+
+    canonical = json.dumps(value, sort_keys=True, separators=(",", ":"), default=str).encode("utf-8")
+    key = os.getenv("TIP_EVIDENCE_KEY", "")
+    if key:
+        return (hmac.new(key.encode("utf-8"), canonical, hashlib.sha256).hexdigest(),
+                f"hmac-sha256:{os.getenv('TIP_EVIDENCE_KEY_ID', 'k1')}")
+    return hashlib.sha256(canonical).hexdigest(), "sha256"
 
 
 def make_event(
@@ -149,7 +168,11 @@ def validate_agent_event(event: dict) -> dict:
              "execution.correlation must be 'execution' or 'session'")
     _hex(event["execution"].get("parent_span_id"), 16, "execution.parent_span_id", optional=True)
 
-    if etype == "trace.span":
+    if etype == "proxy.message.oversize":
+        msg = event.get("message")
+        _require(isinstance(msg, dict) and msg.get("direction") in ("client", "server"), "bad message.direction")
+        _require(isinstance(msg.get("bytes"), int) and isinstance(msg.get("limit"), int), "bad message size")
+    elif etype == "trace.span":
         span = event.get("span")
         _require(isinstance(span, dict), "missing span")
         _hex(span.get("trace_id"), 32, "span.trace_id")
@@ -180,6 +203,9 @@ def validate_agent_event(event: dict) -> dict:
         _require(isinstance(evidence, dict), "missing evidence")
         _hash(evidence.get("arguments_sha256"), "evidence.arguments_sha256")
         _hash(evidence.get("result_sha256"), "evidence.result_sha256")
+        method = evidence.get("digest", "sha256")
+        _require(method == "sha256" or (isinstance(method, str) and method.startswith("hmac-sha256:")),
+                 "evidence.digest must be 'sha256' or 'hmac-sha256:<key id>'")
     return event
 
 
@@ -236,8 +262,69 @@ class EventLog:
     def append(self, event: dict) -> None:
         line = json.dumps(validate_agent_event(event), separators=(",", ":")) + "\n"
         target = self.target()
-        with self._lock, _process_lock(target.with_suffix(".lock")), open(target, "a", encoding="utf-8") as f:
-            f.write(line)
+        chain = target.with_suffix(".chain")
+        data = line.encode("utf-8")
+        with self._lock, _process_lock(target.with_suffix(".lock")):
+            link = _chain_link(_last_link(chain), data)
+            # Binary: text mode on Windows would write \r\n, and the file would no longer be the bytes hashed.
+            with open(target, "ab") as f:
+                f.write(data)
+            with open(chain, "ab") as f:
+                f.write(link.encode("ascii") + b"\n")
+
+
+# -- tamper evidence ------------------------------------------------------------------
+
+_GENESIS = "0" * 64
+
+
+def _chain_link(prev: str, line: bytes) -> str:
+    """Hash over the previous link and this exact line; keyed when TIP_LOG_KEY is set,
+    so whoever can edit the log cannot also recompute a valid chain."""
+    import hmac
+
+    key = os.getenv("TIP_LOG_KEY", "")
+    data = prev.encode("ascii") + line
+    return hmac.new(key.encode("utf-8"), data, hashlib.sha256).hexdigest() if key else hashlib.sha256(data).hexdigest()
+
+
+def _last_link(chain: Path) -> str:
+    try:
+        with open(chain, "rb") as f:
+            f.seek(0, os.SEEK_END)
+            if f.tell() < 65:
+                return _GENESIS
+            f.seek(-65, os.SEEK_END)  # every link is 64 hex characters and a newline
+            return f.read(64).decode("ascii")
+    except FileNotFoundError:
+        return _GENESIS
+
+
+def verify_log(path: str | Path = DEFAULT_EVENTS_PATH) -> list[str]:
+    """Problems found by recomputing every file's hash chain; empty means intact.
+
+    Reports edited, inserted or removed lines (the first broken link), truncation of
+    either file, and log files with no chain at all.
+    """
+    problems = []
+    for file in log_files(path):
+        chain = file.with_suffix(".chain")
+        lines = file.read_bytes().splitlines(keepends=True)
+        if not chain.exists():
+            if lines:
+                problems.append(f"{file.name}: no hash chain")
+            continue
+        links = chain.read_text(encoding="ascii").split()
+        prev = _GENESIS
+        for n, line in enumerate(lines, 1):
+            prev = _chain_link(prev, line)
+            if n > len(links) or links[n - 1] != prev:
+                problems.append(f"{file.name}: line {n} does not match its hash chain (edited, inserted or removed)")
+                break
+        else:
+            if len(links) != len(lines):
+                problems.append(f"{file.name}: chain has {len(links)} links for {len(lines)} lines (truncated)")
+    return problems
 
 
 def log_files(path: str | Path = DEFAULT_EVENTS_PATH) -> list[Path]:
@@ -264,3 +351,15 @@ def load_agent_events(path: str | Path = DEFAULT_EVENTS_PATH) -> tuple[list[dict
                 except (ValueError, TypeError) as exc:
                     rejected.append({"file": file.name, "line": lineno, "reason": str(exc)})
     return valid, rejected
+
+
+if __name__ == "__main__":
+    import sys
+
+    target = sys.argv[2] if len(sys.argv) > 2 else str(DEFAULT_EVENTS_PATH)
+    if sys.argv[1:2] != ["verify"]:
+        print("usage: python -m ingestion.agent_events verify [log path]", file=sys.stderr)
+        sys.exit(2)
+    found = verify_log(target)
+    print("\n".join(found) if found else f"[INTEGRITY] {target}: every hash chain verifies")
+    sys.exit(1 if found else 0)

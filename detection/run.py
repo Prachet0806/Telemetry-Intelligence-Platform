@@ -19,7 +19,7 @@ from detection.blueprints import BLUEPRINT_DIR, TOOL_CLASSES_PATH, load_blueprin
 from detection.detectors import DETECTORS, Context, baseline_updates
 from detection.incidents import alert_brief, correlate, incident_detail, mark_alerted
 from detection.store import DetectionStore
-from ingestion.agent_events import DEFAULT_EVENTS_PATH, load_agent_events
+from ingestion.agent_events import DEFAULT_EVENTS_PATH, load_agent_events, verify_log
 
 THRESHOLDS_PATH = Path(__file__).resolve().parents[1] / "config" / "agent_detection.yaml"
 
@@ -70,6 +70,7 @@ def run_detection(
     blueprints = load_blueprints(blueprint_dir)
     tool_classes = load_tool_classes(tool_classes_path)
     events, rejected = load_agent_events(log_path)
+    integrity = verify_log(log_path)  # tampering is reported on every run, never silently absorbed
     store = DetectionStore(db)
     try:
         fresh = store.unprocessed([e["event_id"] for e in events])
@@ -94,6 +95,7 @@ def run_detection(
         "events_total": len(events),
         "events_new": len(new),
         "rejected_lines": len(rejected),
+        "integrity_problems": integrity,
         "findings": len(findings),
         "by_rule": dict(Counter(f.rule_id for f in findings)),
         "incidents_escalated": len(escalated),
@@ -144,6 +146,8 @@ def main(argv: list[str] | None = None) -> int:
     print(f"[DETECT] {s['events_new']} new of {s['events_total']} events; "
           f"{s['findings']} finding(s) {s['by_rule']}; "
           f"{s['incidents_escalated']} incident(s) new or escalated, {s['alerts_queued']} alert(s) queued")
+    for problem in s["integrity_problems"]:
+        print(f"[INTEGRITY] {problem}")
     if s["rejected_lines"]:
         print(f"[WARN] {s['rejected_lines']} malformed log line(s) rejected; see load_agent_events")
     return 0

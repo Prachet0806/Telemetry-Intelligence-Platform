@@ -48,6 +48,7 @@ from typing import IO, Any, Callable
 from ingestion.agent_events import (
     DEFAULT_EVENTS_PATH,
     EventLog,
+    evidence_digest,
     make_event,
     now_iso,
     parse_traceparent,
@@ -143,7 +144,7 @@ class Observer:
                 self._pending[rid] = {
                     "method": method,
                     "tool_name": params.get("name"),
-                    "arguments_sha256": sha256_json(params.get("arguments") or {}),
+                    "arguments": evidence_digest(params.get("arguments") or {}),
                     "execution_id": str(execution_id),
                     "correlation": "session" if execution_id == self.session_id else "execution",
                     "trace": trace,
@@ -200,7 +201,7 @@ class Observer:
         else:
             result = msg.get("result")
             status = "tool_error" if isinstance(result, dict) and result.get("isError") else "success"
-            result_hash = sha256_json(result)
+            result_hash = evidence_digest(result)[0]
         if msg is not None:
             duration = round((time.perf_counter() - call["started"]) * 1000, 2)
         self._emit(
@@ -215,8 +216,16 @@ class Observer:
                 "tool_name": call["tool_name"] or "<missing>",
             },
             outcome={"status": status, "duration_ms": duration, "error_code": error_code},
-            evidence={"arguments_sha256": call["arguments_sha256"], "result_sha256": result_hash},
+            evidence={"arguments_sha256": call["arguments"][0], "result_sha256": result_hash,
+                      "digest": call["arguments"][1]},
         )
+
+    def oversize(self, direction: str, size: int, limit: int) -> None:
+        """A message larger than the limit was relayed unchanged but not parsed or hashed."""
+        print(f"[tip-mcp-proxy] {direction} message of {size} bytes exceeds --max-message-bytes {limit}; "
+              "relayed unchanged, not observed", file=sys.stderr)
+        self._emit("proxy.message.oversize", event_time=self.clock(), execution_id=self.session_id,
+                   message={"direction": direction, "bytes": int(size), "limit": int(limit)})
 
     def forget(self, line: bytes) -> None:
         """Drop pending requests from a line that could not be forwarded."""
@@ -239,11 +248,35 @@ class Observer:
             print(f"[tip-mcp-proxy] observe error: {type(exc).__name__}: {exc}", file=sys.stderr)
 
 
-def _pump(src: IO[bytes], dst: IO[bytes], observe, on_eof, observe_first: bool = False, on_fail=None) -> None:
+DEFAULT_MAX_MESSAGE_BYTES = 16 * 1024 * 1024
+
+
+def _pump(src: IO[bytes], dst: IO[bytes], observe, on_eof, observe_first: bool = False, on_fail=None,
+          max_bytes: int | None = None, on_oversize=None) -> None:
     """Relay lines unchanged. ``observe_first``: register a request before forwarding it, so a
-    server that answers instantly can never reply before the proxy knows the request."""
+    server that answers instantly can never reply before the proxy knows the request.
+
+    A line longer than ``max_bytes`` is still relayed byte for byte, in bounded chunks, so
+    memory stays flat and the protocol stream is never corrupted; it is just not observed.
+    """
+    read = (lambda: src.readline(max_bytes + 1)) if max_bytes else src.readline
     try:
-        for line in iter(src.readline, b""):
+        for line in iter(read, b""):
+            if max_bytes and len(line) > max_bytes and not line.endswith(b"\n"):
+                size, chunk = 0, line
+                try:
+                    while chunk:
+                        dst.write(chunk)
+                        dst.flush()
+                        size += len(chunk)
+                        if chunk.endswith(b"\n"):
+                            break
+                        chunk = read()
+                except (BrokenPipeError, OSError, ValueError):
+                    break
+                if on_oversize:
+                    on_oversize(size)
+                continue
             if observe_first:
                 observe(line)
             try:
@@ -259,7 +292,8 @@ def _pump(src: IO[bytes], dst: IO[bytes], observe, on_eof, observe_first: bool =
         on_eof()
 
 
-def run_proxy(cmd: list[str], observer: Observer, stdin: IO[bytes], stdout: IO[bytes]) -> int:
+def run_proxy(cmd: list[str], observer: Observer, stdin: IO[bytes], stdout: IO[bytes],
+              max_bytes: int = DEFAULT_MAX_MESSAGE_BYTES) -> int:
     child = subprocess.Popen(cmd, stdin=subprocess.PIPE, stdout=subprocess.PIPE, bufsize=0)
 
     def close_child_stdin():
@@ -271,11 +305,13 @@ def run_proxy(cmd: list[str], observer: Observer, stdin: IO[bytes], stdout: IO[b
     upstream = threading.Thread(
         target=_pump,
         args=(stdin, child.stdin, lambda b: observer._safe(observer.client_line, b), close_child_stdin,
-              True, lambda b: observer._safe(observer.forget, b)),
+              True, lambda b: observer._safe(observer.forget, b), max_bytes,
+              lambda n: observer._safe(observer.oversize, "client", n, max_bytes)),
         daemon=True,
     )
     upstream.start()
-    _pump(child.stdout, stdout, lambda b: observer._safe(observer.server_line, b), lambda: None)
+    _pump(child.stdout, stdout, lambda b: observer._safe(observer.server_line, b), lambda: None,
+          max_bytes=max_bytes, on_oversize=lambda n: observer._safe(observer.oversize, "server", n, max_bytes))
     code = child.wait()
     observer.close()
     return code
@@ -297,7 +333,7 @@ class _NoRedirect(urllib.request.HTTPRedirectHandler):
 _opener = urllib.request.build_opener(_NoRedirect)
 
 
-def http_handler(upstream: str, observer: Observer):
+def http_handler(upstream: str, observer: Observer, max_bytes: int = DEFAULT_MAX_MESSAGE_BYTES):
     """A request handler that relays to ``upstream`` and feeds ``observer``."""
 
     class Handler(BaseHTTPRequestHandler):
@@ -309,7 +345,12 @@ def http_handler(upstream: str, observer: Observer):
         def _relay(self, method: str) -> None:
             body = None
             if method == "POST":
-                body = self.rfile.read(int(self.headers.get("Content-Length") or 0))
+                length = int(self.headers.get("Content-Length") or 0)
+                if length > max_bytes:  # a request body must be read whole to forward it: refuse, don't buffer
+                    observer._safe(observer.oversize, "client", length, max_bytes)
+                    self.send_error(413, f"MCP message of {length} bytes exceeds the proxy limit of {max_bytes}")
+                    return
+                body = self.rfile.read(length)
                 observer._safe(observer.client_line, body, self.headers.get("traceparent"))
             req = urllib.request.Request(
                 upstream, data=body, method=method,
@@ -331,13 +372,21 @@ def http_handler(upstream: str, observer: Observer):
                 if (resp.headers.get("Content-Type") or "").startswith("text/event-stream"):
                     self._stream_events(resp)
                 else:
-                    payload = resp.read()
+                    payload = resp.read(max_bytes + 1)
                     self.wfile.write(payload)
-                    observer._safe(observer.server_line, payload)
+                    if len(payload) <= max_bytes:
+                        observer._safe(observer.server_line, payload)
+                    else:  # relay the rest in chunks, unparsed
+                        size = len(payload)
+                        for chunk in iter(lambda: resp.read(65536), b""):
+                            self.wfile.write(chunk)
+                            size += len(chunk)
+                        observer._safe(observer.oversize, "server", size, max_bytes)
 
         def _stream_events(self, resp) -> None:
             """Relay each SSE line as it arrives; observe each event's data when it completes."""
             data: list[bytes] = []
+            size = 0
             for line in iter(resp.readline, b""):
                 try:
                     self.wfile.write(line)
@@ -346,10 +395,17 @@ def http_handler(upstream: str, observer: Observer):
                     break  # client went away
                 stripped = line.rstrip(b"\r\n")
                 if stripped.startswith(b"data:"):
-                    data.append(stripped[5:].lstrip(b" "))
-                elif not stripped and data:
-                    observer._safe(observer.server_line, b"\n".join(data))
-                    data = []
+                    size += len(stripped)
+                    if size <= max_bytes:
+                        data.append(stripped[5:].lstrip(b" "))
+                    elif data:  # stop holding an oversize event; keep relaying it
+                        data = []
+                elif not stripped:
+                    if size > max_bytes:
+                        observer._safe(observer.oversize, "server", size, max_bytes)
+                    elif data:
+                        observer._safe(observer.server_line, b"\n".join(data))
+                    data, size = [], 0
 
         def do_POST(self):
             self._relay("POST")
@@ -363,9 +419,10 @@ def http_handler(upstream: str, observer: Observer):
     return Handler
 
 
-def serve_http(upstream: str, observer: Observer, host: str = "127.0.0.1", port: int = 8765) -> ThreadingHTTPServer:
+def serve_http(upstream: str, observer: Observer, host: str = "127.0.0.1", port: int = 8765,
+               max_bytes: int = DEFAULT_MAX_MESSAGE_BYTES) -> ThreadingHTTPServer:
     """Start relaying; the caller runs ``serve_forever()`` (or a thread) and ``shutdown()``."""
-    return ThreadingHTTPServer((host, port), http_handler(upstream, observer))
+    return ThreadingHTTPServer((host, port), http_handler(upstream, observer, max_bytes))
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -380,6 +437,9 @@ def main(argv: list[str] | None = None) -> int:
                    help="Agent-host session id shared by this agent's proxies (set by the launcher, not the model)")
     p.add_argument("--http-upstream", help="MCP server URL (Streamable HTTP); instead of a command after --")
     p.add_argument("--listen", default="127.0.0.1:8765", help="host:port to serve on in HTTP mode")
+    p.add_argument("--max-message-bytes", type=int,
+                   default=int(os.getenv("TIP_MAX_MESSAGE_BYTES", DEFAULT_MAX_MESSAGE_BYTES)),
+                   help="Larger messages are relayed unchanged but not parsed (default 16 MiB)")
     args = p.parse_args(own)
     if bool(cmd) == bool(args.http_upstream):
         print("usage: python -m ingestion.mcp_proxy [options] -- <server command>\n"
@@ -390,9 +450,9 @@ def main(argv: list[str] | None = None) -> int:
     observer = Observer(EventLog(args.log), server_id=args.server_id, agent_id=args.agent_id,
                         host_session=args.host_session)
     if cmd:
-        return run_proxy(cmd, observer, sys.stdin.buffer, sys.stdout.buffer)
+        return run_proxy(cmd, observer, sys.stdin.buffer, sys.stdout.buffer, args.max_message_bytes)
     host, _, port = args.listen.rpartition(":")
-    server = serve_http(args.http_upstream, observer, host or "127.0.0.1", int(port))
+    server = serve_http(args.http_upstream, observer, host or "127.0.0.1", int(port), args.max_message_bytes)
     print(f"[tip-mcp-proxy] {args.listen} -> {args.http_upstream}", file=sys.stderr)
     try:
         server.serve_forever()
