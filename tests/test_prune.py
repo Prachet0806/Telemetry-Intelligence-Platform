@@ -36,3 +36,22 @@ def test_prune_never_creates_a_missing_db(tmp_path, monkeypatch):
     monkeypatch.setattr(prune, "ROOT", tmp_path)
     assert prune.main() == 0
     assert not (tmp_path / "none.db").exists()
+
+
+def test_raw_retention_keeps_the_live_cache(tmp_path):
+    """Review P2-08: raw_days is honoured; the current cache is never removed."""
+    import os
+    import time
+
+    raw = tmp_path / "raw"
+    raw.mkdir()
+    old = time.time() - 200 * 86400
+    for name in ("telemetry_logs.json", "telemetry_logs.meta.json", "export-2025.json", "x.tmp"):
+        (raw / name).write_text("{}", encoding="utf-8")
+        os.utime(raw / name, (old, old))
+    (raw / "fresh.json").write_text("{}", encoding="utf-8")
+    (raw / "subdir").mkdir()
+    assert prune.prune_raw(raw, 90) == 2
+    assert sorted(p.name for p in raw.iterdir()) == ["fresh.json", "subdir", "telemetry_logs.json",
+                                                     "telemetry_logs.meta.json"]
+    assert prune.prune_raw(tmp_path / "missing", 90) == 0

@@ -108,3 +108,35 @@ def test_checkpoint_advances_past_rejected_events(tmp_path, monkeypatch):
     assert rp._persist("r1", {"Severity": "Low"}, metrics, payload, [], df, stats) is None
     assert get_watermark("cloudwatch").startswith("2026-12-01T11:00:00")
     assert processed_event_ids("cloudwatch", ["e1", "e2"]) == {"e1", "e2"}
+
+
+def test_lease_heartbeat_keeps_a_long_run_exclusive(monkeypatch):
+    """Review P2-07: a run longer than the TTL keeps its lease, because it renews it."""
+    import time
+
+    from reporting.history_store import acquire_lease
+
+    monkeypatch.setattr(rp, "LEASE_TTL_SECONDS", 0.3)
+    monkeypatch.setattr(rp, "LEASE_RENEW_SECONDS", 0.05)
+    competitor = []
+
+    def long_run(args):
+        time.sleep(0.8)  # well past the TTL: without renewal the lease would have expired
+        competitor.append(acquire_lease(rp.LEASE_NAME, "competitor", 60))
+        return 0
+
+    monkeypatch.setattr(rp, "_run", long_run)
+    assert rp.main(["--offline"]) == 0
+    assert competitor == [False] and not rp._LEASE_LOST.is_set()
+    assert acquire_lease(rp.LEASE_NAME, "next", 60)  # released afterwards
+
+
+def test_publication_refused_after_lease_loss(monkeypatch, tmp_path):
+    rp._LEASE_LOST.set()
+    try:
+        monkeypatch.setattr(rp, "_LEASE_LOST", rp._LEASE_LOST)
+        monkeypatch.setenv("APP_ENV", "development")
+        assert rp._run(rp._parse_args(["--offline", "--skip-alerts", "--output-dir", str(tmp_path)])) == 1
+        assert not (tmp_path / "latest.json").exists()
+    finally:
+        rp._LEASE_LOST.clear()

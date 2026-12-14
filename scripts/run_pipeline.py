@@ -6,6 +6,7 @@ import logging
 import os
 import subprocess
 import sys
+import threading
 import time
 from datetime import datetime, timezone
 from pathlib import Path
@@ -585,7 +586,9 @@ def _analyse(df, args, ingest_stats, out_dir, features_path, sup_model_path, uns
 
 
 LEASE_NAME = "pipeline"
-LEASE_TTL_SECONDS = 3600  # a crashed run blocks the next ones for at most this long
+LEASE_TTL_SECONDS = 900  # a crashed run blocks the next ones for at most this long
+LEASE_RENEW_SECONDS = 300  # a live run renews well before expiry, however long it takes
+_LEASE_LOST = threading.Event()
 EXIT_BUSY = 75  # EX_TEMPFAIL: another run holds the lease; try again later
 
 
@@ -606,10 +609,28 @@ def main(argv: list[str] | None = None) -> int:
             f"(Its lease expires at {lease_expiry(LEASE_NAME)}.)"
         )
         return EXIT_BUSY
+    _LEASE_LOST.clear()
+    stop = threading.Event()
+
+    def heartbeat():
+        while not stop.wait(LEASE_RENEW_SECONDS):
+            try:
+                renewed = acquire_lease(LEASE_NAME, holder, LEASE_TTL_SECONDS)
+            except Exception:  # database unavailable: cannot prove we still hold it
+                renewed = False
+            if not renewed:
+                print("[ERROR] Lost the pipeline lease; this run will not publish anything.")
+                _LEASE_LOST.set()
+                return
+
+    beat = threading.Thread(target=heartbeat, daemon=True)
+    beat.start()
     try:
         return _run(args)
     finally:
-        release_lease(LEASE_NAME, holder)
+        stop.set()
+        beat.join(timeout=5)
+        release_lease(LEASE_NAME, holder)  # no-op if another holder took over
 
 
 def _run(args) -> int:
@@ -781,6 +802,10 @@ def _run(args) -> int:
             )
             _atomic_json_dump(staging_dir / "manifest.json", manifest)
             from reporting.run_store import publish_run
+
+            if _LEASE_LOST.is_set():  # another run may be processing the same events now
+                print("[ERROR] Pipeline lease lost before publication; nothing was published.")
+                return 1
 
             publish_run(
                 staging_dir,

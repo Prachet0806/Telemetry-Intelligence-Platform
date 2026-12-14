@@ -42,6 +42,33 @@ def _days(value, default: int) -> int:
     return days if days > 0 else default
 
 
+# The live cache and its metadata are the current input, however old their timestamps.
+_RAW_KEEP = {"telemetry_logs.json", "telemetry_logs.meta.json"}
+
+
+def prune_raw(raw_dir: Path, days: int, now: float | None = None) -> int:
+    """Delete raw telemetry files (exports, old copies, stale temp files) older than ``days``.
+
+    The current cache is never removed; directories and links are left alone; a file that
+    vanishes mid-run (another process cleaning up) is not an error.
+    """
+    if not raw_dir.is_dir():
+        return 0
+    cutoff = (now or time.time()) - days * 86400
+    removed = 0
+    for path in raw_dir.iterdir():
+        try:
+            if path.name in _RAW_KEEP or path.is_symlink() or not path.is_file() or path.stat().st_mtime >= cutoff:
+                continue
+            path.unlink(missing_ok=True)
+            removed += 1
+        except OSError as exc:
+            print(f"[RETENTION] could not remove raw file {path.name}: {exc}")
+    if removed:
+        print(f"[RETENTION] removed {removed} raw file(s) older than {days} days")
+    return removed
+
+
 def prune_agent_logs(path: Path, cutoff_day: str) -> int:
     """Delete daily agent-event files older than the cutoff day (YYYY-MM-DD).
 
@@ -54,6 +81,7 @@ def prune_agent_logs(path: Path, cutoff_day: str) -> int:
         if f.parent == path and re.fullmatch(r"\d{4}-\d{2}-\d{2}", f.stem) and f.stem < cutoff_day:
             f.unlink(missing_ok=True)
             f.with_suffix(".lock").unlink(missing_ok=True)
+            f.with_suffix(".chain").unlink(missing_ok=True)
             removed += 1
     if removed:
         print(f"[RETENTION] removed {removed} agent event file(s) before {cutoff_day}")
@@ -102,6 +130,7 @@ def main() -> int:
         conn.close()
     prune_agent_logs(Path(os.getenv("TIP_AGENT_EVENTS", str(DEFAULT_EVENTS_PATH))), cutoff[:10])
     # Keep the latest immutable snapshot; expire old snapshots and abandoned staging dirs.
+    prune_raw(ROOT / "data" / "raw", _days(cfg.get("raw_days", 90), 90))
     proc_days = _days(cfg.get("processed_days", 60), 60)
     now = time.time()
     processed = ROOT / "data" / "processed"
