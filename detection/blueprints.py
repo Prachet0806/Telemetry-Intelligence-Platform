@@ -39,8 +39,12 @@ class BlueprintVersion:
     effective_from: datetime
     delegation_expires: datetime | None
     revoked_at: datetime | None
-    approved_tools: dict = field(default_factory=dict)  # server_id -> frozenset(tool names)
-    tool_hashes: dict = field(default_factory=dict)  # server_id -> {tool: approved definition sha256}
+    approved_tools: dict = field(
+        default_factory=dict
+    )  # server_id -> frozenset(tool names)
+    tool_hashes: dict = field(
+        default_factory=dict
+    )  # server_id -> {tool: approved definition sha256}
     approved_by: str = ""  # who approved the pinned definitions (governance provenance)
 
     def allows(self, server_id: str, tool: str) -> bool:
@@ -59,7 +63,9 @@ def _bp_time(value, field: str, src: str) -> datetime | None:
     if value is None:
         return None
     if not isinstance(value, str):
-        raise ValueError(f"{src}: {field} must be a quoted ISO-8601 string with a timezone, e.g. \"2026-01-01T00:00:00Z\"")
+        raise ValueError(
+            f'{src}: {field} must be a quoted ISO-8601 string with a timezone, e.g. "2026-01-01T00:00:00Z"'
+        )
     try:
         return parse_time(value)
     except ValueError as exc:
@@ -78,20 +84,34 @@ def _version(agent_id: str, owner: str, raw: dict, src: str) -> BlueprintVersion
             raise ValueError(f"{src}: version is missing {key!r}")
     tools = raw["approved_tools"]
     if not isinstance(tools, dict) or not all(
-        _names(s) and isinstance(v, list) and all(_names(t) for t in v) for s, v in tools.items()
+        _names(s) and isinstance(v, list) and all(_names(t) for t in v)
+        for s, v in tools.items()
     ):
-        raise ValueError(f"{src}: approved_tools must map non-empty server ids to lists of non-empty tool names")
+        raise ValueError(
+            f"{src}: approved_tools must map non-empty server ids to lists of non-empty tool names"
+        )
     pins = raw.get("tool_hashes") or {}
     if not isinstance(pins, dict) or not all(
         isinstance(tools_, dict)
-        and all(isinstance(t, str) and isinstance(h, str) and re.fullmatch(r"[0-9a-f]{64}", h) for t, h in tools_.items())
+        and all(
+            isinstance(t, str)
+            and isinstance(h, str)
+            and re.fullmatch(r"[0-9a-f]{64}", h)
+            for t, h in tools_.items()
+        )
         for tools_ in pins.values()
     ):
-        raise ValueError(f"{src}: tool_hashes must map server ids to {{tool: 64-hex sha256}} "
-                         "(generate with python -m detection.pin_tools)")
+        raise ValueError(
+            f"{src}: tool_hashes must map server ids to {{tool: 64-hex sha256}} "
+            "(generate with python -m detection.pin_tools)"
+        )
     approval = raw.get("approval")
-    if pins and not (isinstance(approval, dict) and _names(approval.get("by")) and approval.get("at")):
-        raise ValueError(f"{src}: pinned tool hashes need approval provenance: approval: {{by: ..., at: ...}}")
+    if pins and not (
+        isinstance(approval, dict) and _names(approval.get("by")) and approval.get("at")
+    ):
+        raise ValueError(
+            f"{src}: pinned tool hashes need approval provenance: approval: {{by: ..., at: ...}}"
+        )
     if approval is not None:
         _bp_time(approval.get("at"), "approval.at", src)
     if not _names(str(raw["version"])):
@@ -104,7 +124,9 @@ def _version(agent_id: str, owner: str, raw: dict, src: str) -> BlueprintVersion
         owner=owner,
         version=str(raw["version"]),
         effective_from=effective_from,
-        delegation_expires=_bp_time(raw.get("delegation_expires"), "delegation_expires", src),
+        delegation_expires=_bp_time(
+            raw.get("delegation_expires"), "delegation_expires", src
+        ),
         revoked_at=_bp_time(raw.get("revoked_at"), "revoked_at", src),
         approved_tools={s: frozenset(t) for s, t in tools.items()},
         tool_hashes={s: dict(t) for s, t in pins.items()},
@@ -112,13 +134,17 @@ def _version(agent_id: str, owner: str, raw: dict, src: str) -> BlueprintVersion
     )
 
 
-def load_blueprints(directory: str | Path = BLUEPRINT_DIR) -> dict[str, list[BlueprintVersion]]:
+def load_blueprints(
+    directory: str | Path = BLUEPRINT_DIR,
+) -> dict[str, list[BlueprintVersion]]:
     """agent_id -> versions sorted by effective_from. Invalid files raise ValueError."""
     out: dict[str, list[BlueprintVersion]] = {}
     for path in sorted(Path(directory).glob("*.yaml")):
         data = yaml.safe_load(path.read_text(encoding="utf-8"))
         if not isinstance(data, dict) or not isinstance(data.get("versions"), list):
-            raise ValueError(f"{path.name}: needs agent_id, owner, schema_version and a list of versions")
+            raise ValueError(
+                f"{path.name}: needs agent_id, owner, schema_version and a list of versions"
+            )
         if data.get("schema_version") != SCHEMA_VERSION:
             raise ValueError(f"{path.name}: schema_version must be {SCHEMA_VERSION}")
         if not _names(data.get("agent_id")) or not _names(data.get("owner")):
@@ -126,18 +152,27 @@ def load_blueprints(directory: str | Path = BLUEPRINT_DIR) -> dict[str, list[Blu
         agent = str(data["agent_id"])
         if agent in out:
             raise ValueError(f"{path.name}: duplicate blueprint for {agent}")
-        versions = [_version(agent, str(data["owner"]), v, path.name) for v in data["versions"]]
+        versions = [
+            _version(agent, str(data["owner"]), v, path.name) for v in data["versions"]
+        ]
         if not versions:
             raise ValueError(f"{path.name}: no versions")
-        for attr, label in (("version", "version ids"), ("effective_from", "effective_from times")):
+        for attr, label in (
+            ("version", "version ids"),
+            ("effective_from", "effective_from times"),
+        ):
             values = [getattr(v, attr) for v in versions]
             if len(set(values)) != len(values):
-                raise ValueError(f"{path.name}: {label} must be unique (version resolution would be ambiguous)")
+                raise ValueError(
+                    f"{path.name}: {label} must be unique (version resolution would be ambiguous)"
+                )
         out[agent] = sorted(versions, key=lambda v: v.effective_from)
     return out
 
 
-def version_at(blueprints: dict, agent_id: str, when: datetime) -> BlueprintVersion | None:
+def version_at(
+    blueprints: dict, agent_id: str, when: datetime
+) -> BlueprintVersion | None:
     """The blueprint version in force for this agent at ``when``, or None."""
     current = None
     for v in blueprints.get(agent_id, []):
@@ -146,7 +181,9 @@ def version_at(blueprints: dict, agent_id: str, when: datetime) -> BlueprintVers
     return current
 
 
-def load_tool_classes(path: str | Path = TOOL_CLASSES_PATH) -> dict[tuple[str, str], frozenset]:
+def load_tool_classes(
+    path: str | Path = TOOL_CLASSES_PATH,
+) -> dict[tuple[str, str], frozenset]:
     """(server_id, tool) -> classes. A missing file means no tool is classified."""
     path = Path(path)
     if not path.exists():

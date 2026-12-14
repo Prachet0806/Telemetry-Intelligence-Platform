@@ -55,9 +55,15 @@ def _percentile(values: list[int], fraction: float) -> int | None:
 
 def narrative_quality(db_path=None, limit: int = 500) -> dict:
     """Share written by Gemini, fallback reasons, consistency pass rates, latency."""
-    empty = {"briefings": 0, "genai_share": None, "fallback_reasons": {},
-             "consistency_pass_rate": None, "genai_consistency_pass_rate": None,
-             "genai_p50_latency_ms": None, "genai_p95_latency_ms": None}
+    empty = {
+        "briefings": 0,
+        "genai_share": None,
+        "fallback_reasons": {},
+        "consistency_pass_rate": None,
+        "genai_consistency_pass_rate": None,
+        "genai_p50_latency_ms": None,
+        "genai_p95_latency_ms": None,
+    }
     c = connect_readonly(db_path)
     if c is None:
         return empty
@@ -80,9 +86,13 @@ def narrative_quality(db_path=None, limit: int = 500) -> dict:
     return {
         "briefings": len(rows),
         "genai_share": len(genai) / len(rows),
-        "fallback_reasons": dict(Counter(r[1] for r in rows if r[0] == "fallback" and r[1])),
+        "fallback_reasons": dict(
+            Counter(r[1] for r in rows if r[0] == "fallback" and r[1])
+        ),
         "consistency_pass_rate": sum(passed) / len(rows),
-        "genai_consistency_pass_rate": sum(genai_passed) / len(genai) if genai else None,
+        "genai_consistency_pass_rate": sum(genai_passed) / len(genai)
+        if genai
+        else None,
         "genai_p50_latency_ms": _percentile(latencies, 0.50),
         "genai_p95_latency_ms": _percentile(latencies, 0.95),
     }

@@ -14,16 +14,34 @@ PROTOCOL_VERSION = "2025-06-18"
 
 
 class Tool:
-    def __init__(self, name: str, description: str, properties: dict, required: list[str], fn: Callable):
+    def __init__(
+        self,
+        name: str,
+        description: str,
+        properties: dict,
+        required: list[str],
+        fn: Callable,
+    ):
         self.name, self.description, self.fn = name, description, fn
-        self.input_schema = {"type": "object", "properties": properties, "required": required}
+        self.input_schema = {
+            "type": "object",
+            "properties": properties,
+            "required": required,
+        }
 
     def spec(self) -> dict:
-        return {"name": self.name, "description": self.description, "inputSchema": self.input_schema}
+        return {
+            "name": self.name,
+            "description": self.description,
+            "inputSchema": self.input_schema,
+        }
 
 
 def _text(value, is_error: bool = False) -> dict:
-    return {"content": [{"type": "text", "text": json.dumps(value)}], "isError": is_error}
+    return {
+        "content": [{"type": "text", "text": json.dumps(value)}],
+        "isError": is_error,
+    }
 
 
 def handle(msg: dict, name: str, version: str, tools: list[Tool]) -> dict | None:
@@ -33,17 +51,24 @@ def handle(msg: dict, name: str, version: str, tools: list[Tool]) -> dict | None
         return None
     by_name = {t.name: t for t in tools}
     if method == "initialize":
-        reply = {"result": {
-            "protocolVersion": PROTOCOL_VERSION,
-            "capabilities": {"tools": {}},
-            "serverInfo": {"name": name, "version": version},
-        }}
+        reply = {
+            "result": {
+                "protocolVersion": PROTOCOL_VERSION,
+                "capabilities": {"tools": {}},
+                "serverInfo": {"name": name, "version": version},
+            }
+        }
     elif method == "tools/list":
         reply = {"result": {"tools": [t.spec() for t in tools]}}
     elif method == "tools/call":
         tool = by_name.get(params.get("name"))
         if tool is None:
-            reply = {"error": {"code": -32602, "message": f"unknown tool {params.get('name')!r}"}}
+            reply = {
+                "error": {
+                    "code": -32602,
+                    "message": f"unknown tool {params.get('name')!r}",
+                }
+            }
         else:
             try:
                 reply = {"result": _text(tool.fn(**(params.get("arguments") or {})))}

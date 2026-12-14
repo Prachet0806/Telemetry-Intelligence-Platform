@@ -28,7 +28,9 @@ from detection.blueprints import BlueprintVersion, parse_time, version_at
 if TYPE_CHECKING:
     from detection.store import DetectionStore
 
-MAX_EVIDENCE = 200  # cap stored evidence ids per finding; counts stay exact in the reason
+MAX_EVIDENCE = (
+    200  # cap stored evidence ids per finding; counts stay exact in the reason
+)
 FAILED = {"tool_error", "rpc_error"}
 
 
@@ -79,7 +81,17 @@ def tool_of(e: dict) -> tuple[str, str]:
     return e["resource"]["server_id"], e["resource"]["tool_name"]
 
 
-def _finding(rule, version, title, severity, confidence, key, reason, evs, bp: BlueprintVersion | None = None):
+def _finding(
+    rule,
+    version,
+    title,
+    severity,
+    confidence,
+    key,
+    reason,
+    evs,
+    bp: BlueprintVersion | None = None,
+):
     return Finding(
         rule_id=rule,
         rule_version=version,
@@ -118,7 +130,11 @@ def exec_key(e: dict) -> tuple[str, str, str]:
 def session_level(e: dict) -> bool:
     """True when the client named no task, so only the whole session correlates its calls."""
     corr = e["execution"].get("correlation")
-    return corr == "session" if corr else e["execution"]["execution_id"] == e["execution"]["session_id"]
+    return (
+        corr == "session"
+        if corr
+        else e["execution"]["execution_id"] == e["execution"]["session_id"]
+    )
 
 
 def executions(events) -> dict[tuple[str, str, str], list[dict]]:
@@ -131,14 +147,23 @@ def executions(events) -> dict[tuple[str, str, str], list[dict]]:
 
 def _stub(agent: str, scope: str, ex: str, rec: dict) -> dict:
     """An earlier run's event, rebuilt from correlation state for use as evidence."""
-    return {"event_id": rec["event_id"], "event_time": rec["event_time"], "actor": {"id": agent},
-            "execution": {"execution_id": ex, "session_id": scope},
-            "resource": {"server_id": rec["server"], "tool_name": rec["tool"]}, "outcome": {"status": "success"}}
+    return {
+        "event_id": rec["event_id"],
+        "event_time": rec["event_time"],
+        "actor": {"id": agent},
+        "execution": {"execution_id": ex, "session_id": scope},
+        "resource": {"server_id": rec["server"], "tool_name": rec["tool"]},
+        "outcome": {"status": "success"},
+    }
 
 
 def _record(e: dict) -> dict:
-    return {"event_id": e["event_id"], "event_time": e["event_time"],
-            "server": e["resource"]["server_id"], "tool": e["resource"]["tool_name"]}
+    return {
+        "event_id": e["event_id"],
+        "event_time": e["event_time"],
+        "server": e["resource"]["server_id"],
+        "tool": e["resource"]["tool_name"],
+    }
 
 
 def sequence_bigrams(calls: list[dict], start: str = "^") -> list[tuple[str, str]]:
@@ -154,13 +179,36 @@ def unapproved_tool(events, ctx: Context) -> list[Finding]:
         bp = version_at(ctx.blueprints, e["actor"]["id"], when(e))
         server, tool = tool_of(e)
         if bp is None or not bp.allows(server, tool):
-            groups[(e["actor"]["id"], server, tool, scope_of(e), e["execution"]["execution_id"], bp)].append(e)
+            groups[
+                (
+                    e["actor"]["id"],
+                    server,
+                    tool,
+                    scope_of(e),
+                    e["execution"]["execution_id"],
+                    bp,
+                )
+            ].append(e)
     out = []
     for (agent, server, tool, scope, ex, bp), evs in groups.items():
-        why = (f"no blueprint in force for {agent}" if bp is None
-               else f"{server}:{tool} is not approved in blueprint v{bp.version}")
-        out.append(_finding("AGT-001", "1", "Unapproved tool invoked", "high", "high",
-                            f"{agent}|{server}|{tool}|{scope}|{ex}", f"{why} ({len(evs)} call(s))", evs, bp))
+        why = (
+            f"no blueprint in force for {agent}"
+            if bp is None
+            else f"{server}:{tool} is not approved in blueprint v{bp.version}"
+        )
+        out.append(
+            _finding(
+                "AGT-001",
+                "1",
+                "Unapproved tool invoked",
+                "high",
+                "high",
+                f"{agent}|{server}|{tool}|{scope}|{ex}",
+                f"{why} ({len(evs)} call(s))",
+                evs,
+                bp,
+            )
+        )
     return out
 
 
@@ -176,23 +224,51 @@ def tool_definition_drift(events, ctx: Context) -> list[Finding]:
         bp = version_at(ctx.blueprints, e["actor"]["id"], when(e))
         pins = bp.tool_hashes.get(server, {}) if bp else {}
         for tool, digest in e["tools"].items():
-            if bp and tool in pins:  # pinned: checked from the very first listing, never learned
-                expected, why = pins[tool], f"hash pinned in blueprint v{bp.version}" + (
-                    f", approved by {bp.approved_by}" if bp.approved_by else "")
+            if (
+                bp and tool in pins
+            ):  # pinned: checked from the very first listing, never learned
+                expected, why = (
+                    pins[tool],
+                    f"hash pinned in blueprint v{bp.version}"
+                    + (f", approved by {bp.approved_by}" if bp.approved_by else ""),
+                )
             else:
                 first = (server, tool) not in trusted
-                expected, why = trusted.setdefault((server, tool), digest), "first hash seen"
-                if first and bp and bp.allows(server, tool):  # approved to call, but nothing vouches for its text
-                    out.append(_finding("AGT-002", "2", "Unverified tool definition", "low", "high",
-                                        f"{server}|{tool}|{digest}|unverified",
-                                        f"{server}:{tool} is approved in blueprint v{bp.version} but has no pinned "
-                                        f"definition hash; first seen as {digest[:12]} (pin it with detection.pin_tools)",
-                                        [e], bp))
+                expected, why = (
+                    trusted.setdefault((server, tool), digest),
+                    "first hash seen",
+                )
+                if (
+                    first and bp and bp.allows(server, tool)
+                ):  # approved to call, but nothing vouches for its text
+                    out.append(
+                        _finding(
+                            "AGT-002",
+                            "2",
+                            "Unverified tool definition",
+                            "low",
+                            "high",
+                            f"{server}|{tool}|{digest}|unverified",
+                            f"{server}:{tool} is approved in blueprint v{bp.version} but has no pinned "
+                            f"definition hash; first seen as {digest[:12]} (pin it with detection.pin_tools)",
+                            [e],
+                            bp,
+                        )
+                    )
             if expected != digest:
-                out.append(_finding("AGT-002", "2", "Tool definition differs from the approved one", "high", "high",
-                                    f"{server}|{tool}|{digest}",
-                                    f"{server}:{tool} definition hash is {digest[:12]}, expected {expected[:12]} ({why})",
-                                    [e], bp))
+                out.append(
+                    _finding(
+                        "AGT-002",
+                        "2",
+                        "Tool definition differs from the approved one",
+                        "high",
+                        "high",
+                        f"{server}|{tool}|{digest}",
+                        f"{server}:{tool} definition hash is {digest[:12]}, expected {expected[:12]} ({why})",
+                        [e],
+                        bp,
+                    )
+                )
     return out
 
 
@@ -204,15 +280,39 @@ def expired_delegation(events, ctx: Context) -> list[Finding]:
         if bp is None:
             continue
         if bp.revoked_at and t >= bp.revoked_at:
-            groups[(e["actor"]["id"], bp, "revoked", scope_of(e), e["execution"]["execution_id"])].append(e)
+            groups[
+                (
+                    e["actor"]["id"],
+                    bp,
+                    "revoked",
+                    scope_of(e),
+                    e["execution"]["execution_id"],
+                )
+            ].append(e)
         elif bp.delegation_expires and t >= bp.delegation_expires:
-            groups[(e["actor"]["id"], bp, "expired", scope_of(e), e["execution"]["execution_id"])].append(e)
+            groups[
+                (
+                    e["actor"]["id"],
+                    bp,
+                    "expired",
+                    scope_of(e),
+                    e["execution"]["execution_id"],
+                )
+            ].append(e)
     return [
-        _finding("AGT-003", "1", "Agent acted on expired or revoked authority", "high", "high",
-                 f"{agent}|{bp.version}|{state}|{scope}|{ex}",
-                 f"blueprint v{bp.version} delegation {state} "
-                 f"({(bp.revoked_at if state == 'revoked' else bp.delegation_expires).isoformat()}); "
-                 f"{len(evs)} call(s) after it", evs, bp)
+        _finding(
+            "AGT-003",
+            "1",
+            "Agent acted on expired or revoked authority",
+            "high",
+            "high",
+            f"{agent}|{bp.version}|{state}|{scope}|{ex}",
+            f"blueprint v{bp.version} delegation {state} "
+            f"({(bp.revoked_at if state == 'revoked' else bp.delegation_expires).isoformat()}); "
+            f"{len(evs)} call(s) after it",
+            evs,
+            bp,
+        )
         for (agent, bp, state, scope, ex), evs in groups.items()
     ]
 
@@ -225,7 +325,9 @@ def failed_call_burst(events, ctx: Context) -> list[Finding]:
     from correlation state).
     """
     n = int(ctx.cfg("failed_call_burst", "min_failures", 3))
-    window = timedelta(seconds=float(ctx.cfg("failed_call_burst", "window_seconds", 60)))
+    window = timedelta(
+        seconds=float(ctx.cfg("failed_call_burst", "window_seconds", 60))
+    )
     by_agent: dict = defaultdict(list)
     for e in invoked(events):
         if e["outcome"]["status"] in FAILED:
@@ -234,7 +336,10 @@ def failed_call_burst(events, ctx: Context) -> list[Finding]:
     bursts: list[list[dict]] = []
     for agent, fails in by_agent.items():
         since = (when(fails[0]) - window).isoformat()
-        earlier = [_stub(agent, r["scope"], r["execution_id"], r) for r in ctx.store.recent_failures(agent, since)]
+        earlier = [
+            _stub(agent, r["scope"], r["execution_id"], r)
+            for r in ctx.store.recent_failures(agent, since)
+        ]
         win: deque = deque()
         current: list[dict] | None = None  # overlapping windows extend one burst
         for e in earlier + fails:
@@ -249,11 +354,21 @@ def failed_call_burst(events, ctx: Context) -> list[Finding]:
             else:
                 current.append(e)
     return [
-        _finding("AGT-004", "2", "Burst of failed tool calls", "medium", "high",
-                 f"{b[0]['actor']['id']}|{b[0]['event_id']}",
-                 f"{len(b)} failed calls (tool or protocol errors) within {int(window.total_seconds())}s windows "
-                 f"(tools: {', '.join(sorted({tool_of(e)[1] for e in b}))})", b)
-        for b in bursts if any(e["event_id"] in new_ids for e in b)  # earlier runs already reported the rest
+        _finding(
+            "AGT-004",
+            "2",
+            "Burst of failed tool calls",
+            "medium",
+            "high",
+            f"{b[0]['actor']['id']}|{b[0]['event_id']}",
+            f"{len(b)} failed calls (tool or protocol errors) within {int(window.total_seconds())}s windows "
+            f"(tools: {', '.join(sorted({tool_of(e)[1] for e in b}))})",
+            b,
+        )
+        for b in bursts
+        if any(
+            e["event_id"] in new_ids for e in b
+        )  # earlier runs already reported the rest
     ]
 
 
@@ -282,14 +397,23 @@ def read_then_external_write(events, ctx: Context) -> list[Finding]:
                 ok = e["outcome"]["status"] == "success"
                 weak = session_level(e)
                 note = _SESSION_NOTE if weak else ""
-                out.append(_finding(
-                    "AGT-005", "2",
-                    "Sensitive read followed by external write" if ok else "Attempted external write after sensitive read",
-                    "high" if ok else "medium", "medium" if weak else "high",
-                    f"{agent}|{scope}|{ex}" + ("" if ok else f"|attempt|{e['event_id']}"),
-                    f"{', '.join(tool_of(r)[1] for r in reads)} then {tool_of(e)[1]} "
-                    f"({e['outcome']['status']}) in the same execution{note}", reads + [e],
-                    version_at(ctx.blueprints, agent, when(e))))
+                out.append(
+                    _finding(
+                        "AGT-005",
+                        "2",
+                        "Sensitive read followed by external write"
+                        if ok
+                        else "Attempted external write after sensitive read",
+                        "high" if ok else "medium",
+                        "medium" if weak else "high",
+                        f"{agent}|{scope}|{ex}"
+                        + ("" if ok else f"|attempt|{e['event_id']}"),
+                        f"{', '.join(tool_of(r)[1] for r in reads)} then {tool_of(e)[1]} "
+                        f"({e['outcome']['status']}) in the same execution{note}",
+                        reads + [e],
+                        version_at(ctx.blueprints, agent, when(e)),
+                    )
+                )
                 if ok:
                     done.add((agent, scope, ex))
                     break
@@ -301,22 +425,43 @@ def read_then_external_write(events, ctx: Context) -> list[Finding]:
         calls.sort(key=lambda e: e["event_time"])
         for e in calls:
             classes = ctx.tool_classes.get(tool_of(e), frozenset())
-            if ("external_write" not in classes or e["outcome"]["status"] != "success"
-                    or exec_key(e) in done):
+            if (
+                "external_write" not in classes
+                or e["outcome"]["status"] != "success"
+                or exec_key(e) in done
+            ):
                 continue
             since = (when(e) - window).isoformat()
             ex = e["execution"]["execution_id"]
-            prior = [c for c in calls if c["event_time"] >= since and c["event_time"] <= e["event_time"]
-                     and c["execution"]["execution_id"] != ex and c["outcome"]["status"] == "success"
-                     and "sensitive_read" in ctx.tool_classes.get(tool_of(c), frozenset())]
-            prior += [_stub(agent, scope, rex, r) for rex, r in ctx.store.scope_reads(agent, scope, since) if rex != ex]
+            prior = [
+                c
+                for c in calls
+                if c["event_time"] >= since
+                and c["event_time"] <= e["event_time"]
+                and c["execution"]["execution_id"] != ex
+                and c["outcome"]["status"] == "success"
+                and "sensitive_read" in ctx.tool_classes.get(tool_of(c), frozenset())
+            ]
+            prior += [
+                _stub(agent, scope, rex, r)
+                for rex, r in ctx.store.scope_reads(agent, scope, since)
+                if rex != ex
+            ]
             if prior:
-                out.append(_finding(
-                    "AGT-005", "2", "Sensitive read followed by external write across executions", "high", "medium",
-                    f"{agent}|{scope}|cross|{e['event_id']}",
-                    f"{len(prior)} sensitive read(s) in other executions of the same session within "
-                    f"{int(window.total_seconds() // 60)} min, then {tool_of(e)[1]}", prior + [e],
-                    version_at(ctx.blueprints, agent, when(e))))
+                out.append(
+                    _finding(
+                        "AGT-005",
+                        "2",
+                        "Sensitive read followed by external write across executions",
+                        "high",
+                        "medium",
+                        f"{agent}|{scope}|cross|{e['event_id']}",
+                        f"{len(prior)} sensitive read(s) in other executions of the same session within "
+                        f"{int(window.total_seconds() // 60)} min, then {tool_of(e)[1]}",
+                        prior + [e],
+                        version_at(ctx.blueprints, agent, when(e)),
+                    )
+                )
     return out
 
 
@@ -329,8 +474,17 @@ def time_slot(bucket: str) -> tuple[int, bool]:
     return t.hour, t.weekday() >= 5
 
 
-def _seasonal_spike(ctx: Context, metric: str, agent: str, bucket: str, current: int,
-                    warmup: int, z: float, minimum: int, per_arrival: float = 1.0) -> str | None:
+def _seasonal_spike(
+    ctx: Context,
+    metric: str,
+    agent: str,
+    bucket: str,
+    current: int,
+    warmup: int,
+    z: float,
+    minimum: int,
+    per_arrival: float = 1.0,
+) -> str | None:
     """Reason text when ``current`` is far above this agent's past buckets of the same
     hour and day type, else None. Silent until ``warmup`` such buckets exist.
 
@@ -340,7 +494,11 @@ def _seasonal_spike(ctx: Context, metric: str, agent: str, bucket: str, current:
     would make an ordinary busy hour look extreme.
     """
     slot = time_slot(bucket)
-    history = [v for b, v in ctx.store.bucket_history(metric, agent, bucket) if time_slot(b) == slot]
+    history = [
+        v
+        for b, v in ctx.store.bucket_history(metric, agent, bucket)
+        if time_slot(b) == slot
+    ]
     if len(history) < warmup:
         return None
     total = ctx.store.bucket_value(metric, agent, bucket) + current
@@ -349,8 +507,10 @@ def _seasonal_spike(ctx: Context, metric: str, agent: str, bucket: str, current:
     if total < minimum or total <= limit:
         return None
     day = "weekend" if slot[1] else "weekday"
-    return (f"{total} {metric} in the bucket from {bucket}; usual for {day} {slot[0]:02d}:00 UTC: "
-            f"mean {mu:.1f}, sd {sd:.1f} over {len(history)} buckets (threshold {limit:.1f})")
+    return (
+        f"{total} {metric} in the bucket from {bucket}; usual for {day} {slot[0]:02d}:00 UTC: "
+        f"mean {mu:.1f}, sd {sd:.1f} over {len(history)} buckets (threshold {limit:.1f})"
+    )
 
 
 def call_rate_deviation(events, ctx: Context) -> list[Finding]:
@@ -364,11 +524,30 @@ def call_rate_deviation(events, ctx: Context) -> list[Finding]:
         buckets[(e["actor"]["id"], bucket_start(when(e), minutes))].append(e)
     out = []
     for (agent, bucket), evs in buckets.items():
-        reason = _seasonal_spike(ctx, "calls", agent, bucket, len(evs), warmup, z, min_calls,
-                                 per_arrival=ctx.store.calls_per_execution(agent))
+        reason = _seasonal_spike(
+            ctx,
+            "calls",
+            agent,
+            bucket,
+            len(evs),
+            warmup,
+            z,
+            min_calls,
+            per_arrival=ctx.store.calls_per_execution(agent),
+        )
         if reason:
-            out.append(_finding("AGT-006", "2", "Unusual call volume", "medium", "medium",
-                                f"{agent}|{bucket}", reason, evs))
+            out.append(
+                _finding(
+                    "AGT-006",
+                    "2",
+                    "Unusual call volume",
+                    "medium",
+                    "medium",
+                    f"{agent}|{bucket}",
+                    reason,
+                    evs,
+                )
+            )
     return out
 
 
@@ -377,9 +556,13 @@ def sensitive_reads(events, tool_classes: dict, minutes: int) -> dict:
     tool and argument hash, so re-reading one record counts once."""
     out: dict = defaultdict(dict)
     for e in invoked(events):
-        if e["outcome"]["status"] == "success" and "sensitive_read" in tool_classes.get(tool_of(e), ()):
+        if e["outcome"]["status"] == "success" and "sensitive_read" in tool_classes.get(
+            tool_of(e), ()
+        ):
             record = (*tool_of(e), e["evidence"]["arguments_sha256"])
-            out[(e["actor"]["id"], bucket_start(when(e), minutes))].setdefault(record, e)
+            out[(e["actor"]["id"], bucket_start(when(e), minutes))].setdefault(
+                record, e
+            )
     return out
 
 
@@ -391,11 +574,25 @@ def sensitive_read_volume(events, ctx: Context) -> list[Finding]:
     z = float(ctx.cfg("sensitive_reads", "z_threshold", 3.0))
     min_records = int(ctx.cfg("sensitive_reads", "min_records", 10))
     out = []
-    for (agent, bucket), records in sensitive_reads(events, ctx.tool_classes, minutes).items():
-        reason = _seasonal_spike(ctx, "records", agent, bucket, len(records), warmup, z, min_records)
+    for (agent, bucket), records in sensitive_reads(
+        events, ctx.tool_classes, minutes
+    ).items():
+        reason = _seasonal_spike(
+            ctx, "records", agent, bucket, len(records), warmup, z, min_records
+        )
         if reason:
-            out.append(_finding("AGT-008", "1", "Unusual volume of sensitive records read", "medium", "medium",
-                                f"{agent}|{bucket}", reason, list(records.values())))
+            out.append(
+                _finding(
+                    "AGT-008",
+                    "1",
+                    "Unusual volume of sensitive records read",
+                    "medium",
+                    "medium",
+                    f"{agent}|{bucket}",
+                    reason,
+                    list(records.values()),
+                )
+            )
     return out
 
 
@@ -408,16 +605,31 @@ def novel_tool_sequence(events, ctx: Context) -> list[Finding]:
         if session_level(calls[0]):
             continue  # without task context a "sequence" would mix unrelated tasks
         if agent not in known:
-            known[agent] = (ctx.store.execution_count(agent) >= warmup, ctx.store.bigrams(agent))
+            known[agent] = (
+                ctx.store.execution_count(agent) >= warmup,
+                ctx.store.bigrams(agent),
+            )
         warmed, seen = known[agent]
         if not warmed:
             continue
         prev = (ctx.store.exec_state(agent, scope, ex) or {}).get("last_tool") or "^"
         novel = [bg for bg in sequence_bigrams(calls, prev) if bg not in seen]
         if novel:
-            shown = ", ".join(f"{a.split(':')[-1]}→{b.split(':')[-1]}" for a, b in novel[:5])
-            out.append(_finding("AGT-007", "1", "Never-seen tool sequence", "low", "medium",
-                                f"{agent}|{scope}|{ex}", f"new transition(s) for this agent: {shown}", calls))
+            shown = ", ".join(
+                f"{a.split(':')[-1]}→{b.split(':')[-1]}" for a, b in novel[:5]
+            )
+            out.append(
+                _finding(
+                    "AGT-007",
+                    "1",
+                    "Never-seen tool sequence",
+                    "low",
+                    "medium",
+                    f"{agent}|{scope}|{ex}",
+                    f"new transition(s) for this agent: {shown}",
+                    calls,
+                )
+            )
     return out
 
 
@@ -433,8 +645,14 @@ DETECTORS = [
 ]
 
 
-def baseline_updates(events, findings: list[Finding], minutes: int, tool_classes: dict | None = None,
-                     store=None, state_hours: int = 24):
+def baseline_updates(
+    events,
+    findings: list[Finding],
+    minutes: int,
+    tool_classes: dict | None = None,
+    store=None,
+    state_hours: int = 24,
+):
     """What this run teaches the baselines, and the correlation state the next run resumes from.
 
     Traffic behind a medium or high finding is not learned as normal. Low findings
@@ -457,24 +675,48 @@ def baseline_updates(events, findings: list[Finding], minutes: int, tool_classes
     for (agent, scope, ex), calls in executions(events).items():
         st = store.exec_state(agent, scope, ex) if store else None
         execs.add((agent, f"{scope}|{ex}", calls[0]["event_time"]))
-        if not session_level(calls[0]) and not any(c["event_id"] in flagged for c in calls):
+        if not session_level(calls[0]) and not any(
+            c["event_id"] in flagged for c in calls
+        ):
             for a, b in sequence_bigrams(calls, (st or {}).get("last_tool") or "^"):
                 bigrams[(agent, a, b)] += 1
         kept = (st or {}).get("reads", []) + [
-            _record(c) for c in calls
-            if c["outcome"]["status"] == "success" and "sensitive_read" in tool_classes.get(tool_of(c), ())
+            _record(c)
+            for c in calls
+            if c["outcome"]["status"] == "success"
+            and "sensitive_read" in tool_classes.get(tool_of(c), ())
         ]
         last = calls[-1]
-        exec_rows.append((agent, scope, ex, "{}:{}".format(*tool_of(last)), last["event_time"],
-                          json.dumps(kept[-50:])))
-    failures = [(e["event_id"], e["actor"]["id"], e["event_time"], *tool_of(e), scope_of(e),
-                 e["execution"]["execution_id"]) for e in invoked(events) if e["outcome"]["status"] in FAILED]
+        exec_rows.append(
+            (
+                agent,
+                scope,
+                ex,
+                "{}:{}".format(*tool_of(last)),
+                last["event_time"],
+                json.dumps(kept[-50:]),
+            )
+        )
+    failures = [
+        (
+            e["event_id"],
+            e["actor"]["id"],
+            e["event_time"],
+            *tool_of(e),
+            scope_of(e),
+            e["execution"]["execution_id"],
+        )
+        for e in invoked(events)
+        if e["outcome"]["status"] in FAILED
+    ]
     times = [when(e) for e in invoked(events)]
     expire = (max(times) - timedelta(hours=state_hours)).isoformat() if times else None
     hashes: dict = {}
     for e in events:
         if e["event_type"] == "mcp.tools.listed":
             for tool, digest in e["tools"].items():
-                hashes.setdefault((e["source"]["name"], tool), (digest, e["event_time"]))
+                hashes.setdefault(
+                    (e["source"]["name"], tool), (digest, e["event_time"])
+                )
     state = {"executions": exec_rows, "failures": failures, "expire_before": expire}
     return rate, reads, bigrams, execs, hashes, state

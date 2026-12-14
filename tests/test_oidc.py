@@ -18,7 +18,13 @@ _KEY = rsa.generate_private_key(public_exponent=65537, key_size=2048)
 
 
 def _token(scope="tip:read", key=_KEY, alg="RS256", **over):
-    claims = {"iss": ISSUER, "aud": AUD, "sub": "svc-reporting", "exp": int(time.time()) + 300, "scope": scope}
+    claims = {
+        "iss": ISSUER,
+        "aud": AUD,
+        "sub": "svc-reporting",
+        "exp": int(time.time()) + 300,
+        "scope": scope,
+    }
     claims.update(over)
     claims = {k: v for k, v in claims.items() if v is not None}
     return jwt.encode(claims, key, algorithm=alg, headers={"kid": "k1"})
@@ -29,39 +35,57 @@ def client(monkeypatch):
     monkeypatch.setenv("OIDC_ISSUER", ISSUER)
     monkeypatch.setenv("OIDC_AUDIENCE", AUD)
     monkeypatch.setenv("API_KEY", "legacy-key")  # must not be accepted once OIDC is on
-    fake = types.SimpleNamespace(get_signing_key_from_jwt=lambda t: types.SimpleNamespace(key=_KEY.public_key()))
+    fake = types.SimpleNamespace(
+        get_signing_key_from_jwt=lambda t: types.SimpleNamespace(key=_KEY.public_key())
+    )
     monkeypatch.setattr(api, "_jwks_client", lambda issuer: fake)
-    monkeypatch.setattr("reporting.history_store.list_runs", lambda limit=20: [{"run_id": "r1"}])
+    monkeypatch.setattr(
+        "reporting.history_store.list_runs", lambda limit=20: [{"run_id": "r1"}]
+    )
     return TestClient(api.app)
 
 
 def _get(client, path, token):
-    return client.get(path, headers={"Authorization": f"Bearer {token}"} if token else {})
+    return client.get(
+        path, headers={"Authorization": f"Bearer {token}"} if token else {}
+    )
 
 
 def test_valid_token_with_scope(client):
     assert _get(client, "/runs", _token()).status_code == 200
 
 
-@pytest.mark.parametrize("token, code", [
-    (None, 401),
-    ("legacy-key", 401),                                   # shared key no longer works
-    (lambda: _token(aud="someone-else"), 401),
-    (lambda: _token(iss="https://evil.example"), 401),
-    (lambda: _token(exp=int(time.time()) - 10), 401),
-    (lambda: _token(sub=None), 401),                       # sub is required
-    (lambda: _token(scope="tip:export"), 403),             # wrong scope for /runs
-    (lambda: _token(key=rsa.generate_private_key(public_exponent=65537, key_size=2048)), 401),
-])
+@pytest.mark.parametrize(
+    "token, code",
+    [
+        (None, 401),
+        ("legacy-key", 401),  # shared key no longer works
+        (lambda: _token(aud="someone-else"), 401),
+        (lambda: _token(iss="https://evil.example"), 401),
+        (lambda: _token(exp=int(time.time()) - 10), 401),
+        (lambda: _token(sub=None), 401),  # sub is required
+        (lambda: _token(scope="tip:export"), 403),  # wrong scope for /runs
+        (
+            lambda: _token(
+                key=rsa.generate_private_key(public_exponent=65537, key_size=2048)
+            ),
+            401,
+        ),
+    ],
+)
 def test_rejected_tokens(client, token, code):
-    assert _get(client, "/runs", token() if callable(token) else token).status_code == code
+    assert (
+        _get(client, "/runs", token() if callable(token) else token).status_code == code
+    )
 
 
 def test_hs256_signed_with_public_key_is_rejected(client):
     """Algorithm confusion: an HMAC token keyed with the public key must not verify."""
     from cryptography.hazmat.primitives import serialization
 
-    pem = _KEY.public_key().public_bytes(serialization.Encoding.PEM, serialization.PublicFormat.SubjectPublicKeyInfo)
+    pem = _KEY.public_key().public_bytes(
+        serialization.Encoding.PEM, serialization.PublicFormat.SubjectPublicKeyInfo
+    )
     # PyJWT refuses to HMAC-sign with a PEM key, so build the forged token by hand.
     import base64
     import hashlib
@@ -71,8 +95,17 @@ def test_hs256_signed_with_public_key_is_rejected(client):
         return base64.urlsafe_b64encode(b).rstrip(b"=").decode()
 
     head = b64(json.dumps({"alg": "HS256", "typ": "JWT", "kid": "k1"}).encode())
-    body = b64(json.dumps({"iss": ISSUER, "aud": AUD, "sub": "x", "exp": int(time.time()) + 300,
-                           "scope": "tip:read"}).encode())
+    body = b64(
+        json.dumps(
+            {
+                "iss": ISSUER,
+                "aud": AUD,
+                "sub": "x",
+                "exp": int(time.time()) + 300,
+                "scope": "tip:read",
+            }
+        ).encode()
+    )
     sig = b64(_hmac.new(pem, f"{head}.{body}".encode(), hashlib.sha256).digest())
     forged = f"{head}.{body}.{sig}"
     assert _get(client, "/runs", forged).status_code == 401
@@ -82,7 +115,10 @@ def test_export_needs_export_scope(client, monkeypatch):
     monkeypatch.setattr(api, "_latest_brief", lambda: {"Severity": "Low"})
     assert _get(client, "/export/csv", _token("tip:read")).status_code == 403
     assert _get(client, "/export/csv", _token("tip:read tip:export")).status_code == 200
-    assert _get(client, "/export/csv", _token(scope=None, scp=["tip:export"])).status_code == 200
+    assert (
+        _get(client, "/export/csv", _token(scope=None, scp=["tip:export"])).status_code
+        == 200
+    )
 
 
 def test_missing_audience_fails_closed(client, monkeypatch):
@@ -101,8 +137,11 @@ def test_real_discovery_and_jwks_fetch(monkeypatch):
 
         def do_GET(self):
             base = f"http://127.0.0.1:{self.server.server_address[1]}"
-            doc = ({"issuer": base, "jwks_uri": base + "/jwks"} if self.path.endswith("openid-configuration")
-                   else {"keys": [jwk]})
+            doc = (
+                {"issuer": base, "jwks_uri": base + "/jwks"}
+                if self.path.endswith("openid-configuration")
+                else {"keys": [jwk]}
+            )
             body = json.dumps(doc).encode()
             self.send_response(200)
             self.send_header("Content-Type", "application/json")
@@ -119,8 +158,18 @@ def test_real_discovery_and_jwks_fetch(monkeypatch):
         monkeypatch.setenv("OIDC_AUDIENCE", AUD)
         monkeypatch.setattr("reporting.history_store.list_runs", lambda limit=20: [])
         c = TestClient(api.app)
-        good = jwt.encode({"iss": issuer, "aud": AUD, "sub": "s", "exp": int(time.time()) + 60, "scope": "tip:read"},
-                          _KEY, algorithm="RS256", headers={"kid": "k1"})
+        good = jwt.encode(
+            {
+                "iss": issuer,
+                "aud": AUD,
+                "sub": "s",
+                "exp": int(time.time()) + 60,
+                "scope": "tip:read",
+            },
+            _KEY,
+            algorithm="RS256",
+            headers={"kid": "k1"},
+        )
         assert _get(c, "/runs", good).status_code == 200
     finally:
         api._jwks_client.cache_clear()
@@ -132,7 +181,10 @@ def test_without_oidc_the_legacy_key_still_works(monkeypatch):
     monkeypatch.setenv("API_KEY", "k")
     monkeypatch.setattr("reporting.history_store.list_runs", lambda limit=20: [])
     c = TestClient(api.app)
-    assert _get(c, "/runs", "k").status_code == 200 and _get(c, "/runs", "x").status_code == 401
+    assert (
+        _get(c, "/runs", "k").status_code == 200
+        and _get(c, "/runs", "x").status_code == 401
+    )
 
 
 # -- dashboard ------------------------------------------------------------------------
@@ -141,7 +193,9 @@ def test_without_oidc_the_legacy_key_still_works(monkeypatch):
 def test_role_from_claims_first_match_wins_and_unmapped_gets_nothing():
     from dashboard.auth import role_from_claims
 
-    assert role_from_claims({"groups": ["tip-analysts", "tip-admins"]}) == "admin"  # mapping order, not claim order
+    assert (
+        role_from_claims({"groups": ["tip-analysts", "tip-admins"]}) == "admin"
+    )  # mapping order, not claim order
     assert role_from_claims({"groups": "tip-operators other"}) == "operator"
     assert role_from_claims({"groups": ["finance"]}) is None
     assert role_from_claims({}) is None
@@ -196,16 +250,22 @@ def test_sso_without_mapped_group_grants_nothing_and_logged_out_clears_role():
     assert "role" not in st.session_state and st.shown[0][0] == "error"
     out = _FakeSt(False)
     _render_sso(out)
-    assert "role" not in out.session_state and out.shown == [("button", "Log in with SSO", out.login)]
+    assert "role" not in out.session_state and out.shown == [
+        ("button", "Log in with SSO", out.login)
+    ]
 
 
 def test_home_page_offers_sso_only_when_auth_is_configured(monkeypatch):
     from streamlit.testing.v1 import AppTest
 
     at = AppTest.from_file("dashboard/app.py", default_timeout=60)
-    at.secrets["auth"] = {"redirect_uri": "http://localhost:8501/oauth2callback", "cookie_secret": "x" * 32,
-                          "client_id": "tip", "client_secret": "s",
-                          "server_metadata_url": "https://idp.example/.well-known/openid-configuration"}
+    at.secrets["auth"] = {
+        "redirect_uri": "http://localhost:8501/oauth2callback",
+        "cookie_secret": "x" * 32,
+        "client_id": "tip",
+        "client_secret": "s",
+        "server_metadata_url": "https://idp.example/.well-known/openid-configuration",
+    }
     at.run()
     assert not at.exception
     assert [b.label for b in at.button] == ["Log in with SSO"]

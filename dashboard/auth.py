@@ -26,8 +26,6 @@ def load_roles() -> dict:
         return {}
 
 
-
-
 _DEV_DEFAULTS = {
     "operator": "operator123",
     "analyst": "analyst123",
@@ -72,7 +70,9 @@ def check_login(username: str, password: str) -> str | None:
     if not expected and _dev_mode():
         expected = _DEV_DEFAULTS.get(username, "")
     # Constant-time: response timing must not reveal how much of the password matched.
-    if expected and hmac.compare_digest(password.encode("utf-8"), expected.encode("utf-8")):
+    if expected and hmac.compare_digest(
+        password.encode("utf-8"), expected.encode("utf-8")
+    ):
         return str(u.get("role", "operator"))
     return None
 
@@ -123,7 +123,9 @@ def allowed_pages(role: str) -> list[str]:
 
 def require_page(st, page: str) -> bool:
     """Streamlit guard: returns True if current session role may view page."""
-    if oidc_configured(st) and not st.user.get("is_logged_in", False):  # role must not outlive the SSO session
+    if oidc_configured(st) and not st.user.get(
+        "is_logged_in", False
+    ):  # role must not outlive the SSO session
         st.session_state.pop("role", None)
     role = st.session_state.get("role")
     if not role:
@@ -179,12 +181,16 @@ def _render_sso(st) -> None:
         else:
             claims = st.user.to_dict()
             role = role_from_claims(claims)
-            st.session_state["username"] = str(claims.get("email") or claims.get("sub") or "unknown")
+            st.session_state["username"] = str(
+                claims.get("email") or claims.get("sub") or "unknown"
+            )
             if role:
                 st.session_state["role"] = role
                 st.success(f"Logged in as {st.session_state['username']} ({role})")
             else:
                 st.session_state.pop("role", None)
-                st.error("Your account has no dashboard role. Ask an admin to add you to a mapped group.")
+                st.error(
+                    "Your account has no dashboard role. Ask an admin to add you to a mapped group."
+                )
             st.button("Log out", on_click=st.logout)
         st.divider()

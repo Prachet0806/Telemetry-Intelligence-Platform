@@ -47,13 +47,22 @@ def _verify_jwt(token: str, scope: str) -> dict:
     """Claims of a valid token carrying ``scope``. Raises HTTPException 401 / 403 / 503."""
     import jwt
 
-    issuer, audience = os.getenv("OIDC_ISSUER", "").strip(), os.getenv("OIDC_AUDIENCE", "").strip()
+    issuer, audience = (
+        os.getenv("OIDC_ISSUER", "").strip(),
+        os.getenv("OIDC_AUDIENCE", "").strip(),
+    )
     if not audience:
         raise HTTPException(503, "OIDC_AUDIENCE must be set when OIDC_ISSUER is set")
     try:
         key = _jwks_client(issuer).get_signing_key_from_jwt(token).key
-        claims = jwt.decode(token, key, algorithms=_ALGORITHMS, audience=audience, issuer=issuer,
-                            options={"require": ["exp", "iss", "aud", "sub"]})
+        claims = jwt.decode(
+            token,
+            key,
+            algorithms=_ALGORITHMS,
+            audience=audience,
+            issuer=issuer,
+            options={"require": ["exp", "iss", "aud", "sub"]},
+        )
     except jwt.PyJWTError as exc:
         raise HTTPException(401, f"Invalid token: {type(exc).__name__}") from exc
     except (OSError, RuntimeError, KeyError) as exc:
@@ -68,7 +77,9 @@ def require_scope(scope: str):
     """Data-route guard. With OIDC_ISSUER set, a JWT from that issuer carrying ``scope``;
     otherwise the legacy shared API_KEY (fail closed unless APP_ENV=development)."""
 
-    def dependency(creds: HTTPAuthorizationCredentials | None = Depends(_bearer)) -> None:
+    def dependency(
+        creds: HTTPAuthorizationCredentials | None = Depends(_bearer),
+    ) -> None:
         token = (creds.credentials if creds else "").strip()
         if os.getenv("OIDC_ISSUER", "").strip():
             if not token:

@@ -58,7 +58,12 @@ def prune_raw(raw_dir: Path, days: int, now: float | None = None) -> int:
     removed = 0
     for path in raw_dir.iterdir():
         try:
-            if path.name in _RAW_KEEP or path.is_symlink() or not path.is_file() or path.stat().st_mtime >= cutoff:
+            if (
+                path.name in _RAW_KEEP
+                or path.is_symlink()
+                or not path.is_file()
+                or path.stat().st_mtime >= cutoff
+            ):
                 continue
             path.unlink(missing_ok=True)
             removed += 1
@@ -78,7 +83,11 @@ def prune_agent_logs(path: Path, cutoff_day: str) -> int:
     """
     removed = 0
     for f in log_files(path):
-        if f.parent == path and re.fullmatch(r"\d{4}-\d{2}-\d{2}", f.stem) and f.stem < cutoff_day:
+        if (
+            f.parent == path
+            and re.fullmatch(r"\d{4}-\d{2}-\d{2}", f.stem)
+            and f.stem < cutoff_day
+        ):
             f.unlink(missing_ok=True)
             f.with_suffix(".lock").unlink(missing_ok=True)
             f.with_suffix(".chain").unlink(missing_ok=True)
@@ -121,7 +130,9 @@ def main() -> int:
             if "source_events" in tables:
                 c.execute("DELETE FROM source_events WHERE event_time < ?", (cutoff,))
             if "narrative_events" in tables:
-                c.execute("DELETE FROM narrative_events WHERE generated_at < ?", (cutoff,))
+                c.execute(
+                    "DELETE FROM narrative_events WHERE generated_at < ?", (cutoff,)
+                )
             if not cfg.get("watermark_keep", True) and "watermark" in tables:
                 c.execute("DELETE FROM watermark")
             for table, column in _AGENT_TABLES.items():
@@ -129,7 +140,9 @@ def main() -> int:
                     # SQL identifiers here are code constants; every value is a bound parameter.
                     c.execute(f"DELETE FROM {table} WHERE {column} < ?", (cutoff,))  # nosec B608
         conn.close()
-    prune_agent_logs(Path(os.getenv("TIP_AGENT_EVENTS", str(DEFAULT_EVENTS_PATH))), cutoff[:10])
+    prune_agent_logs(
+        Path(os.getenv("TIP_AGENT_EVENTS", str(DEFAULT_EVENTS_PATH))), cutoff[:10]
+    )
     # Keep the latest immutable snapshot; expire old snapshots and abandoned staging dirs.
     prune_raw(ROOT / "data" / "raw", _days(cfg.get("raw_days", 90), 90))
     proc_days = _days(cfg.get("processed_days", 60), 60)

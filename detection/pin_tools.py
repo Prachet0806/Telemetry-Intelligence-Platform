@@ -18,13 +18,27 @@ from ingestion.mcp_proxy import tool_fingerprint
 
 def list_tools(cmd: list[str], timeout: float = 30) -> list[dict]:
     msgs = [
-        {"jsonrpc": "2.0", "id": 1, "method": "initialize",
-         "params": {"protocolVersion": "2025-06-18", "capabilities": {}, "clientInfo": {"name": "tip-pin-tools"}}},
+        {
+            "jsonrpc": "2.0",
+            "id": 1,
+            "method": "initialize",
+            "params": {
+                "protocolVersion": "2025-06-18",
+                "capabilities": {},
+                "clientInfo": {"name": "tip-pin-tools"},
+            },
+        },
         {"jsonrpc": "2.0", "method": "notifications/initialized"},
         {"jsonrpc": "2.0", "id": 2, "method": "tools/list"},
     ]
-    out = subprocess.run(cmd, input="".join(json.dumps(m) + "\n" for m in msgs),
-                         capture_output=True, text=True, encoding="utf-8", timeout=timeout).stdout
+    out = subprocess.run(
+        cmd,
+        input="".join(json.dumps(m) + "\n" for m in msgs),
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        timeout=timeout,
+    ).stdout
     for line in out.splitlines():
         msg = json.loads(line)
         if msg.get("id") == 2:
@@ -51,7 +65,7 @@ def main(argv: list[str] | None = None) -> int:
     p = argparse.ArgumentParser(prog="pin_tools")
     p.add_argument("--server-id", required=True)
     args = p.parse_args(argv[:i])
-    print(render(args.server_id, list_tools(argv[i + 1:])))
+    print(render(args.server_id, list_tools(argv[i + 1 :])))
     return 0
 
 

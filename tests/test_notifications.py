@@ -1,4 +1,3 @@
-
 import pytest
 
 from reporting.notifications import send_severity_alert, should_alert
@@ -65,7 +64,9 @@ _BRIEF = {
 def _fake_post(monkeypatch, outcomes):
     """Each outcome is an HTTP status or an exception, used in order."""
     calls = []
-    monkeypatch.setattr("reporting.notifications._resolve_allowed", lambda _url: "93.184.216.34")
+    monkeypatch.setattr(
+        "reporting.notifications._resolve_allowed", lambda _url: "93.184.216.34"
+    )
 
     def post(url, ip, body, headers, timeout=10):
         calls.append((url, ip))
@@ -99,7 +100,10 @@ def test_send_alert_all_retries_fail(monkeypatch):
 def test_dns_answer_with_any_private_address_is_refused(monkeypatch):
     from reporting import notifications as n
 
-    answers = [(None, None, None, None, ("93.184.216.34", 443)), (None, None, None, None, ("10.0.0.5", 443))]
+    answers = [
+        (None, None, None, None, ("93.184.216.34", 443)),
+        (None, None, None, None, ("10.0.0.5", 443)),
+    ]
     monkeypatch.setattr(n.socket, "getaddrinfo", lambda *a, **k: answers)
     assert n._resolve_allowed("https://hooks.example/x") is None
 
@@ -108,8 +112,12 @@ def test_connection_is_pinned_to_the_validated_ip(monkeypatch):
     """DNS rebinding: a later lookup returning a private address must not matter."""
     from reporting import notifications as n
 
-    lookups = iter([[(None, None, None, None, ("93.184.216.34", 443))],
-                    [(None, None, None, None, ("127.0.0.1", 443))]])
+    lookups = iter(
+        [
+            [(None, None, None, None, ("93.184.216.34", 443))],
+            [(None, None, None, None, ("127.0.0.1", 443))],
+        ]
+    )
     monkeypatch.setattr(n.socket, "getaddrinfo", lambda *a, **k: next(lookups))
     seen = {}
 

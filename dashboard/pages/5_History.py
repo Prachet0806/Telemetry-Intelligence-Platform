@@ -60,7 +60,9 @@ elif ft is not None:
     c3.metric("Skipped", f"{s['skip_rate']:.0%}")
     c4.metric("Still open or in progress", f"{1 - s['resolved_rate']:.0%}")
     if s["most_skipped"]:
-        st.caption(f"Most often skipped: {s['most_skipped']}. Skip reasons below show why.")
+        st.caption(
+            f"Most often skipped: {s['most_skipped']}. Skip reasons below show why."
+        )
     chart = ft.set_index("title")[["done_rate", "skip_rate"]].rename(
         columns={"done_rate": "Done", "skip_rate": "Skipped"}
     )
@@ -70,8 +72,12 @@ elif ft is not None:
         column_config={
             "done_rate": st.column_config.NumberColumn("Done rate", format="percent"),
             "skip_rate": st.column_config.NumberColumn("Skip rate", format="percent"),
-            "resolved_rate": st.column_config.NumberColumn("Resolved rate", format="percent"),
-            "median_hours_to_done": st.column_config.NumberColumn("Median hours to done", format="%.1f"),
+            "resolved_rate": st.column_config.NumberColumn(
+                "Resolved rate", format="percent"
+            ),
+            "median_hours_to_done": st.column_config.NumberColumn(
+                "Median hours to done", format="%.1f"
+            ),
             "recent_skip_reasons": "Recent skip reasons",
         },
         width="stretch",
@@ -82,7 +88,10 @@ elif ft is not None:
         "An action that keeps getting skipped is a candidate to reword, re-route or drop from the playbook."
     )
     st.download_button(
-        "Download follow-through (.csv)", ft.to_csv(index=False), "recommendation_follow_through.csv", "text/csv"
+        "Download follow-through (.csv)",
+        ft.to_csv(index=False),
+        "recommendation_follow_through.csv",
+        "text/csv",
     )
 
 # ---------------------------------------------------------------------------
@@ -100,6 +109,7 @@ except Exception as exc:
 if q is not None and not q["briefings"]:
     st.info("No briefings logged yet. Open the Executive page to generate one.")
 elif q is not None:
+
     def _pct(v):
         return "n/a" if v is None else f"{v:.0%}"
 
@@ -109,13 +119,18 @@ elif q is not None:
     b3.metric("Gemini consistency pass rate", _pct(q["genai_consistency_pass_rate"]))
     b4.metric(
         "Gemini latency p50 / p95",
-        "n/a" if q["genai_p50_latency_ms"] is None
+        "n/a"
+        if q["genai_p50_latency_ms"] is None
         else f"{q['genai_p50_latency_ms'] / 1000:.1f}s / {q['genai_p95_latency_ms'] / 1000:.1f}s",
     )
     if q["fallback_reasons"]:
-        st.caption("Template fallbacks by reason: " + ", ".join(
-            f"{k.replace('_', ' ')} ({v})" for k, v in sorted(q["fallback_reasons"].items())
-        ))
+        st.caption(
+            "Template fallbacks by reason: "
+            + ", ".join(
+                f"{k.replace('_', ' ')} ({v})"
+                for k, v in sorted(q["fallback_reasons"].items())
+            )
+        )
     st.caption(
         "Consistency = the briefing states the same severity and dollar exposure as the brief. "
         "It is a cheap automatic check, not a substitute for human review."

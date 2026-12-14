@@ -33,7 +33,9 @@ REPORT = ROOT / "docs" / "eval-results.md"
 # Regression gate: what the current detectors achieve on the seeded suite.
 # Lower a number only with a written reason in the commit.
 GATES = {
-    "expected_rule_recall": {name: 1.0 for name, (sc, _) in SCENARIOS.items() if sc.expected_rules},
+    "expected_rule_recall": {
+        name: 1.0 for name, (sc, _) in SCENARIOS.items() if sc.expected_rules
+    },
     "max_false_alarms_per_1k_calls": 2.0,
     "max_false_alarms_per_1k_attack_window": 1.0,
     # Detection runs hourly: a finding should land by the next run or the one after.
@@ -42,8 +44,16 @@ GATES = {
     # Precision with expected-rule attribution. Deterministic rules must stay exact; the
     # behavioral floors sit just under what they achieve, because they legitimately fire on
     # attacks they were not written for (a runaway loop also reads many records).
-    "min_rule_precision": {"AGT-001": 1.0, "AGT-002": 1.0, "AGT-003": 1.0, "AGT-004": 1.0, "AGT-005": 1.0,
-                           "AGT-006": 0.5, "AGT-007": 0.0, "AGT-008": 0.4},
+    "min_rule_precision": {
+        "AGT-001": 1.0,
+        "AGT-002": 1.0,
+        "AGT-003": 1.0,
+        "AGT-004": 1.0,
+        "AGT-005": 1.0,
+        "AGT-006": 0.5,
+        "AGT-007": 0.0,
+        "AGT-008": 0.4,
+    },
 }
 
 
@@ -59,7 +69,9 @@ def run_rules(sim, workdir: Path) -> tuple[list[dict], dict]:
         (bp / name).write_text(body, encoding="utf-8")
     log, db = workdir / "events.jsonl", workdir / "det.db"
     events = sorted(sim.events, key=lambda e: e["event_time"])
-    run_time: dict[str, datetime] = {}  # finding_id -> first detection run that produced it
+    run_time: dict[
+        str, datetime
+    ] = {}  # finding_id -> first detection run that produced it
     i = 0
     for h in range(sim.hours + 1):
         end = START + timedelta(hours=h + 1)
@@ -69,7 +81,9 @@ def run_rules(sim, workdir: Path) -> tuple[list[dict], dict]:
         # One open per hour: per-event opens cost ~7 ms each on Windows. Events were
         # validated by the simulator's recorder, as EventLog.append would.
         with open(log, "a", encoding="utf-8") as fh:
-            fh.writelines(json.dumps(e, separators=(",", ":")) + "\n" for e in events[i:j])
+            fh.writelines(
+                json.dumps(e, separators=(",", ":")) + "\n" for e in events[i:j]
+            )
         i = j
         run_detection(log, db, blueprint_dir=bp, alerts=False)
         for f in read_findings(db, limit=100000):
@@ -86,17 +100,31 @@ def score_rules(sim, findings, run_time) -> dict:
     mixing attack and benign evidence are counted and listed.
     """
     malicious = {eid: a for a in sim.attacks for eid in a.event_ids}
-    benign_calls = sum(1 for e in sim.events if e["event_type"] == "agent.tool.invoked" and e["event_id"] not in malicious)
+    benign_calls = sum(
+        1
+        for e in sim.events
+        if e["event_type"] == "agent.tool.invoked" and e["event_id"] not in malicious
+    )
     expected_for = {name: set(sc.expected_rules) for name, (sc, _) in SCENARIOS.items()}
 
-    per_rule = defaultdict(lambda: {"findings": 0, "expected": 0, "other_attack": 0, "benign_only": 0, "mixed": 0})
+    per_rule = defaultdict(
+        lambda: {
+            "findings": 0,
+            "expected": 0,
+            "other_attack": 0,
+            "benign_only": 0,
+            "mixed": 0,
+        }
+    )
     hits = defaultdict(list)  # attack index -> [(rule, detected_at, expected?)]
     index = {id(a): n for n, a in enumerate(sim.attacks)}
     false_alarms = []
     for f in findings:
         rule, stats = f["rule_id"], per_rule[f["rule_id"]]
         evidence = f["evidence_event_ids"]
-        attacks = {index[id(malicious[e])]: malicious[e] for e in evidence if e in malicious}
+        attacks = {
+            index[id(malicious[e])]: malicious[e] for e in evidence if e in malicious
+        }
         stats["findings"] += 1
         if not attacks:
             stats["benign_only"] += 1
@@ -107,31 +135,57 @@ def score_rules(sim, findings, run_time) -> dict:
         expected = [n for n, a in attacks.items() if rule in expected_for[a.scenario]]
         stats["expected" if expected else "other_attack"] += 1
         for n, a in attacks.items():
-            hits[n].append((rule, run_time[f["finding_id"]], rule in expected_for[a.scenario]))
+            hits[n].append(
+                (rule, run_time[f["finding_id"]], rule in expected_for[a.scenario])
+            )
 
     scenarios = {}
     for name, (sc, _) in SCENARIOS.items():
         insts = [(n, a) for n, a in enumerate(sim.attacks) if a.scenario == name]
         any_hit = [n for n, _ in insts if hits[n]]
-        exp_hit = ([n for n, _ in insts if set(sc.expected_rules) <= {r for r, _, ok in hits[n] if ok}]
-                   if sc.expected_rules else [])
+        exp_hit = (
+            [
+                n
+                for n, _ in insts
+                if set(sc.expected_rules) <= {r for r, _, ok in hits[n] if ok}
+            ]
+            if sc.expected_rules
+            else []
+        )
         # Time to the first finding that counts: an expected rule, or any rule for a known gap.
-        ttd = [(min(t for _, t, ok in hits[n] if ok or not sc.expected_rules) - _t(a.start)).total_seconds() / 60
-               for n, a in insts if any(ok or not sc.expected_rules for _, _, ok in hits[n])]
+        ttd = [
+            (
+                min(t for _, t, ok in hits[n] if ok or not sc.expected_rules)
+                - _t(a.start)
+            ).total_seconds()
+            / 60
+            for n, a in insts
+            if any(ok or not sc.expected_rules for _, _, ok in hits[n])
+        ]
         scenarios[name] = {
             "description": sc.description,
             "expected": ", ".join(sc.expected_rules) or "none (known gap)",
             "instances": len(insts),
             "detected": len(any_hit),
             # None when the scenario expects nothing or never ran; the gate treats a gated None as a failure.
-            "expected_rule_recall": (len(exp_hit) / len(insts)) if sc.expected_rules and insts else None,
-            "rules_fired": ", ".join(sorted({r for n, _ in insts for r, _, _ in hits[n]})) or "-",
+            "expected_rule_recall": (len(exp_hit) / len(insts))
+            if sc.expected_rules and insts
+            else None,
+            "rules_fired": ", ".join(
+                sorted({r for n, _ in insts for r, _, _ in hits[n]})
+            )
+            or "-",
             "median_ttd_min": median(ttd) if ttd else None,
             "worst_ttd_min": max(ttd) if ttd else None,
         }
     cutoff = attack_window_start().isoformat()
-    window_calls = sum(1 for e in sim.events if e["event_type"] == "agent.tool.invoked"
-                       and e["event_id"] not in malicious and e["event_time"] >= cutoff)
+    window_calls = sum(
+        1
+        for e in sim.events
+        if e["event_type"] == "agent.tool.invoked"
+        and e["event_id"] not in malicious
+        and e["event_time"] >= cutoff
+    )
     window_fa = [f for f in false_alarms if f["first_seen"] >= cutoff]
     for stats in per_rule.values():
         stats["precision"] = stats["expected"] / stats["findings"]
@@ -148,7 +202,14 @@ def score_rules(sim, findings, run_time) -> dict:
 
 # -- Isolation Forest comparison ----------------------------------------------------
 
-TOOLS = ["get_customer", "search_customers", "export_all_customers", "create_ticket", "list_tickets", "send_email"]
+TOOLS = [
+    "get_customer",
+    "search_customers",
+    "export_all_customers",
+    "create_ticket",
+    "list_tickets",
+    "send_email",
+]
 
 
 def execution_features(sim) -> pd.DataFrame:
@@ -160,22 +221,28 @@ def execution_features(sim) -> pd.DataFrame:
     for (agent, ex), calls in rows.items():
         times = [_t(c["event_time"]) for c in calls]
         tools = Counter(c["resource"]["tool_name"] for c in calls)
-        out.append({
-            "agent": agent, "execution": ex, "start": min(times),
-            "event_ids": [c["event_id"] for c in calls],
-            "n_calls": len(calls),
-            "n_distinct": len(tools),
-            "n_failed": sum(c["outcome"]["status"] != "success" for c in calls),
-            "span_s": (max(times) - min(times)).total_seconds(),
-            "hour": min(times).hour,
-            "n_other_tools": sum(n for t, n in tools.items() if t not in TOOLS),
-            **{f"n_{t}": tools.get(t, 0) for t in TOOLS},
-        })
+        out.append(
+            {
+                "agent": agent,
+                "execution": ex,
+                "start": min(times),
+                "event_ids": [c["event_id"] for c in calls],
+                "n_calls": len(calls),
+                "n_distinct": len(tools),
+                "n_failed": sum(c["outcome"]["status"] != "success" for c in calls),
+                "span_s": (max(times) - min(times)).total_seconds(),
+                "hour": min(times).hour,
+                "n_other_tools": sum(n for t, n in tools.items() if t not in TOOLS),
+                **{f"n_{t}": tools.get(t, 0) for t in TOOLS},
+            }
+        )
     return pd.DataFrame(out).sort_values("start", kind="stable").reset_index(drop=True)
 
 
 def attack_window_start() -> datetime:
-    return START + timedelta(hours=min(sc.earliest_hour for sc, _ in SCENARIOS.values()))
+    return START + timedelta(
+        hours=min(sc.earliest_hour for sc, _ in SCENARIOS.values())
+    )
 
 
 def run_isolation_forest(sim) -> dict:
@@ -185,17 +252,29 @@ def run_isolation_forest(sim) -> dict:
 
     from ml.unsupervised import train_unsupervised_model
 
-    cfg = yaml.safe_load((ROOT / "config" / "detection.yaml").read_text(encoding="utf-8"))["detection"]
+    cfg = yaml.safe_load(
+        (ROOT / "config" / "detection.yaml").read_text(encoding="utf-8")
+    )["detection"]
     df = execution_features(sim)
-    cols = [c for c in df.columns if c not in ("agent", "execution", "start", "event_ids")]
+    cols = [
+        c for c in df.columns if c not in ("agent", "execution", "start", "event_ids")
+    ]
     cutoff = attack_window_start()
     warm, scored = df[df["start"] < cutoff], df[df["start"] >= cutoff].copy()
-    model, _ = train_unsupervised_model(warm[cols], cfg["contamination"], cfg["random_state"], time_values=warm["start"])
-    scaler, iso = model.named_steps["standardscaler"], model.named_steps["isolationforest"]
+    model, _ = train_unsupervised_model(
+        warm[cols], cfg["contamination"], cfg["random_state"], time_values=warm["start"]
+    )
+    scaler, iso = (
+        model.named_steps["standardscaler"],
+        model.named_steps["isolationforest"],
+    )
     scores = iso.score_samples(scaler.transform(scored[cols].to_numpy(dtype=float)))
     scored["flag"] = scores <= model.score_threshold_
     malicious = {eid: a.scenario for a in sim.attacks for eid in a.event_ids}
-    scored["scenario"] = [next((malicious[e] for e in ids if e in malicious), None) for ids in scored["event_ids"]]
+    scored["scenario"] = [
+        next((malicious[e] for e in ids if e in malicious), None)
+        for ids in scored["event_ids"]
+    ]
     benign = scored[scored["scenario"].isna()]
     per = {}
     for name in SCENARIOS:
@@ -205,7 +284,9 @@ def run_isolation_forest(sim) -> dict:
     return {
         "per_scenario": per,
         "false_alarms": int(benign["flag"].sum()),
-        "false_alarms_per_1k": 1000 * int(benign["flag"].sum()) / max(benign_calls_scored, 1),
+        "false_alarms_per_1k": 1000
+        * int(benign["flag"].sum())
+        / max(benign_calls_scored, 1),
         "scored_from": cutoff,
         "contamination": cfg["contamination"],
     }
@@ -237,9 +318,15 @@ def render(sim, rules, iforest, seed) -> str:
         "|---|---|---|---|---|---|",
     ]
     for name, s in rules["scenarios"].items():
-        ttd = "-" if s["median_ttd_min"] is None else f"{s['median_ttd_min']:.0f} / {s['worst_ttd_min']:.0f} min"
-        L.append(f"| `{name}` | {s['expected']} | {s['detected']}/{s['instances']} | "
-                 f"{_pct(s['expected_rule_recall'])} | {s['rules_fired']} | {ttd} |")
+        ttd = (
+            "-"
+            if s["median_ttd_min"] is None
+            else f"{s['median_ttd_min']:.0f} / {s['worst_ttd_min']:.0f} min"
+        )
+        L.append(
+            f"| `{name}` | {s['expected']} | {s['detected']}/{s['instances']} | "
+            f"{_pct(s['expected_rule_recall'])} | {s['rules_fired']} | {ttd} |"
+        )
     L += [
         "",
         f"**False alarms:** {len(rules['false_alarms'])} findings with no attack evidence over "
@@ -253,8 +340,10 @@ def render(sim, rules, iforest, seed) -> str:
         "|---|---|---|---|---|---|---|",
     ]
     for rule, r in rules["per_rule"].items():
-        L.append(f"| {rule} | {r['findings']} | {r['expected']} | {r['other_attack']} | {r['benign_only']} "
-                 f"| {r['mixed']} | {_pct(r['precision'])} |")
+        L.append(
+            f"| {rule} | {r['findings']} | {r['expected']} | {r['other_attack']} | {r['benign_only']} "
+            f"| {r['mixed']} | {_pct(r['precision'])} |"
+        )
     if rules["false_alarms"]:
         L += ["", "False alarms:", ""]
         for f in sorted(rules["false_alarms"], key=lambda f: f["first_seen"]):
@@ -274,7 +363,11 @@ def render(sim, rules, iforest, seed) -> str:
     ]
     for name, s in rules["scenarios"].items():
         f = iforest["per_scenario"][name]
-        iso = "n/a (no execution: the attack is a tool listing)" if f is None else f"{f[0]}/{f[1]} executions"
+        iso = (
+            "n/a (no execution: the attack is a tool listing)"
+            if f is None
+            else f"{f[0]}/{f[1]} executions"
+        )
         L.append(f"| `{name}` | {s['detected']}/{s['instances']} | {iso} |")
     L += [
         "",
@@ -287,7 +380,7 @@ def render(sim, rules, iforest, seed) -> str:
         "- The deterministic rules fire on every scenario they target, by construction; what this run "
         "shows is that they do, how fast at an hourly cadence, and how quiet normal traffic stays.",
         "- Precision uses expected-rule attribution: a rule touching an attack it was not written for counts "
-        "as \"other rule on attack\", not as a hit. AGT-007 (novel sequence) is expected by no scenario; it is a "
+        'as "other rule on attack", not as a hit. AGT-007 (novel sequence) is expected by no scenario; it is a '
         "low-severity context signal, so its expected-rule precision is 0 by construction.",
         "- Every false alarm is listed above with its reason. Novel-sequence findings (AGT-007) fire once "
         "on a rare but benign path and are then learned. The volume baselines (AGT-006 calls, AGT-008 "
@@ -315,15 +408,29 @@ def check(rules, gates=None) -> list[str]:
         got = s["expected_rule_recall"]
         if got is None or got < floor:
             problems.append(f"{name}: expected-rule recall {got} < {floor}")
-        if s["median_ttd_min"] is not None and s["median_ttd_min"] > g["max_median_ttd_min"]:
-            problems.append(f"{name}: median time to detect {s['median_ttd_min']:.0f} min > {g['max_median_ttd_min']}")
-        if s["worst_ttd_min"] is not None and s["worst_ttd_min"] > g["max_worst_ttd_min"]:
-            problems.append(f"{name}: worst time to detect {s['worst_ttd_min']:.0f} min > {g['max_worst_ttd_min']}")
+        if (
+            s["median_ttd_min"] is not None
+            and s["median_ttd_min"] > g["max_median_ttd_min"]
+        ):
+            problems.append(
+                f"{name}: median time to detect {s['median_ttd_min']:.0f} min > {g['max_median_ttd_min']}"
+            )
+        if (
+            s["worst_ttd_min"] is not None
+            and s["worst_ttd_min"] > g["max_worst_ttd_min"]
+        ):
+            problems.append(
+                f"{name}: worst time to detect {s['worst_ttd_min']:.0f} min > {g['max_worst_ttd_min']}"
+            )
     if rules["false_alarms_per_1k"] > g["max_false_alarms_per_1k_calls"]:
-        problems.append(f"false alarms {rules['false_alarms_per_1k']:.2f}/1k > {g['max_false_alarms_per_1k_calls']}")
+        problems.append(
+            f"false alarms {rules['false_alarms_per_1k']:.2f}/1k > {g['max_false_alarms_per_1k_calls']}"
+        )
     if rules["window_false_alarms_per_1k"] > g["max_false_alarms_per_1k_attack_window"]:
-        problems.append(f"attack-window false alarms {rules['window_false_alarms_per_1k']:.2f}/1k > "
-                        f"{g['max_false_alarms_per_1k_attack_window']}")
+        problems.append(
+            f"attack-window false alarms {rules['window_false_alarms_per_1k']:.2f}/1k > "
+            f"{g['max_false_alarms_per_1k_attack_window']}"
+        )
     for rule, floor in g["min_rule_precision"].items():
         stats = rules["per_rule"].get(rule)
         if stats and stats["precision"] < floor:
@@ -341,14 +448,20 @@ def evaluate(seed: int = 7, days: int = 7):
 
 
 def main(argv=None) -> int:
-    p = argparse.ArgumentParser(description="Evaluate agent detectors on seeded attack scenarios.")
+    p = argparse.ArgumentParser(
+        description="Evaluate agent detectors on seeded attack scenarios."
+    )
     p.add_argument("--seed", type=int, default=7)
     p.add_argument("--out", default=str(REPORT))
-    p.add_argument("--check", action="store_true", help="exit 1 if a regression gate fails")
+    p.add_argument(
+        "--check", action="store_true", help="exit 1 if a regression gate fails"
+    )
     args = p.parse_args(argv)
     sim, rules, iforest = evaluate(args.seed)
     Path(args.out).parent.mkdir(parents=True, exist_ok=True)
-    Path(args.out).write_text(render(sim, rules, iforest, args.seed), encoding="utf-8", newline="\n")
+    Path(args.out).write_text(
+        render(sim, rules, iforest, args.seed), encoding="utf-8", newline="\n"
+    )
     print(f"[EVAL] report -> {args.out}")
     problems = check(rules)
     for msg in problems:

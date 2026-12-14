@@ -27,7 +27,12 @@ from pathlib import Path
 from typing import Any
 
 SCHEMA_VERSION = "agent-1.0"
-EVENT_TYPES = {"mcp.tools.listed", "agent.tool.invoked", "trace.span", "proxy.message.oversize"}
+EVENT_TYPES = {
+    "mcp.tools.listed",
+    "agent.tool.invoked",
+    "trace.span",
+    "proxy.message.oversize",
+}
 SOURCE_TYPES = {"mcp_proxy", "otel"}
 SPAN_CATEGORIES = {"model_call", "cloud_api", "tool_call", "other"}
 OUTCOME_STATUSES = {"success", "tool_error", "rpc_error", "no_response"}
@@ -58,11 +63,15 @@ def evidence_digest(value: Any) -> tuple[str, str]:
     """
     import hmac
 
-    canonical = json.dumps(value, sort_keys=True, separators=(",", ":"), default=str).encode("utf-8")
+    canonical = json.dumps(
+        value, sort_keys=True, separators=(",", ":"), default=str
+    ).encode("utf-8")
     key = os.getenv("TIP_EVIDENCE_KEY", "")
     if key:
-        return (hmac.new(key.encode("utf-8"), canonical, hashlib.sha256).hexdigest(),
-                f"hmac-sha256:{os.getenv('TIP_EVIDENCE_KEY_ID', 'k1')}")
+        return (
+            hmac.new(key.encode("utf-8"), canonical, hashlib.sha256).hexdigest(),
+            f"hmac-sha256:{os.getenv('TIP_EVIDENCE_KEY_ID', 'k1')}",
+        )
     return hashlib.sha256(canonical).hexdigest(), "sha256"
 
 
@@ -95,7 +104,10 @@ def parse_traceparent(value) -> tuple[str, str] | None:
     """(trace_id, span_id) from a W3C traceparent header value, or None if malformed."""
     import re
 
-    m = re.fullmatch(r"[0-9a-f]{2}-([0-9a-f]{32})-([0-9a-f]{16})-[0-9a-f]{2}", str(value or "").strip())
+    m = re.fullmatch(
+        r"[0-9a-f]{2}-([0-9a-f]{32})-([0-9a-f]{16})-[0-9a-f]{2}",
+        str(value or "").strip(),
+    )
     if not m or set(m.group(1)) == {"0"} or set(m.group(2)) == {"0"}:
         return None
     return m.group(1), m.group(2)
@@ -104,7 +116,9 @@ def parse_traceparent(value) -> tuple[str, str] | None:
 def _hex(value, n: int, field: str, optional: bool = False) -> None:
     import re
 
-    ok = (value is None and optional) or (isinstance(value, str) and re.fullmatch(f"[0-9a-f]{{{n}}}", value))
+    ok = (value is None and optional) or (
+        isinstance(value, str) and re.fullmatch(f"[0-9a-f]{{{n}}}", value)
+    )
     _require(bool(ok), f"{field} must be {n} lowercase hex characters")
 
 
@@ -125,7 +139,10 @@ def _nonempty_str(event: dict, *path: str) -> str:
     for key in path:
         _require(isinstance(node, dict) and key in node, f"missing {'.'.join(path)}")
         node = node[key]
-    _require(isinstance(node, str) and node.strip() != "", f"{'.'.join(path)} must be a non-empty string")
+    _require(
+        isinstance(node, str) and node.strip() != "",
+        f"{'.'.join(path)} must be a non-empty string",
+    )
     return node
 
 
@@ -141,75 +158,126 @@ def _iso(value: str, field: str) -> None:
 def _hash(value: Any, field: str) -> None:
     import re
 
-    _require(value is None or (isinstance(value, str) and re.fullmatch(r"[0-9a-f]{64}", value) is not None),
-             f"{field} must be a lowercase SHA-256 hex digest or null")
+    _require(
+        value is None
+        or (
+            isinstance(value, str) and re.fullmatch(r"[0-9a-f]{64}", value) is not None
+        ),
+        f"{field} must be a lowercase SHA-256 hex digest or null",
+    )
 
 
 def _duration(value: Any, field: str, optional: bool) -> None:
     import math
 
     ok = (value is None and optional) or (
-        isinstance(value, (int, float)) and not isinstance(value, bool) and math.isfinite(value) and value >= 0)
+        isinstance(value, (int, float))
+        and not isinstance(value, bool)
+        and math.isfinite(value)
+        and value >= 0
+    )
     _require(ok, f"{field} must be a finite, non-negative number")
+
 
 def validate_agent_event(event: dict) -> dict:
     """Return the event unchanged, or raise ValueError naming the first problem."""
     _require(isinstance(event, dict), "event must be an object")
-    _require(event.get("schema_version") == SCHEMA_VERSION, f"schema_version must be {SCHEMA_VERSION}")
+    _require(
+        event.get("schema_version") == SCHEMA_VERSION,
+        f"schema_version must be {SCHEMA_VERSION}",
+    )
     _nonempty_str(event, "event_id")
     etype = _nonempty_str(event, "event_type")
     _require(etype in EVENT_TYPES, f"unknown event_type {etype!r}")
     _iso(_nonempty_str(event, "event_time"), "event_time")
     _iso(_nonempty_str(event, "observed_time"), "observed_time")
     _nonempty_str(event, "source", "name")
-    _require(event["source"].get("type") in SOURCE_TYPES, f"source.type must be one of {sorted(SOURCE_TYPES)}")
+    _require(
+        event["source"].get("type") in SOURCE_TYPES,
+        f"source.type must be one of {sorted(SOURCE_TYPES)}",
+    )
     _nonempty_str(event, "actor", "id")
     _require(event["actor"].get("type") == "agent", "actor.type must be agent")
     client = event["actor"].get("client_name")
-    _require(client is None or isinstance(client, str), "actor.client_name must be a string")
+    _require(
+        client is None or isinstance(client, str), "actor.client_name must be a string"
+    )
     _nonempty_str(event, "execution", "session_id")
     _nonempty_str(event, "execution", "execution_id")
     _hex(event["execution"].get("trace_id"), 32, "execution.trace_id", optional=True)
     host = event["execution"].get("host_session")
-    _require(host is None or (isinstance(host, str) and host.strip() != ""), "execution.host_session must be non-empty")
-    _require(event["execution"].get("correlation") in (None, "execution", "session"),
-             "execution.correlation must be 'execution' or 'session'")
-    _hex(event["execution"].get("parent_span_id"), 16, "execution.parent_span_id", optional=True)
+    _require(
+        host is None or (isinstance(host, str) and host.strip() != ""),
+        "execution.host_session must be non-empty",
+    )
+    _require(
+        event["execution"].get("correlation") in (None, "execution", "session"),
+        "execution.correlation must be 'execution' or 'session'",
+    )
+    _hex(
+        event["execution"].get("parent_span_id"),
+        16,
+        "execution.parent_span_id",
+        optional=True,
+    )
 
     if etype == "proxy.message.oversize":
         msg = _obj(event, "message", "missing message")
         _require(msg.get("direction") in ("client", "server"), "bad message.direction")
-        _require(isinstance(msg.get("bytes"), int) and isinstance(msg.get("limit"), int), "bad message size")
+        _require(
+            isinstance(msg.get("bytes"), int) and isinstance(msg.get("limit"), int),
+            "bad message size",
+        )
     elif etype == "trace.span":
         span = _obj(event, "span", "missing span")
         _hex(span.get("trace_id"), 32, "span.trace_id")
         _hex(span.get("span_id"), 16, "span.span_id")
         _hex(span.get("parent_span_id"), 16, "span.parent_span_id", optional=True)
         _nonempty_str(event, "span", "name")
-        _require(span.get("category") in SPAN_CATEGORIES, f"bad span.category {span.get('category')!r}")
-        _require(span.get("status") in ("ok", "error"), f"bad span.status {span.get('status')!r}")
+        _require(
+            span.get("category") in SPAN_CATEGORIES,
+            f"bad span.category {span.get('category')!r}",
+        )
+        _require(
+            span.get("status") in ("ok", "error"),
+            f"bad span.status {span.get('status')!r}",
+        )
         _duration(span.get("duration_ms"), "span.duration_ms", optional=False)
         attrs = span.get("attributes", {})
-        _require(isinstance(attrs, dict) and all(isinstance(v, (str, int, float, bool)) for v in attrs.values()),
-                 "span.attributes must map names to scalars")
+        _require(
+            isinstance(attrs, dict)
+            and all(isinstance(v, (str, int, float, bool)) for v in attrs.values()),
+            "span.attributes must map names to scalars",
+        )
     elif etype == "mcp.tools.listed":
-        _require(event.get("fingerprint_version") in (None, 1, 2), "fingerprint_version must be 1 or 2")
+        _require(
+            event.get("fingerprint_version") in (None, 1, 2),
+            "fingerprint_version must be 1 or 2",
+        )
         tools = _obj(event, "tools", "tools must be an object of name -> hash")
         for name, digest in tools.items():
             _require(isinstance(name, str) and name != "", "tool names must be strings")
             _hash(digest, f"tools.{name}")
     else:
-        _nonempty_str(event, "resource", "server_id")  # detection keys every call by server and tool
+        _nonempty_str(
+            event, "resource", "server_id"
+        )  # detection keys every call by server and tool
         _nonempty_str(event, "resource", "tool_name")
         outcome = _obj(event, "outcome", "missing outcome")
-        _require(outcome.get("status") in OUTCOME_STATUSES, f"bad outcome.status {outcome.get('status')!r}")
+        _require(
+            outcome.get("status") in OUTCOME_STATUSES,
+            f"bad outcome.status {outcome.get('status')!r}",
+        )
         _duration(outcome.get("duration_ms"), "outcome.duration_ms", optional=True)
         evidence = _obj(event, "evidence", "missing evidence")
         _hash(evidence.get("arguments_sha256"), "evidence.arguments_sha256")
         _hash(evidence.get("result_sha256"), "evidence.result_sha256")
         method = evidence.get("digest", "sha256")
-        _require(method == "sha256" or (isinstance(method, str) and method.startswith("hmac-sha256:")),
-                 "evidence.digest must be 'sha256' or 'hmac-sha256:<key id>'")
+        _require(
+            method == "sha256"
+            or (isinstance(method, str) and method.startswith("hmac-sha256:")),
+            "evidence.digest must be 'sha256' or 'hmac-sha256:<key id>'",
+        )
     return event
 
 
@@ -255,7 +323,9 @@ class EventLog:
 
     def __init__(self, path: str | Path):
         self.path = Path(path)
-        (self.path.parent if _is_single_file(self.path) else self.path).mkdir(parents=True, exist_ok=True)
+        (self.path.parent if _is_single_file(self.path) else self.path).mkdir(
+            parents=True, exist_ok=True
+        )
         self._lock = threading.Lock()
 
     def target(self) -> Path:
@@ -289,7 +359,11 @@ def _chain_link(prev: str, line: bytes) -> str:
 
     key = os.getenv("TIP_LOG_KEY", "")
     data = prev.encode("ascii") + line
-    return hmac.new(key.encode("utf-8"), data, hashlib.sha256).hexdigest() if key else hashlib.sha256(data).hexdigest()
+    return (
+        hmac.new(key.encode("utf-8"), data, hashlib.sha256).hexdigest()
+        if key
+        else hashlib.sha256(data).hexdigest()
+    )
 
 
 def _last_link(chain: Path) -> str:
@@ -323,11 +397,15 @@ def verify_log(path: str | Path = DEFAULT_EVENTS_PATH) -> list[str]:
         for n, line in enumerate(lines, 1):
             prev = _chain_link(prev, line)
             if n > len(links) or links[n - 1] != prev:
-                problems.append(f"{file.name}: line {n} does not match its hash chain (edited, inserted or removed)")
+                problems.append(
+                    f"{file.name}: line {n} does not match its hash chain (edited, inserted or removed)"
+                )
                 break
         else:
             if len(links) != len(lines):
-                problems.append(f"{file.name}: chain has {len(links)} links for {len(lines)} lines (truncated)")
+                problems.append(
+                    f"{file.name}: chain has {len(links)} links for {len(lines)} lines (truncated)"
+                )
     return problems
 
 
@@ -339,7 +417,9 @@ def log_files(path: str | Path = DEFAULT_EVENTS_PATH) -> list[Path]:
     return sorted(path.glob("*.jsonl")) if path.is_dir() else []
 
 
-def load_agent_events(path: str | Path = DEFAULT_EVENTS_PATH) -> tuple[list[dict], list[dict]]:
+def load_agent_events(
+    path: str | Path = DEFAULT_EVENTS_PATH,
+) -> tuple[list[dict], list[dict]]:
     """Read the log. Returns (valid events, rejected rows with their reason).
 
     A missing log is empty; unreadable lines are rejected, not dropped.
@@ -353,7 +433,9 @@ def load_agent_events(path: str | Path = DEFAULT_EVENTS_PATH) -> tuple[list[dict
                 try:
                     valid.append(validate_agent_event(json.loads(line)))
                 except (ValueError, TypeError) as exc:
-                    rejected.append({"file": file.name, "line": lineno, "reason": str(exc)})
+                    rejected.append(
+                        {"file": file.name, "line": lineno, "reason": str(exc)}
+                    )
     return valid, rejected
 
 
@@ -362,8 +444,14 @@ if __name__ == "__main__":
 
     target = sys.argv[2] if len(sys.argv) > 2 else str(DEFAULT_EVENTS_PATH)
     if sys.argv[1:2] != ["verify"]:
-        print("usage: python -m ingestion.agent_events verify [log path]", file=sys.stderr)
+        print(
+            "usage: python -m ingestion.agent_events verify [log path]", file=sys.stderr
+        )
         sys.exit(2)
     found = verify_log(target)
-    print("\n".join(found) if found else f"[INTEGRITY] {target}: every hash chain verifies")
+    print(
+        "\n".join(found)
+        if found
+        else f"[INTEGRITY] {target}: every hash chain verifies"
+    )
     sys.exit(1 if found else 0)

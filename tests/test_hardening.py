@@ -13,16 +13,38 @@ def test_findings_filter_by_agent_in_sql(tmp_path):
 
     db = tmp_path / "d.db"
     store = DetectionStore(db)
-    mk = lambda agent, key, t: Finding("AGT-001", "1", "t", "high", "high", agent, key, "r",  # noqa: E731
-                                       ["e"], ["x"], t, t)
+    mk = lambda agent, key, t: Finding(
+        "AGT-001",
+        "1",
+        "t",
+        "high",
+        "high",
+        agent,
+        key,
+        "r",  # noqa: E731
+        ["e"],
+        ["x"],
+        t,
+        t,
+    )
     from collections import Counter
 
-    store.commit_run([], [mk("quiet", "q", "2026-01-01T00:00:00+00:00")]
-                     + [mk("busy", f"b{i}", f"2026-02-01T00:00:{i:02d}+00:00") for i in range(5)],
-                     rate_counts=Counter(), bigrams=Counter(), executions=set(), tool_hashes={})
+    store.commit_run(
+        [],
+        [mk("quiet", "q", "2026-01-01T00:00:00+00:00")]
+        + [mk("busy", f"b{i}", f"2026-02-01T00:00:{i:02d}+00:00") for i in range(5)],
+        rate_counts=Counter(),
+        bigrams=Counter(),
+        executions=set(),
+        tool_hashes={},
+    )
     store.close()
-    assert read_findings(db, limit=3) and all(f["agent_id"] == "busy" for f in read_findings(db, limit=3))
-    assert [f["agent_id"] for f in read_findings(db, limit=3, agent_id="quiet")] == ["quiet"]
+    assert read_findings(db, limit=3) and all(
+        f["agent_id"] == "busy" for f in read_findings(db, limit=3)
+    )
+    assert [f["agent_id"] for f in read_findings(db, limit=3, agent_id="quiet")] == [
+        "quiet"
+    ]
 
 
 def test_webhooks_must_use_https():
@@ -80,7 +102,9 @@ def test_password_check_is_constant_time(monkeypatch):
 
     calls = []
     real = auth.hmac.compare_digest
-    monkeypatch.setattr(auth.hmac, "compare_digest", lambda a, b: calls.append(1) or real(a, b))
+    monkeypatch.setattr(
+        auth.hmac, "compare_digest", lambda a, b: calls.append(1) or real(a, b)
+    )
     monkeypatch.setenv("DASH_PASS_ADMIN", "s3cret")
     assert auth.check_login("admin", "s3cret") == "admin"
     assert auth.check_login("admin", "wrong") is None
@@ -101,5 +125,7 @@ def test_config_reloads_when_the_file_changes(tmp_path):
 
     assert load() == "1" and load() == "1" and len(reads) == 1  # cached
     p.write_text("2", encoding="utf-8")
-    os.utime(p, ns=(time.time_ns(), time.time_ns() + 10**9))  # make sure the mtime moves
+    os.utime(
+        p, ns=(time.time_ns(), time.time_ns() + 10**9)
+    )  # make sure the mtime moves
     assert load() == "2" and len(reads) == 2

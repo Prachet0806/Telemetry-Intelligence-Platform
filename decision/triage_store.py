@@ -86,7 +86,9 @@ def set_status(
             (status, now, run_id, action_id, old_status),
         )
         if cur.rowcount != 1:
-            raise ValueError(f"status of {action_id!r} changed concurrently; reload and retry")
+            raise ValueError(
+                f"status of {action_id!r} changed concurrently; reload and retry"
+            )
         c.execute(
             "INSERT INTO triage_events(run_id,action_id,old_status,new_status,actor,reason,changed_at) "
             "VALUES(?,?,?,?,?,?,?)",
@@ -107,7 +109,11 @@ def get_run(run_id: str, db_path=None) -> list[dict]:
     if c is None:
         return []
     try:
-        return rows_as_dicts(c.execute("SELECT * FROM triage WHERE run_id=? ORDER BY action_id", (run_id,)))
+        return rows_as_dicts(
+            c.execute(
+                "SELECT * FROM triage WHERE run_id=? ORDER BY action_id", (run_id,)
+            )
+        )
     except sqlite3.OperationalError:
         return []
     finally:

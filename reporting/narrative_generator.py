@@ -36,7 +36,9 @@ class NarrativeResult:
 
     text: str
     source: str  # "genai" or "fallback"
-    fallback_reason: str | None  # no_api_key | missing_dependency | provider_error | empty_response
+    fallback_reason: (
+        str | None
+    )  # no_api_key | missing_dependency | provider_error | empty_response
     model: str | None
     latency_ms: int | None
     consistency: dict
@@ -67,7 +69,10 @@ def check_consistency(text: str, brief: dict) -> dict:
     """
     severity = str(brief.get("Severity", "") or "").strip()
     # "(?!-)" stops "high-risk events" from counting as a High severity statement.
-    severity_ok = bool(severity) and re.search(rf"\b{re.escape(severity)}\b(?!-)", text or "", re.I) is not None
+    severity_ok = (
+        bool(severity)
+        and re.search(rf"\b{re.escape(severity)}\b(?!-)", text or "", re.I) is not None
+    )
     exposure = brief.get("Estimated Financial Exposure Raw")
     if not isinstance(exposure, (int, float)) or isinstance(exposure, bool):
         exposure = _amount(brief.get("Estimated Financial Exposure"))
@@ -77,7 +82,10 @@ def check_consistency(text: str, brief: dict) -> dict:
         amounts = []
         for m in _AMOUNT.finditer(text or ""):
             try:
-                amounts.append(float(m.group(1).replace(",", "")) * _SCALE.get((m.group(2) or "").lower(), 1))
+                amounts.append(
+                    float(m.group(1).replace(",", ""))
+                    * _SCALE.get((m.group(2) or "").lower(), 1)
+                )
             except ValueError:
                 continue
         tolerance = max(abs(float(exposure)) * 0.01, 0.5)
@@ -132,7 +140,9 @@ def generate_decision_narrative_with_meta(brief: dict) -> NarrativeResult:
     )
 
     def _fallback(reason: str) -> NarrativeResult:
-        return NarrativeResult(fallback, "fallback", reason, None, None, check_consistency(fallback, brief))
+        return NarrativeResult(
+            fallback, "fallback", reason, None, None, check_consistency(fallback, brief)
+        )
 
     api_key = (os.getenv("GOOGLE_API_KEY") or "").strip()
     if not api_key:
@@ -176,5 +186,10 @@ def generate_decision_narrative_with_meta(brief: dict) -> NarrativeResult:
         return _fallback("empty_response")
     latency_ms = int((time.monotonic() - started) * 1000)
     return NarrativeResult(
-        text, "genai", None, GENAI_NARRATIVE_MODEL, latency_ms, check_consistency(text, brief)
+        text,
+        "genai",
+        None,
+        GENAI_NARRATIVE_MODEL,
+        latency_ms,
+        check_consistency(text, brief),
     )

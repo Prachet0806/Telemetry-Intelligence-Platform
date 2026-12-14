@@ -25,7 +25,9 @@ def make_handler(module):
             pass
 
         def do_POST(self):
-            msg = json.loads(self.rfile.read(int(self.headers.get("Content-Length") or 0)))
+            msg = json.loads(
+                self.rfile.read(int(self.headers.get("Content-Length") or 0))
+            )
             reply = handle(msg, module.NAME, module.VERSION, module.TOOLS)
             if reply is None:  # notification
                 self.send_response(202)
@@ -47,12 +49,18 @@ def make_handler(module):
     return Handler
 
 
-def server(module_name: str, host: str = "127.0.0.1", port: int = 9001) -> ThreadingHTTPServer:
-    return ThreadingHTTPServer((host, port), make_handler(importlib.import_module(module_name)))
+def server(
+    module_name: str, host: str = "127.0.0.1", port: int = 9001
+) -> ThreadingHTTPServer:
+    return ThreadingHTTPServer(
+        (host, port), make_handler(importlib.import_module(module_name))
+    )
 
 
 if __name__ == "__main__":
-    name, host, port = (sys.argv[1:] + ["customer_db", "127.0.0.1", "9001"][len(sys.argv) - 1:])[:3]
+    name, host, port = (
+        sys.argv[1:] + ["customer_db", "127.0.0.1", "9001"][len(sys.argv) - 1 :]
+    )[:3]
     srv = server(name, host, int(port))
     print(f"[demo] {name} on http://{host}:{port}/mcp", file=sys.stderr)
     srv.serve_forever()

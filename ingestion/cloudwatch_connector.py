@@ -215,8 +215,12 @@ def fetch_cloudwatch_events(
                     records = body
                 else:
                     records = None
-                if not isinstance(records, list) or not all(isinstance(r, dict) for r in records):
-                    raw_events.malformed.append(ident)  # counted and identified, never silently dropped
+                if not isinstance(records, list) or not all(
+                    isinstance(r, dict) for r in records
+                ):
+                    raw_events.malformed.append(
+                        ident
+                    )  # counted and identified, never silently dropped
                     continue
                 raw_events.extend(records)
 
@@ -234,7 +238,9 @@ def fetch_cloudwatch_events(
                 )
             if next_token in seen_tokens:
                 # Pages may be missing: never return a partial batch as a complete one.
-                raise CloudWatchFetchError("CloudWatch repeated a pagination token; the fetch is incomplete")
+                raise CloudWatchFetchError(
+                    "CloudWatch repeated a pagination token; the fetch is incomplete"
+                )
             if not next_token:
                 break
             seen_tokens.add(next_token)

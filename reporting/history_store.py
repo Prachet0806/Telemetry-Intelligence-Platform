@@ -38,7 +38,10 @@ def acquire_lease(name: str, holder: str, ttl_seconds: float, db_path=None) -> b
     now = datetime.now(timezone.utc)
     expires = (now + timedelta(seconds=ttl_seconds)).isoformat()
     with _conn(db_path) as c:
-        c.execute("INSERT INTO run_lease VALUES(?,?,?) ON CONFLICT DO NOTHING", (name, "", _UNHELD))
+        c.execute(
+            "INSERT INTO run_lease VALUES(?,?,?) ON CONFLICT DO NOTHING",
+            (name, "", _UNHELD),
+        )
         cur = c.execute(
             "UPDATE run_lease SET holder=?, expires_at=? WHERE name=? AND (expires_at < ? OR holder=?)",
             (holder, expires, name, now.isoformat(), holder),
@@ -48,7 +51,10 @@ def acquire_lease(name: str, holder: str, ttl_seconds: float, db_path=None) -> b
 
 def release_lease(name: str, holder: str, db_path=None) -> None:
     with _conn(db_path) as c:
-        c.execute("UPDATE run_lease SET expires_at=? WHERE name=? AND holder=?", (_UNHELD, name, holder))
+        c.execute(
+            "UPDATE run_lease SET expires_at=? WHERE name=? AND holder=?",
+            (_UNHELD, name, holder),
+        )
 
 
 def lease_expiry(name: str, db_path=None) -> str | None:
@@ -56,7 +62,9 @@ def lease_expiry(name: str, db_path=None) -> str | None:
     if c is None:
         return None
     try:
-        r = c.execute("SELECT expires_at FROM run_lease WHERE name=?", (name,)).fetchone()
+        r = c.execute(
+            "SELECT expires_at FROM run_lease WHERE name=?", (name,)
+        ).fetchone()
         return r[0] if r else None
     except sqlite3.OperationalError:
         return None
@@ -98,11 +106,13 @@ def list_runs(limit: int = 50, db_path=None) -> list[dict]:
     if c is None:
         return []
     try:
-        return rows_as_dicts(c.execute(
-            "SELECT run_id,timestamp,severity,exposure,anomaly_rate,high_risk_pct,total_events"
-            " FROM runs ORDER BY timestamp DESC LIMIT ?",
-            (limit,),
-        ))
+        return rows_as_dicts(
+            c.execute(
+                "SELECT run_id,timestamp,severity,exposure,anomaly_rate,high_risk_pct,total_events"
+                " FROM runs ORDER BY timestamp DESC LIMIT ?",
+                (limit,),
+            )
+        )
     except sqlite3.OperationalError:
         return []
     finally:
@@ -114,7 +124,9 @@ def get_brief(run_id: str, db_path=None) -> dict | None:
     if c is None:
         return None
     try:
-        r = c.execute("SELECT brief_json FROM runs WHERE run_id=?", (run_id,)).fetchone()
+        r = c.execute(
+            "SELECT brief_json FROM runs WHERE run_id=?", (run_id,)
+        ).fetchone()
         return json.loads(r[0]) if r else None
     except sqlite3.OperationalError:
         return None
@@ -165,7 +177,11 @@ _WATERMARK_UPSERT = (
 
 def _utc_iso(value: str) -> str:
     t = datetime.fromisoformat(str(value).replace("Z", "+00:00"))
-    return (t if t.tzinfo else t.replace(tzinfo=timezone.utc)).astimezone(timezone.utc).isoformat()
+    return (
+        (t if t.tzinfo else t.replace(tzinfo=timezone.utc))
+        .astimezone(timezone.utc)
+        .isoformat()
+    )
 
 
 def set_watermark(source: str, last_event_time: str, db_path=None) -> None:
@@ -215,7 +231,11 @@ def storage_status(db_path=None) -> str:
 
 
 def commit_ingestion_checkpoint(
-    source: str, events: list[dict], last_event_time: str | None, db_path=None, rejected=()
+    source: str,
+    events: list[dict],
+    last_event_time: str | None,
+    db_path=None,
+    rejected=(),
 ) -> None:
     """Persist processed IDs, rejected IDs (with why) and the monotonic watermark together.
 

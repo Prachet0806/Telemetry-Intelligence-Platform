@@ -24,8 +24,16 @@ from reporting.db import connect_readonly, table_names
 
 STATUSES = ("done", "skipped", "in_progress", "open")
 COLUMNS = [
-    "title", "priority", "owner", "recommended", *STATUSES, "done_rate", "skip_rate",
-    "resolved_rate", "median_hours_to_done", "recent_skip_reasons",
+    "title",
+    "priority",
+    "owner",
+    "recommended",
+    *STATUSES,
+    "done_rate",
+    "skip_rate",
+    "resolved_rate",
+    "median_hours_to_done",
+    "recent_skip_reasons",
 ]
 
 
@@ -38,9 +46,9 @@ def _tables(conn) -> set[str]:
 
 def _hours(start: str | None, end: str | None) -> float | None:
     try:
-        delta = datetime.fromisoformat(end.replace("Z", "+00:00")) - datetime.fromisoformat(
-            start.replace("Z", "+00:00")
-        )
+        delta = datetime.fromisoformat(
+            end.replace("Z", "+00:00")
+        ) - datetime.fromisoformat(start.replace("Z", "+00:00"))
     except (AttributeError, TypeError, ValueError):
         return None
     hours = delta.total_seconds() / 3600
@@ -66,7 +74,9 @@ def follow_through(db_path=None) -> pd.DataFrame:
                 conn,
             )
             if "triage_events" in tables
-            else pd.DataFrame(columns=["run_id", "action_id", "new_status", "reason", "changed_at"])
+            else pd.DataFrame(
+                columns=["run_id", "action_id", "new_status", "reason", "changed_at"]
+            )
         )
         runs = (
             pd.read_sql_query("SELECT run_id, timestamp FROM runs", conn)
@@ -82,26 +92,42 @@ def follow_through(db_path=None) -> pd.DataFrame:
     started = dict(zip(runs["run_id"], runs["timestamp"]))
     first_done = (
         events[events["new_status"] == "done"]
-        .groupby(["run_id", "action_id"])["changed_at"].first().to_dict()
+        .groupby(["run_id", "action_id"])["changed_at"]
+        .first()
+        .to_dict()
     )
     triage["hours_to_done"] = [
         _hours(started.get(run), first_done.get((run, action)))
-        if status == "done" else None
-        for run, action, status in zip(triage["run_id"], triage["action_id"], triage["status"])
+        if status == "done"
+        else None
+        for run, action, status in zip(
+            triage["run_id"], triage["action_id"], triage["status"]
+        )
     ]
-    skips = events[(events["new_status"] == "skipped") & (events["reason"].fillna("").str.strip() != "")]
-    skips = skips.merge(triage[["run_id", "action_id", "title"]], on=["run_id", "action_id"])
+    skips = events[
+        (events["new_status"] == "skipped")
+        & (events["reason"].fillna("").str.strip() != "")
+    ]
+    skips = skips.merge(
+        triage[["run_id", "action_id", "title"]], on=["run_id", "action_id"]
+    )
 
     rows = []
     for title, part in triage.groupby("title", sort=False):
         counts = part["status"].value_counts()
         n = len(part)
         hours = pd.to_numeric(part["hours_to_done"], errors="coerce").dropna()
-        reasons = skips[skips["title"] == title]["reason"].str.strip().tolist()[-3:][::-1]
+        reasons = (
+            skips[skips["title"] == title]["reason"].str.strip().tolist()[-3:][::-1]
+        )
         row = {
             "title": title,
-            "priority": part["priority"].mode().iat[0] if part["priority"].notna().any() else None,
-            "owner": part["owner"].mode().iat[0] if part["owner"].notna().any() else None,
+            "priority": part["priority"].mode().iat[0]
+            if part["priority"].notna().any()
+            else None,
+            "owner": part["owner"].mode().iat[0]
+            if part["owner"].notna().any()
+            else None,
             "recommended": n,
             **{s: int(counts.get(s, 0)) for s in STATUSES},
         }
@@ -122,13 +148,21 @@ def summary(table: pd.DataFrame) -> dict:
     """Portfolio-level follow-through across every recommended action."""
     total = int(table["recommended"].sum()) if not table.empty else 0
     if not total:
-        return {"recommended": 0, "done_rate": None, "skip_rate": None,
-                "resolved_rate": None, "most_skipped": None}
+        return {
+            "recommended": 0,
+            "done_rate": None,
+            "skip_rate": None,
+            "resolved_rate": None,
+            "most_skipped": None,
+        }
     done, skipped = int(table["done"].sum()), int(table["skipped"].sum())
     skipped_rows = table[table["skipped"] > 0]
     most_skipped = (
-        skipped_rows.sort_values(["skip_rate", "skipped"], ascending=False).iloc[0]["title"]
-        if not skipped_rows.empty else None
+        skipped_rows.sort_values(["skip_rate", "skipped"], ascending=False).iloc[0][
+            "title"
+        ]
+        if not skipped_rows.empty
+        else None
     )
     return {
         "recommended": total,

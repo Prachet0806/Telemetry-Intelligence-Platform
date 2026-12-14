@@ -27,18 +27,26 @@ def test_reset_rebuilds_and_versions_the_baselines(tmp_path):
     s = _store(env)
     try:
         assert s.baseline_version() == "2"
-        assert s.bigrams("support-agent-01") == set() and s.execution_count("support-agent-01") == 0
+        assert (
+            s.bigrams("support-agent-01") == set()
+            and s.execution_count("support-agent-01") == 0
+        )
         assert s.baseline_audit()[0]["note"] == "reset: bucket width change"
     finally:
         s.close()
     cfg = tmp_path / "t.yaml"
     cfg.write_text("call_rate: {bucket_minutes: 30}", encoding="utf-8")
-    assert run_detection(env.log, env.db, thresholds_path=cfg)["events_new"] == 0  # new width accepted
+    assert (
+        run_detection(env.log, env.db, thresholds_path=cfg)["events_new"] == 0
+    )  # new width accepted
 
 
 def test_each_run_records_what_it_learned_and_why_it_excluded_the_rest(tmp_path):
     env = Env(tmp_path)
-    env.run([e for e in normal_execution("ok", 0)] + [call("export_all_customers", t=10, ex="bad")])
+    env.run(
+        [e for e in normal_execution("ok", 0)]
+        + [call("export_all_customers", t=10, ex="bad")]
+    )
     s = _store(env)
     try:
         (row,) = [r for r in s.baseline_audit() if r["note"] == "run"]
@@ -46,5 +54,8 @@ def test_each_run_records_what_it_learned_and_why_it_excluded_the_rest(tmp_path)
     finally:
         s.close()
     assert (row["events_learned"], row["events_excluded"]) == (3, 1)
-    assert row["exclusions"] == {finding["finding_id"]: 1} and row["baseline_version"] == "1"
+    assert (
+        row["exclusions"] == {finding["finding_id"]: 1}
+        and row["baseline_version"] == "1"
+    )
     assert row["bucket_minutes"] == "60"

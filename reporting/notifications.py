@@ -119,7 +119,9 @@ def _resolve_allowed(url: str) -> str | None:
         parts = urlsplit(url)
     except Exception:
         return None
-    if parts.scheme != "https":  # webhook URLs often carry their secret token in the path
+    if (
+        parts.scheme != "https"
+    ):  # webhook URLs often carry their secret token in the path
         return None
     host = (parts.hostname or "").lower()
     if not host or parts.username or parts.password:
@@ -146,7 +148,9 @@ class _PinnedHTTPSConnection(http.client.HTTPSConnection):
     """Connects to a pre-validated IP; TLS still verifies the certificate for the host name."""
 
     def __init__(self, host: str, ip: str, port: int, timeout: float):
-        super().__init__(host, port, timeout=timeout, context=ssl.create_default_context())
+        super().__init__(
+            host, port, timeout=timeout, context=ssl.create_default_context()
+        )
         self._ip = ip
 
     def connect(self):

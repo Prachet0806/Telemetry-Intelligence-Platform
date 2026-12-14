@@ -24,14 +24,30 @@ import uuid
 from datetime import datetime, timezone
 from pathlib import Path
 
-from ingestion.agent_events import DEFAULT_EVENTS_PATH, EventLog, load_agent_events, make_event
+from ingestion.agent_events import (
+    DEFAULT_EVENTS_PATH,
+    EventLog,
+    load_agent_events,
+    make_event,
+)
 
 ALLOWED_ATTRIBUTES = {
-    "gen_ai.system", "gen_ai.operation.name", "gen_ai.request.model", "gen_ai.response.model",
-    "gen_ai.usage.input_tokens", "gen_ai.usage.output_tokens",
-    "cloud.provider", "cloud.region", "rpc.system", "rpc.service", "rpc.method",
-    "http.request.method", "http.response.status_code", "server.address",
-    "mcp.method.name", "gen_ai.tool.name",
+    "gen_ai.system",
+    "gen_ai.operation.name",
+    "gen_ai.request.model",
+    "gen_ai.response.model",
+    "gen_ai.usage.input_tokens",
+    "gen_ai.usage.output_tokens",
+    "cloud.provider",
+    "cloud.region",
+    "rpc.system",
+    "rpc.service",
+    "rpc.method",
+    "http.request.method",
+    "http.response.status_code",
+    "server.address",
+    "mcp.method.name",
+    "gen_ai.tool.name",
 }
 
 
@@ -76,9 +92,15 @@ def span_events(doc: dict, agent_id: str | None = None) -> list[dict]:
         agent = agent_id or resource.get("tip.agent_id") or service
         for ss in rs.get("scopeSpans") or []:
             for sp in ss.get("spans") or []:
-                trace_id, span_id = str(sp["traceId"]).lower(), str(sp["spanId"]).lower()
+                trace_id, span_id = (
+                    str(sp["traceId"]).lower(),
+                    str(sp["spanId"]).lower(),
+                )
                 all_attrs = _attributes(sp.get("attributes"))
-                start, end = int(sp["startTimeUnixNano"]), int(sp.get("endTimeUnixNano") or sp["startTimeUnixNano"])
+                start, end = (
+                    int(sp["startTimeUnixNano"]),
+                    int(sp.get("endTimeUnixNano") or sp["startTimeUnixNano"]),
+                )
                 status = (sp.get("status") or {}).get("code")
                 event = make_event(
                     "trace.span",
@@ -91,16 +113,26 @@ def span_events(doc: dict, agent_id: str | None = None) -> list[dict]:
                     span={
                         "trace_id": trace_id,
                         "span_id": span_id,
-                        "parent_span_id": str(sp["parentSpanId"]).lower() if sp.get("parentSpanId") else None,
+                        "parent_span_id": str(sp["parentSpanId"]).lower()
+                        if sp.get("parentSpanId")
+                        else None,
                         "name": str(sp.get("name") or "span"),
                         "category": _category(all_attrs),
-                        "status": "error" if status in (2, "STATUS_CODE_ERROR") else "ok",
+                        "status": "error"
+                        if status in (2, "STATUS_CODE_ERROR")
+                        else "ok",
                         "duration_ms": round(max(0, end - start) / 1e6, 3),
-                        "attributes": {k: v for k, v in all_attrs.items() if k in ALLOWED_ATTRIBUTES},
+                        "attributes": {
+                            k: v
+                            for k, v in all_attrs.items()
+                            if k in ALLOWED_ATTRIBUTES
+                        },
                     },
                 )
                 event["execution"]["trace_id"] = trace_id
-                event["event_id"] = str(uuid.uuid5(uuid.NAMESPACE_URL, f"otel:{trace_id}:{span_id}"))
+                event["event_id"] = str(
+                    uuid.uuid5(uuid.NAMESPACE_URL, f"otel:{trace_id}:{span_id}")
+                )
                 events.append(event)
     return events
 
@@ -112,10 +144,14 @@ def read_otlp(path: str | Path) -> list[dict]:
     try:
         return [json.loads(text)]  # one JSON document
     except json.JSONDecodeError:
-        return [json.loads(line) for line in text.splitlines() if line.strip()]  # collector file exporter
+        return [
+            json.loads(line) for line in text.splitlines() if line.strip()
+        ]  # collector file exporter
 
 
-def import_file(path, log=DEFAULT_EVENTS_PATH, agent_id: str | None = None) -> tuple[int, int]:
+def import_file(
+    path, log=DEFAULT_EVENTS_PATH, agent_id: str | None = None
+) -> tuple[int, int]:
     """Append new spans to the log. Returns (added, already present)."""
     known = {e["event_id"] for e in load_agent_events(log)[0]}
     writer, added, skipped = EventLog(log), 0, 0
@@ -131,10 +167,15 @@ def import_file(path, log=DEFAULT_EVENTS_PATH, agent_id: str | None = None) -> t
 
 
 def main(argv: list[str] | None = None) -> int:
-    p = argparse.ArgumentParser(description="Import OTLP/JSON spans into the agent event log.")
+    p = argparse.ArgumentParser(
+        description="Import OTLP/JSON spans into the agent event log."
+    )
     p.add_argument("--file", required=True)
     p.add_argument("--log", default=str(DEFAULT_EVENTS_PATH))
-    p.add_argument("--agent-id", help="Agent the spans belong to (default: resource tip.agent_id, then service.name)")
+    p.add_argument(
+        "--agent-id",
+        help="Agent the spans belong to (default: resource tip.agent_id, then service.name)",
+    )
     args = p.parse_args(argv)
     added, skipped = import_file(args.file, args.log, args.agent_id)
     print(f"[OTEL] {added} span(s) imported, {skipped} already present")

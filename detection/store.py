@@ -57,10 +57,13 @@ CREATE TABLE IF NOT EXISTS agent_executions(
 """
 
 
-def _findings(conn: sqlite3.Connection, limit: int, agent_id: str | None = None) -> list[dict]:
+def _findings(
+    conn: sqlite3.Connection, limit: int, agent_id: str | None = None
+) -> list[dict]:
     where, args = ("WHERE agent_id=? ", [agent_id]) if agent_id else ("", [])
     # SQL identifiers here are code constants; every value is a bound parameter.
-    cur = conn.execute(f"SELECT * FROM agent_findings {where}ORDER BY last_seen DESC LIMIT ?", (*args, limit))  # nosec B608
+    sql = f"SELECT * FROM agent_findings {where}ORDER BY last_seen DESC LIMIT ?"  # nosec B608
+    cur = conn.execute(sql, (*args, limit))
     cols = [d[0] for d in cur.description]
     out = []
     for row in cur.fetchall():
@@ -71,7 +74,9 @@ def _findings(conn: sqlite3.Connection, limit: int, agent_id: str | None = None)
     return out
 
 
-def read_findings(path: str | Path | None = None, limit: int = 500, agent_id: str | None = None) -> list[dict]:
+def read_findings(
+    path: str | Path | None = None, limit: int = 500, agent_id: str | None = None
+) -> list[dict]:
     """Read-only access for the dashboard: never creates the database or its tables."""
     conn = connect_readonly(path)
     if conn is None:
@@ -97,17 +102,28 @@ class DetectionStore:
         for i in range(0, len(event_ids), 500):
             chunk = event_ids[i : i + 500]
             # SQL identifiers here are code constants; every value is a bound parameter.
-            q = "SELECT event_id FROM agent_events_processed WHERE event_id IN (%s)" % ",".join("?" * len(chunk))  # nosec B608
+            marks = ",".join("?" * len(chunk))
+            q = f"SELECT event_id FROM agent_events_processed WHERE event_id IN ({marks})"  # nosec B608
             seen.update(r[0] for r in self.conn.execute(q, chunk))
         return set(event_ids) - seen
 
     def tool_hashes(self) -> dict[tuple[str, str], str]:
-        return {(s, t): h for s, t, h in self.conn.execute("SELECT server_id, tool, sha256 FROM agent_tool_definitions")}
+        return {
+            (s, t): h
+            for s, t, h in self.conn.execute(
+                "SELECT server_id, tool, sha256 FROM agent_tool_definitions"
+            )
+        }
 
     # metric -> (table, column): tool calls, and distinct sensitive records read
-    _BUCKETS = {"calls": ("agent_rate_buckets", "calls"), "records": ("agent_read_buckets", "records")}
+    _BUCKETS = {
+        "calls": ("agent_rate_buckets", "calls"),
+        "records": ("agent_read_buckets", "records"),
+    }
 
-    def bucket_history(self, metric: str, agent_id: str, exclude_bucket: str, limit: int = 24 * 7 * 8):
+    def bucket_history(
+        self, metric: str, agent_id: str, exclude_bucket: str, limit: int = 24 * 7 * 8
+    ):
         """(bucket_start, value) for the agent's past buckets, newest first (8 weeks of hours)."""
         table, col = self._BUCKETS[metric]
         rows = self.conn.execute(
@@ -122,13 +138,16 @@ class DetectionStore:
         table, col = self._BUCKETS[metric]
         r = self.conn.execute(
             # SQL identifiers here are code constants; every value is a bound parameter.
-            f"SELECT {col} FROM {table} WHERE agent_id=? AND bucket_start=?", (agent_id, bucket)  # nosec B608
+            f"SELECT {col} FROM {table} WHERE agent_id=? AND bucket_start=?",  # nosec B608
+            (agent_id, bucket),
         ).fetchone()
         return r[0] if r else 0
 
     def calls_per_execution(self, agent_id: str) -> float:
         """Average tool calls per execution in this agent's learned history (1.0 when unknown)."""
-        calls = self.conn.execute("SELECT SUM(calls) FROM agent_rate_buckets WHERE agent_id=?", (agent_id,)).fetchone()[0]
+        calls = self.conn.execute(
+            "SELECT SUM(calls) FROM agent_rate_buckets WHERE agent_id=?", (agent_id,)
+        ).fetchone()[0]
         execs = self.execution_count(agent_id)
         return max(1.0, (calls or 0) / execs) if execs else 1.0
 
@@ -138,15 +157,26 @@ class DetectionStore:
             "SELECT last_tool, last_time, reads FROM agent_exec_state WHERE agent_id=? AND scope=? AND execution_id=?",
             (agent_id, scope, execution_id),
         ).fetchone()
-        return {"last_tool": r[0], "last_time": r[1], "reads": json.loads(r[2])} if r else None
+        return (
+            {"last_tool": r[0], "last_time": r[1], "reads": json.loads(r[2])}
+            if r
+            else None
+        )
 
-    def scope_reads(self, agent_id: str, scope: str, since: str) -> list[tuple[str, dict]]:
+    def scope_reads(
+        self, agent_id: str, scope: str, since: str
+    ) -> list[tuple[str, dict]]:
         """(execution_id, read record) for earlier sensitive reads in this scope since ``since``."""
         rows = self.conn.execute(
             "SELECT execution_id, reads FROM agent_exec_state WHERE agent_id=? AND scope=? AND last_time>=?",
             (agent_id, scope, since),
         ).fetchall()
-        return [(ex, r) for ex, reads in rows for r in json.loads(reads) if r["event_time"] >= since]
+        return [
+            (ex, r)
+            for ex, reads in rows
+            for r in json.loads(reads)
+            if r["event_time"] >= since
+        ]
 
     def recent_failures(self, agent_id: str, since: str) -> list[dict]:
         rows = self.conn.execute(
@@ -154,13 +184,35 @@ class DetectionStore:
             "WHERE agent_id=? AND event_time>=? ORDER BY event_time",
             (agent_id, since),
         ).fetchall()
-        return [dict(zip(("event_id", "event_time", "server", "tool", "scope", "execution_id"), r)) for r in rows]
+        return [
+            dict(
+                zip(
+                    (
+                        "event_id",
+                        "event_time",
+                        "server",
+                        "tool",
+                        "scope",
+                        "execution_id",
+                    ),
+                    r,
+                )
+            )
+            for r in rows
+        ]
 
     # -- baseline governance -----------------------------------------------------------
-    _BASELINE_TABLES = ("agent_rate_buckets", "agent_read_buckets", "agent_bigrams", "agent_executions")
+    _BASELINE_TABLES = (
+        "agent_rate_buckets",
+        "agent_read_buckets",
+        "agent_bigrams",
+        "agent_executions",
+    )
 
     def _meta(self, key: str) -> str | None:
-        r = self.conn.execute("SELECT value FROM agent_baseline_meta WHERE key=?", (key,)).fetchone()
+        r = self.conn.execute(
+            "SELECT value FROM agent_baseline_meta WHERE key=?", (key,)
+        ).fetchone()
         return r[0] if r else None
 
     def baseline_version(self) -> str:
@@ -171,11 +223,16 @@ class DetectionStore:
         stored = self._meta("bucket_minutes")
         if stored is None:
             with self.conn:
-                self.conn.execute("INSERT INTO agent_baseline_meta VALUES('bucket_minutes', ?) "
-                                  "ON CONFLICT(key) DO UPDATE SET value=excluded.value", (str(bucket_minutes),))
+                self.conn.execute(
+                    "INSERT INTO agent_baseline_meta VALUES('bucket_minutes', ?) "
+                    "ON CONFLICT(key) DO UPDATE SET value=excluded.value",
+                    (str(bucket_minutes),),
+                )
         elif int(stored) != int(bucket_minutes):
-            raise ValueError(f"call_rate.bucket_minutes changed from {stored} to {bucket_minutes}; existing "
-                             "baselines are in the old width. Rebuild them: python -m detection.run --reset-baselines")
+            raise ValueError(
+                f"call_rate.bucket_minutes changed from {stored} to {bucket_minutes}; existing "
+                "baselines are in the old width. Rebuild them: python -m detection.run --reset-baselines"
+            )
 
     def reset_baselines(self, reason: str) -> str:
         """Forget learned behaviour (volumes, sequences, warm-up counts); keep findings,
@@ -186,24 +243,43 @@ class DetectionStore:
             for table in self._BASELINE_TABLES:
                 # SQL identifiers here are code constants; every value is a bound parameter.
                 self.conn.execute(f"DELETE FROM {table}")  # nosec B608
-            self.conn.execute("DELETE FROM agent_baseline_meta WHERE key='bucket_minutes'")
-            self.conn.execute("INSERT INTO agent_baseline_meta VALUES('baseline_version', ?) "
-                              "ON CONFLICT(key) DO UPDATE SET value=excluded.value", (version,))
-            self.conn.execute("INSERT INTO agent_baseline_audit(run_at, baseline_version, bucket_minutes, "
-                              "events_learned, events_excluded, exclusions, note) VALUES(?,?,?,?,?,?,?)",
-                              (now, version, "-", 0, 0, "{}", f"reset: {reason}"))
+            self.conn.execute(
+                "DELETE FROM agent_baseline_meta WHERE key='bucket_minutes'"
+            )
+            self.conn.execute(
+                "INSERT INTO agent_baseline_meta VALUES('baseline_version', ?) "
+                "ON CONFLICT(key) DO UPDATE SET value=excluded.value",
+                (version,),
+            )
+            self.conn.execute(
+                "INSERT INTO agent_baseline_audit(run_at, baseline_version, bucket_minutes, "
+                "events_learned, events_excluded, exclusions, note) VALUES(?,?,?,?,?,?,?)",
+                (now, version, "-", 0, 0, "{}", f"reset: {reason}"),
+            )
         return version
 
     def baseline_audit(self, limit: int = 50) -> list[dict]:
-        cur = self.conn.execute("SELECT * FROM agent_baseline_audit ORDER BY id DESC LIMIT ?", (limit,))
+        cur = self.conn.execute(
+            "SELECT * FROM agent_baseline_audit ORDER BY id DESC LIMIT ?", (limit,)
+        )
         cols = [d[0] for d in cur.description]
-        return [dict(zip(cols, r), exclusions=json.loads(r[cols.index("exclusions")])) for r in cur.fetchall()]
+        return [
+            dict(zip(cols, r), exclusions=json.loads(r[cols.index("exclusions")]))
+            for r in cur.fetchall()
+        ]
 
     def bigrams(self, agent_id: str) -> set[tuple[str, str]]:
-        return {(a, b) for a, b in self.conn.execute("SELECT a, b FROM agent_bigrams WHERE agent_id=?", (agent_id,))}
+        return {
+            (a, b)
+            for a, b in self.conn.execute(
+                "SELECT a, b FROM agent_bigrams WHERE agent_id=?", (agent_id,)
+            )
+        }
 
     def execution_count(self, agent_id: str) -> int:
-        return self.conn.execute("SELECT COUNT(*) FROM agent_executions WHERE agent_id=?", (agent_id,)).fetchone()[0]
+        return self.conn.execute(
+            "SELECT COUNT(*) FROM agent_executions WHERE agent_id=?", (agent_id,)
+        ).fetchone()[0]
 
     def findings(self, limit: int = 500) -> list[dict]:
         return _findings(self.conn, limit)
@@ -254,25 +330,44 @@ class DetectionStore:
                     "ON CONFLICT(agent_id, a, b) DO UPDATE SET count=agent_bigrams.count+excluded.count",
                     (agent, a, b, n),
                 )
-            self.conn.executemany("INSERT INTO agent_executions VALUES(?,?,?) ON CONFLICT DO NOTHING",
-                                  list(executions))
+            self.conn.executemany(
+                "INSERT INTO agent_executions VALUES(?,?,?) ON CONFLICT DO NOTHING",
+                list(executions),
+            )
             self.conn.executemany(
                 "INSERT INTO agent_exec_state VALUES(?,?,?,?,?,?) ON CONFLICT(agent_id, scope, execution_id) "
                 "DO UPDATE SET last_tool=excluded.last_tool, last_time=excluded.last_time, reads=excluded.reads",
                 state.get("executions", []),
             )
-            self.conn.executemany("INSERT INTO agent_failure_state VALUES(?,?,?,?,?,?,?) ON CONFLICT DO NOTHING",
-                                  state.get("failures", []))
-            if audit is not None:  # what this run taught the baselines, and what it refused to learn
+            self.conn.executemany(
+                "INSERT INTO agent_failure_state VALUES(?,?,?,?,?,?,?) ON CONFLICT DO NOTHING",
+                state.get("failures", []),
+            )
+            if (
+                audit is not None
+            ):  # what this run taught the baselines, and what it refused to learn
                 self.conn.execute(
                     "INSERT INTO agent_baseline_audit(run_at, baseline_version, bucket_minutes, events_learned, "
                     "events_excluded, exclusions, note) VALUES(?,?,?,?,?,?,?)",
-                    (now, self.baseline_version(), str(audit["bucket_minutes"]), audit["learned"],
-                     audit["excluded"], json.dumps(audit["exclusions"], sort_keys=True), "run"),
+                    (
+                        now,
+                        self.baseline_version(),
+                        str(audit["bucket_minutes"]),
+                        audit["learned"],
+                        audit["excluded"],
+                        json.dumps(audit["exclusions"], sort_keys=True),
+                        "run",
+                    ),
                 )
             if state.get("expire_before"):
-                self.conn.execute("DELETE FROM agent_exec_state WHERE last_time < ?", (state["expire_before"],))
-                self.conn.execute("DELETE FROM agent_failure_state WHERE event_time < ?", (state["expire_before"],))
+                self.conn.execute(
+                    "DELETE FROM agent_exec_state WHERE last_time < ?",
+                    (state["expire_before"],),
+                )
+                self.conn.execute(
+                    "DELETE FROM agent_failure_state WHERE event_time < ?",
+                    (state["expire_before"],),
+                )
             self.conn.executemany(
                 "INSERT INTO agent_events_processed VALUES(?,?) ON CONFLICT DO NOTHING",
                 [(e["event_id"], now) for e in events],
@@ -297,8 +392,19 @@ class DetectionStore:
             "execution_ids=excluded.execution_ids, evidence_event_ids=excluded.evidence_event_ids, "
             "first_seen=excluded.first_seen, last_seen=excluded.last_seen, detected_at=excluded.detected_at",
             (
-                f.finding_id, f.rule_id, f.rule_version, f.title, f.severity, f.confidence,
-                f.agent_id, f.reason, f.blueprint_version, json.dumps(executions),
-                json.dumps(evidence), first, last, now,
+                f.finding_id,
+                f.rule_id,
+                f.rule_version,
+                f.title,
+                f.severity,
+                f.confidence,
+                f.agent_id,
+                f.reason,
+                f.blueprint_version,
+                json.dumps(executions),
+                json.dumps(evidence),
+                first,
+                last,
+                now,
             ),
         )

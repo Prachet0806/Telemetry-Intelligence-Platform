@@ -11,7 +11,9 @@ import threading
 import pytest
 
 URL = os.getenv("TIP_TEST_DB_URL", "")
-pytestmark = pytest.mark.skipif(not URL.startswith("postgres"), reason="set TIP_TEST_DB_URL to run")
+pytestmark = pytest.mark.skipif(
+    not URL.startswith("postgres"), reason="set TIP_TEST_DB_URL to run"
+)
 
 
 @pytest.fixture(autouse=True)
@@ -30,7 +32,12 @@ def pg(monkeypatch):
 def test_reads_before_anything_exists_are_empty_not_errors():
     from detection.incidents import list_incidents
     from detection.store import read_findings
-    from reporting.history_store import get_brief, get_watermark, list_runs, storage_status
+    from reporting.history_store import (
+        get_brief,
+        get_watermark,
+        list_runs,
+        storage_status,
+    )
 
     assert list_runs() == [] and get_brief("x") is None and get_watermark() is None
     assert read_findings() == [] and list_incidents() == []
@@ -40,13 +47,20 @@ def test_reads_before_anything_exists_are_empty_not_errors():
 def test_history_upsert_and_float_precision():
     from reporting.history_store import get_brief, list_runs, record_run
 
-    brief = {"Severity": "High", "Generated At": "2026-12-01T00:00:00+00:00",
-             "Estimated Financial Exposure Raw": 123456.789012}
+    brief = {
+        "Severity": "High",
+        "Generated At": "2026-12-01T00:00:00+00:00",
+        "Estimated Financial Exposure Raw": 123456.789012,
+    }
     record_run("r1", brief, {"anomaly_rate": 0.1, "total_events": 5})
-    record_run("r1", {**brief, "Severity": "Low"}, {"anomaly_rate": 0.2, "total_events": 6})
+    record_run(
+        "r1", {**brief, "Severity": "Low"}, {"anomaly_rate": 0.2, "total_events": 6}
+    )
     (row,) = list_runs()
     assert row["severity"] == "Low" and row["total_events"] == 6
-    assert row["exposure"] == pytest.approx(123456.789012, abs=1e-6)  # DOUBLE PRECISION, not float4
+    assert row["exposure"] == pytest.approx(
+        123456.789012, abs=1e-6
+    )  # DOUBLE PRECISION, not float4
     assert get_brief("r1")["Severity"] == "Low"
 
 
@@ -63,7 +77,10 @@ def test_watermark_only_moves_forward_across_offsets():
 def test_checkpoint_is_idempotent():
     from reporting.history_store import commit_ingestion_checkpoint, processed_event_ids
 
-    events = [{"event_id": "e1", "timestamp": "t"}, {"event_id": "e2", "timestamp": "t"}]
+    events = [
+        {"event_id": "e1", "timestamp": "t"},
+        {"event_id": "e2", "timestamp": "t"},
+    ]
     commit_ingestion_checkpoint("cloudwatch", events, "2026-01-01T00:00:00+00:00")
     commit_ingestion_checkpoint("cloudwatch", events, "2026-01-01T00:00:00+00:00")
     assert processed_event_ids("cloudwatch", ["e1", "e2", "e3"]) == {"e1", "e2"}
@@ -97,13 +114,24 @@ def test_triage_and_outbox(monkeypatch):
     init_run("r1", [{"id": "a1", "title": "t"}])  # idempotent
     set_status("r1", "a1", "in_progress", actor="ana")
     assert [r["status"] for r in get_run("r1")] == ["in_progress"]
-    cfg = {"enabled": True, "webhook_url": "https://hooks.example/x", "min_severity": "High"}
-    for target in ("reporting.notifications._load_alert_config", "reporting.alert_outbox._load_alert_config"):
+    cfg = {
+        "enabled": True,
+        "webhook_url": "https://hooks.example/x",
+        "min_severity": "High",
+    }
+    for target in (
+        "reporting.notifications._load_alert_config",
+        "reporting.alert_outbox._load_alert_config",
+    ):
         monkeypatch.setattr(target, lambda: dict(cfg))
     sent = []
-    monkeypatch.setattr("reporting.alert_outbox.send_severity_alert",
-                        lambda brief, idempotency_key=None: sent.append(idempotency_key) or True)
-    assert enqueue_alert("k1", {"Severity": "High"}) and not enqueue_alert("k1", {"Severity": "High"})
+    monkeypatch.setattr(
+        "reporting.alert_outbox.send_severity_alert",
+        lambda brief, idempotency_key=None: sent.append(idempotency_key) or True,
+    )
+    assert enqueue_alert("k1", {"Severity": "High"}) and not enqueue_alert(
+        "k1", {"Severity": "High"}
+    )
     assert dispatch_pending()["sent"] == 1 and sent == ["k1"]
 
 
@@ -115,12 +143,18 @@ def test_detection_incidents_and_reopen(tmp_path):
     from tests.test_detection import call, listing
 
     log = EventLog(tmp_path / "events.jsonl")
-    for e in [listing({"export_all_customers": "a" * 64}), call("get_customer", ex="x"),
-              call("export_all_customers", t=1, ex="x"), call("send_email", "ticketing", t=2, ex="x")]:
+    for e in [
+        listing({"export_all_customers": "a" * 64}),
+        call("get_customer", ex="x"),
+        call("export_all_customers", t=1, ex="x"),
+        call("send_email", "ticketing", t=2, ex="x"),
+    ]:
         log.append(e)
     s = run_detection(log.path, URL)
     assert s["by_rule"] == {"AGT-001": 2, "AGT-005": 1}
-    assert run_detection(log.path, URL)["events_new"] == 0  # idempotent on PostgreSQL too
+    assert (
+        run_detection(log.path, URL)["events_new"] == 0
+    )  # idempotent on PostgreSQL too
     (inc,) = list_incidents()
     assert inc["severity"] == "high"
     log.append(listing({"export_all_customers": "b" * 64}, t=10))
@@ -128,7 +162,9 @@ def test_detection_incidents_and_reopen(tmp_path):
     set_status(inc["incident_id"], "resolved", "ana", "fixed")
     log.append(listing({"export_all_customers": "b" * 64}, t=20))
     run_detection(log.path, URL)
-    assert incident_detail(inc["incident_id"])["status"] == "open"  # recurrence reopened it
+    assert (
+        incident_detail(inc["incident_id"])["status"] == "open"
+    )  # recurrence reopened it
     assert {f["rule_id"] for f in read_findings()} == {"AGT-001", "AGT-002", "AGT-005"}
 
 
@@ -151,6 +187,8 @@ def test_missing_table_surfaces_as_operational_error():
     try:
         with pytest.raises(sqlite3.OperationalError):
             c.execute("SELECT * FROM no_such_table")
-        assert c.execute("SELECT 1").fetchone()[0] == 1  # connection still usable after rollback
+        assert (
+            c.execute("SELECT 1").fetchone()[0] == 1
+        )  # connection still usable after rollback
     finally:
         c.close()

@@ -106,7 +106,12 @@ def _config_hashes() -> dict[str, str | None]:
 
 
 def _build_manifest(
-    run_dir: Path, *, run_id: str, generated_at: str, source: str, run_metadata: dict,
+    run_dir: Path,
+    *,
+    run_id: str,
+    generated_at: str,
+    source: str,
+    run_metadata: dict,
     ingest_stats: dict | None = None,
 ) -> dict:
     """Manifest listing only artifacts that exist, each with its SHA-256."""
@@ -125,7 +130,11 @@ def _build_manifest(
         "raw_events_sha256": run_metadata.get("raw_events_sha256"),
         "config_hashes": run_metadata.get("config_hashes", {}),
         # What came in and what was turned away, so the input hash can be read in context.
-        "ingestion": {k: (ingest_stats or {}).get(k) for k in _INGEST_COUNTS if k in (ingest_stats or {})},
+        "ingestion": {
+            k: (ingest_stats or {}).get(k)
+            for k in _INGEST_COUNTS
+            if k in (ingest_stats or {})
+        },
         "artifacts": artifacts,
     }
 
@@ -305,9 +314,17 @@ def _queue_alerts(run_id: str, brief: dict, alert_eligible: bool) -> str | None:
         return f"alert outbox persistence failed ({type(exc).__name__})"
 
 
-_INGEST_COUNTS = ("total_events", "valid_events", "invalid_events", "duplicate_events", "duplicates_from_prior_runs",
-                  "cloudwatch_messages", "cloudwatch_malformed_messages", "cloudwatch_raw_events",
-                  "cloudwatch_normalization_skipped")
+_INGEST_COUNTS = (
+    "total_events",
+    "valid_events",
+    "invalid_events",
+    "duplicate_events",
+    "duplicates_from_prior_runs",
+    "cloudwatch_messages",
+    "cloudwatch_malformed_messages",
+    "cloudwatch_raw_events",
+    "cloudwatch_normalization_skipped",
+)
 
 
 def _commit_cloudwatch_checkpoint(df, ingest_stats: dict) -> None:
@@ -326,11 +343,17 @@ def _commit_cloudwatch_checkpoint(df, ingest_stats: dict) -> None:
             times.append(_ts.isoformat())
         records = df[["event_id", "timestamp"]].to_dict("records")
     latest = max(times, key=lambda t: pd.Timestamp(t)) if times else None
-    commit_ingestion_checkpoint("cloudwatch", records, latest,
-                                rejected=ingest_stats.get("cloudwatch_rejected", []))
+    commit_ingestion_checkpoint(
+        "cloudwatch",
+        records,
+        latest,
+        rejected=ingest_stats.get("cloudwatch_rejected", []),
+    )
 
 
-def _persist(run_id, brief, metrics, summary_payload, enriched, df, ingest_stats) -> str | None:
+def _persist(
+    run_id, brief, metrics, summary_payload, enriched, df, ingest_stats
+) -> str | None:
     """History, triage and the ingestion checkpoint, after publication.
 
     Returns an error message or None. On failure the checkpoint stays where it was,
@@ -366,8 +389,17 @@ class PipelineAbort(Exception):
     """A step failed in a way that stops the run; the message is printed as [ERROR]."""
 
 
-def _analyse(df, args, ingest_stats, out_dir, features_path, sup_model_path, unsup_model_path,
-             contamination: float, random_state: int):
+def _analyse(
+    df,
+    args,
+    ingest_stats,
+    out_dir,
+    features_path,
+    sup_model_path,
+    unsup_model_path,
+    contamination: float,
+    random_state: int,
+):
     """Features, baseline rules, both models, evaluation, drift and attribution.
 
     Returns (metrics, summary_payload, label_basis, sup_report). Raises PipelineAbort.
@@ -619,7 +651,9 @@ def main(argv: list[str] | None = None) -> int:
             except Exception:  # database unavailable: cannot prove we still hold it
                 renewed = False
             if not renewed:
-                print("[ERROR] Lost the pipeline lease; this run will not publish anything.")
+                print(
+                    "[ERROR] Lost the pipeline lease; this run will not publish anything."
+                )
                 _LEASE_LOST.set()
                 return
 
@@ -667,7 +701,11 @@ def _run(args) -> int:
 
     try:
         df, ingest_stats = _ingest(args, rejected_path, mock_output_path)
-    except (RuntimeError, FileNotFoundError, ValueError) as exc:  # fail closed, without a traceback
+    except (
+        RuntimeError,
+        FileNotFoundError,
+        ValueError,
+    ) as exc:  # fail closed, without a traceback
         print(f"[ERROR] Ingestion failed: {exc}")
         return 1
 
@@ -676,13 +714,16 @@ def _run(args) -> int:
 
     if df.empty:
         rejected = len(ingest_stats.get("cloudwatch_rejected", [])) + int(
-            ingest_stats.get("cloudwatch_malformed_messages", 0))
+            ingest_stats.get("cloudwatch_malformed_messages", 0)
+        )
         if ingest_stats.get("data_source") == "cloudwatch" and rejected:
             # Processed, but nothing usable: record the rejects and move on rather than refetch them forever.
             if not args.dry_run:
                 _commit_cloudwatch_checkpoint(df, ingest_stats)
-            print(f"[WARN] All {rejected} new CloudWatch record(s)/message(s) were rejected; "
-                  "checkpoint advanced, details in rejected_events.json and the source_rejects table.")
+            print(
+                f"[WARN] All {rejected} new CloudWatch record(s)/message(s) were rejected; "
+                "checkpoint advanced, details in rejected_events.json and the source_rejects table."
+            )
             return 0
         if (
             ingest_stats.get("data_source") == "cloudwatch"
@@ -716,8 +757,15 @@ def _run(args) -> int:
 
     try:
         metrics, summary_payload, label_basis, sup_report = _analyse(
-            df, args, ingest_stats, out_dir, features_path, sup_model_path, unsup_model_path,
-            contamination, random_state,
+            df,
+            args,
+            ingest_stats,
+            out_dir,
+            features_path,
+            sup_model_path,
+            unsup_model_path,
+            contamination,
+            random_state,
         )
     except PipelineAbort as exc:
         print(f"[ERROR] {exc}")
@@ -752,7 +800,11 @@ def _run(args) -> int:
     # Audit trail & run metadata
     # ---------------------------------------------------------------
     raw_hash = _file_sha256(RAW_PATH)
-    if raw_hash is None and ingest_stats.get("data_source") == "mock" and mock_output_path is not None:
+    if (
+        raw_hash is None
+        and ingest_stats.get("data_source") == "mock"
+        and mock_output_path is not None
+    ):
         raw_hash = _file_sha256(mock_output_path)
     metrics["run_metadata"] = {
         "pipeline_version": PIPELINE_VERSION,
@@ -803,8 +855,12 @@ def _run(args) -> int:
             _atomic_json_dump(staging_dir / "manifest.json", manifest)
             from reporting.run_store import publish_run
 
-            if _LEASE_LOST.is_set():  # another run may be processing the same events now
-                print("[ERROR] Pipeline lease lost before publication; nothing was published.")
+            if (
+                _LEASE_LOST.is_set()
+            ):  # another run may be processing the same events now
+                print(
+                    "[ERROR] Pipeline lease lost before publication; nothing was published."
+                )
                 return 1
 
             publish_run(
@@ -825,7 +881,9 @@ def _run(args) -> int:
         if not args.skip_alerts:
             post_publish_error = _queue_alerts(run_id, brief, alert_eligible)
         post_publish_error = (
-            _persist(run_id, brief, metrics, summary_payload, enriched, df, ingest_stats)
+            _persist(
+                run_id, brief, metrics, summary_payload, enriched, df, ingest_stats
+            )
             or post_publish_error
         )
 

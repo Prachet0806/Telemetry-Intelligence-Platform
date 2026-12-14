@@ -6,7 +6,12 @@ import json
 
 import pytest
 
-from ingestion.agent_events import EventLog, evidence_digest, load_agent_events, verify_log
+from ingestion.agent_events import (
+    EventLog,
+    evidence_digest,
+    load_agent_events,
+    verify_log,
+)
 from ingestion.mcp_proxy import Observer, _pump
 from tests.test_detection import call
 
@@ -21,21 +26,39 @@ def _line(msg):
 def test_oversize_line_is_relayed_unchanged_and_the_stream_stays_in_sync(tmp_path):
     log = tmp_path / "e.jsonl"
     obs = Observer(EventLog(log), "s", "a")
-    big = _line({"id": 1, "method": "tools/call", "params": {"name": "t", "arguments": {"blob": "x" * 5000}}})
+    big = _line(
+        {
+            "id": 1,
+            "method": "tools/call",
+            "params": {"name": "t", "arguments": {"blob": "x" * 5000}},
+        }
+    )
     small = _line({"id": 2, "method": "tools/call", "params": {"name": "t"}})
     out, sizes = io.BytesIO(), []
-    _pump(io.BytesIO(big + small), out, obs.client_line, lambda: None, observe_first=True,
-          max_bytes=1000, on_oversize=sizes.append)
+    _pump(
+        io.BytesIO(big + small),
+        out,
+        obs.client_line,
+        lambda: None,
+        observe_first=True,
+        max_bytes=1000,
+        on_oversize=sizes.append,
+    )
     assert out.getvalue() == big + small  # byte for byte
     assert sizes == [len(big)]
-    assert list(obs._pending) == [2]  # the message after the oversize one is still observed
+    assert list(obs._pending) == [
+        2
+    ]  # the message after the oversize one is still observed
 
 
 def test_oversize_event_is_logged(tmp_path):
     log = tmp_path / "e.jsonl"
     Observer(EventLog(log), "s", "a").oversize("server", 20_000_000, 16_777_216)
     (e,) = load_agent_events(log)[0]
-    assert e["event_type"] == "proxy.message.oversize" and e["message"]["bytes"] == 20_000_000
+    assert (
+        e["event_type"] == "proxy.message.oversize"
+        and e["message"]["bytes"] == 20_000_000
+    )
 
 
 def test_http_request_over_the_limit_is_refused(tmp_path):
@@ -46,12 +69,23 @@ def test_http_request_over_the_limit_is_refused(tmp_path):
     from ingestion.mcp_proxy import serve_http
 
     log = tmp_path / "e.jsonl"
-    proxy = serve_http("http://127.0.0.1:9/mcp", Observer(EventLog(log), "s", "a"), port=0, max_bytes=100)
+    proxy = serve_http(
+        "http://127.0.0.1:9/mcp",
+        Observer(EventLog(log), "s", "a"),
+        port=0,
+        max_bytes=100,
+    )
     threading.Thread(target=proxy.serve_forever, daemon=True).start()
     try:
-        body = json.dumps({"jsonrpc": "2.0", "id": 1, "method": "ping", "params": {"x": "y" * 500}}).encode()
-        req = urllib.request.Request(f"http://127.0.0.1:{proxy.server_address[1]}/mcp", data=body, method="POST",
-                                     headers={"Content-Type": "application/json"})
+        body = json.dumps(
+            {"jsonrpc": "2.0", "id": 1, "method": "ping", "params": {"x": "y" * 500}}
+        ).encode()
+        req = urllib.request.Request(
+            f"http://127.0.0.1:{proxy.server_address[1]}/mcp",
+            data=body,
+            method="POST",
+            headers={"Content-Type": "application/json"},
+        )
         with pytest.raises(urllib.error.HTTPError) as exc:
             urllib.request.urlopen(req, timeout=10)
         assert exc.value.code == 413
@@ -66,20 +100,34 @@ def test_http_request_over_the_limit_is_refused(tmp_path):
 def test_keyed_digest_resists_guessing(monkeypatch):
     value = {"customer_id": "C001"}
     plain, method = evidence_digest(value)
-    guess = hashlib.sha256(json.dumps(value, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
-    assert plain == guess and method == "sha256"  # unkeyed: a dictionary attack finds it
+    guess = hashlib.sha256(
+        json.dumps(value, sort_keys=True, separators=(",", ":")).encode()
+    ).hexdigest()
+    assert (
+        plain == guess and method == "sha256"
+    )  # unkeyed: a dictionary attack finds it
     monkeypatch.setenv("TIP_EVIDENCE_KEY", "s3cret")
     monkeypatch.setenv("TIP_EVIDENCE_KEY_ID", "2026-q4")
     keyed, method = evidence_digest(value)
     assert keyed != guess and method == "hmac-sha256:2026-q4"
-    assert evidence_digest(value)[0] == keyed  # stable under one key, so AGT-008 can count records
+    assert (
+        evidence_digest(value)[0] == keyed
+    )  # stable under one key, so AGT-008 can count records
 
 
 def test_proxy_records_the_digest_method(tmp_path, monkeypatch):
     monkeypatch.setenv("TIP_EVIDENCE_KEY", "k")
     log = tmp_path / "e.jsonl"
     obs = Observer(EventLog(log), "s", "a")
-    obs.client_line(_line({"id": 1, "method": "tools/call", "params": {"name": "t", "arguments": {"c": "C001"}}}))
+    obs.client_line(
+        _line(
+            {
+                "id": 1,
+                "method": "tools/call",
+                "params": {"name": "t", "arguments": {"c": "C001"}},
+            }
+        )
+    )
     obs.server_line(_line({"id": 1, "result": {"content": []}}))
     (e,) = load_agent_events(log)[0]
     assert e["evidence"]["digest"] == "hmac-sha256:k1"
@@ -100,11 +148,21 @@ def test_intact_log_verifies(tmp_path):
     assert verify_log(_chained_log(tmp_path)) == []
 
 
-@pytest.mark.parametrize("tamper, needle", [
-    (lambda lines: [lines[0], lines[1].replace(b"get_customer", b"send_email"), lines[2]], "line 2"),  # edited
-    (lambda lines: [lines[0], lines[2]], "line 2"),                                                  # removed
-    (lambda lines: lines[:2], "truncated"),                                                          # tail cut
-])
+@pytest.mark.parametrize(
+    "tamper, needle",
+    [
+        (
+            lambda lines: [
+                lines[0],
+                lines[1].replace(b"get_customer", b"send_email"),
+                lines[2],
+            ],
+            "line 2",
+        ),  # edited
+        (lambda lines: [lines[0], lines[2]], "line 2"),  # removed
+        (lambda lines: lines[:2], "truncated"),  # tail cut
+    ],
+)
 def test_tampering_is_detected(tmp_path, tamper, needle):
     log = _chained_log(tmp_path)
     lines = log.read_bytes().splitlines(keepends=True)

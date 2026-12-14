@@ -56,7 +56,9 @@ from ingestion.agent_events import (
 )
 
 
-FINGERPRINT_VERSION = 2  # 1: name, description, inputSchema. 2: adds outputSchema and annotations.
+FINGERPRINT_VERSION = (
+    2  # 1: name, description, inputSchema. 2: adds outputSchema and annotations.
+)
 
 
 def tool_fingerprint(tool: dict) -> str:
@@ -66,20 +68,39 @@ def tool_fingerprint(tool: dict) -> str:
     output schema shapes what the model receives, so both are covered. Canonical JSON
     (sorted keys) makes key order irrelevant.
     """
-    return sha256_json({k: tool.get(k) for k in ("name", "description", "inputSchema", "outputSchema", "annotations")})
+    return sha256_json(
+        {
+            k: tool.get(k)
+            for k in (
+                "name",
+                "description",
+                "inputSchema",
+                "outputSchema",
+                "annotations",
+            )
+        }
+    )
 
 
 class Observer:
     """Turns JSON-RPC messages into agent events. Holds no stream handles."""
 
     def __init__(
-        self, log: EventLog, server_id: str, agent_id: str, clock: Callable[[], str] = now_iso,
+        self,
+        log: EventLog,
+        server_id: str,
+        agent_id: str,
+        clock: Callable[[], str] = now_iso,
         host_session: str | None = None,
     ):
         if not agent_id:
-            raise ValueError("agent_id is required: identity must come from configuration, not the client")
+            raise ValueError(
+                "agent_id is required: identity must come from configuration, not the client"
+            )
         self.log = log
-        self.clock = clock  # event_time source; the scenario harness passes a simulated clock
+        self.clock = (
+            clock  # event_time source; the scenario harness passes a simulated clock
+        )
         self.server_id = server_id
         self.agent_id = agent_id
         self.session_id = str(uuid.uuid4())
@@ -92,8 +113,16 @@ class Observer:
         self._lock = threading.Lock()
 
     # -- helpers ---------------------------------------------------------------
-    def _emit(self, event_type: str, *, event_time: str, execution_id: str, trace=None,
-              correlation: str = "session", **body) -> None:
+    def _emit(
+        self,
+        event_type: str,
+        *,
+        event_time: str,
+        execution_id: str,
+        trace=None,
+        correlation: str = "session",
+        **body,
+    ) -> None:
         event = make_event(
             event_type,
             event_time=event_time,
@@ -105,7 +134,9 @@ class Observer:
         )
         if self.client_name:
             event["actor"]["client_name"] = self.client_name[:256]
-        if trace:  # W3C trace context: links this call to the agent's model and cloud spans
+        if (
+            trace
+        ):  # W3C trace context: links this call to the agent's model and cloud spans
             event["execution"]["trace_id"], event["execution"]["parent_span_id"] = trace
         if self.host_session:
             event["execution"]["host_session"] = self.host_session
@@ -128,7 +159,11 @@ class Observer:
         """``traceparent``: the HTTP header, when the transport has one; a message's own
         ``params._meta.traceparent`` takes precedence."""
         for msg in self._messages(line):
-            method, params, rid = msg.get("method"), msg.get("params") or {}, msg.get("id")
+            method, params, rid = (
+                msg.get("method"),
+                msg.get("params") or {},
+                msg.get("id"),
+            )
             if not isinstance(params, dict):
                 params = {}
             if method == "initialize":
@@ -137,16 +172,24 @@ class Observer:
                 self.client_name = name if isinstance(name, str) else None
             if rid is None or method not in ("tools/list", "tools/call"):
                 continue
-            meta: dict = params["_meta"] if isinstance(params.get("_meta"), dict) else {}
+            meta: dict = (
+                params["_meta"] if isinstance(params.get("_meta"), dict) else {}
+            )
             trace = parse_traceparent(meta.get("traceparent") or traceparent)
-            execution_id = meta.get("executionId") or (trace[0] if trace else None) or self.session_id
+            execution_id = (
+                meta.get("executionId")
+                or (trace[0] if trace else None)
+                or self.session_id
+            )
             with self._lock:
                 self._pending[rid] = {
                     "method": method,
                     "tool_name": params.get("name"),
                     "arguments": evidence_digest(params.get("arguments") or {}),
                     "execution_id": str(execution_id),
-                    "correlation": "session" if execution_id == self.session_id else "execution",
+                    "correlation": "session"
+                    if execution_id == self.session_id
+                    else "execution",
                     "trace": trace,
                     "event_time": self.clock(),
                     "started": time.perf_counter(),
@@ -200,7 +243,11 @@ class Observer:
             error_code = err.get("code") if isinstance(err, dict) else None
         else:
             result = msg.get("result")
-            status = "tool_error" if isinstance(result, dict) and result.get("isError") else "success"
+            status = (
+                "tool_error"
+                if isinstance(result, dict) and result.get("isError")
+                else "success"
+            )
             result_hash = evidence_digest(result)[0]
         if msg is not None:
             duration = round((time.perf_counter() - call["started"]) * 1000, 2)
@@ -215,17 +262,31 @@ class Observer:
                 "server_name": self.server_name,
                 "tool_name": call["tool_name"] or "<missing>",
             },
-            outcome={"status": status, "duration_ms": duration, "error_code": error_code},
-            evidence={"arguments_sha256": call["arguments"][0], "result_sha256": result_hash,
-                      "digest": call["arguments"][1]},
+            outcome={
+                "status": status,
+                "duration_ms": duration,
+                "error_code": error_code,
+            },
+            evidence={
+                "arguments_sha256": call["arguments"][0],
+                "result_sha256": result_hash,
+                "digest": call["arguments"][1],
+            },
         )
 
     def oversize(self, direction: str, size: int, limit: int) -> None:
         """A message larger than the limit was relayed unchanged but not parsed or hashed."""
-        print(f"[tip-mcp-proxy] {direction} message of {size} bytes exceeds --max-message-bytes {limit}; "
-              "relayed unchanged, not observed", file=sys.stderr)
-        self._emit("proxy.message.oversize", event_time=self.clock(), execution_id=self.session_id,
-                   message={"direction": direction, "bytes": int(size), "limit": int(limit)})
+        print(
+            f"[tip-mcp-proxy] {direction} message of {size} bytes exceeds --max-message-bytes {limit}; "
+            "relayed unchanged, not observed",
+            file=sys.stderr,
+        )
+        self._emit(
+            "proxy.message.oversize",
+            event_time=self.clock(),
+            execution_id=self.session_id,
+            message={"direction": direction, "bytes": int(size), "limit": int(limit)},
+        )
 
     def forget(self, line: bytes) -> None:
         """Drop pending requests from a line that could not be forwarded."""
@@ -245,14 +306,25 @@ class Observer:
         try:
             fn(*args)
         except Exception as exc:  # observation must never break the relay
-            print(f"[tip-mcp-proxy] observe error: {type(exc).__name__}: {exc}", file=sys.stderr)
+            print(
+                f"[tip-mcp-proxy] observe error: {type(exc).__name__}: {exc}",
+                file=sys.stderr,
+            )
 
 
 DEFAULT_MAX_MESSAGE_BYTES = 16 * 1024 * 1024
 
 
-def _pump(src: IO[bytes], dst: IO[bytes], observe, on_eof, observe_first: bool = False, on_fail=None,
-          max_bytes: int | None = None, on_oversize=None) -> None:
+def _pump(
+    src: IO[bytes],
+    dst: IO[bytes],
+    observe,
+    on_eof,
+    observe_first: bool = False,
+    on_fail=None,
+    max_bytes: int | None = None,
+    on_oversize=None,
+) -> None:
     """Relay lines unchanged. ``observe_first``: register a request before forwarding it, so a
     server that answers instantly can never reply before the proxy knows the request.
 
@@ -292,9 +364,16 @@ def _pump(src: IO[bytes], dst: IO[bytes], observe, on_eof, observe_first: bool =
         on_eof()
 
 
-def run_proxy(cmd: list[str], observer: Observer, stdin: IO[bytes], stdout: IO[bytes],
-              max_bytes: int = DEFAULT_MAX_MESSAGE_BYTES) -> int:
-    child = subprocess.Popen(cmd, stdin=subprocess.PIPE, stdout=subprocess.PIPE, bufsize=0)
+def run_proxy(
+    cmd: list[str],
+    observer: Observer,
+    stdin: IO[bytes],
+    stdout: IO[bytes],
+    max_bytes: int = DEFAULT_MAX_MESSAGE_BYTES,
+) -> int:
+    child = subprocess.Popen(
+        cmd, stdin=subprocess.PIPE, stdout=subprocess.PIPE, bufsize=0
+    )
     assert child.stdin is not None and child.stdout is not None  # both are PIPE
 
     def close_child_stdin():
@@ -305,14 +384,27 @@ def run_proxy(cmd: list[str], observer: Observer, stdin: IO[bytes], stdout: IO[b
 
     upstream = threading.Thread(
         target=_pump,
-        args=(stdin, child.stdin, lambda b: observer._safe(observer.client_line, b), close_child_stdin,
-              True, lambda b: observer._safe(observer.forget, b), max_bytes,
-              lambda n: observer._safe(observer.oversize, "client", n, max_bytes)),
+        args=(
+            stdin,
+            child.stdin,
+            lambda b: observer._safe(observer.client_line, b),
+            close_child_stdin,
+            True,
+            lambda b: observer._safe(observer.forget, b),
+            max_bytes,
+            lambda n: observer._safe(observer.oversize, "client", n, max_bytes),
+        ),
         daemon=True,
     )
     upstream.start()
-    _pump(child.stdout, stdout, lambda b: observer._safe(observer.server_line, b), lambda: None,
-          max_bytes=max_bytes, on_oversize=lambda n: observer._safe(observer.oversize, "server", n, max_bytes))
+    _pump(
+        child.stdout,
+        stdout,
+        lambda b: observer._safe(observer.server_line, b),
+        lambda: None,
+        max_bytes=max_bytes,
+        on_oversize=lambda n: observer._safe(observer.oversize, "server", n, max_bytes),
+    )
     code = child.wait()
     observer.close()
     return code
@@ -321,24 +413,46 @@ def run_proxy(cmd: list[str], observer: Observer, stdin: IO[bytes], stdout: IO[b
 # -- Streamable HTTP ------------------------------------------------------------------
 
 # Request headers the MCP HTTP transport uses; everything else stays between client and proxy.
-_FORWARD_REQUEST = ("Content-Type", "Accept", "Authorization", "Mcp-Session-Id", "MCP-Protocol-Version",
-                    "Last-Event-ID", "traceparent", "tracestate")
-_HOP_BY_HOP = {"connection", "keep-alive", "transfer-encoding", "content-length", "te", "trailer", "upgrade"}
+_FORWARD_REQUEST = (
+    "Content-Type",
+    "Accept",
+    "Authorization",
+    "Mcp-Session-Id",
+    "MCP-Protocol-Version",
+    "Last-Event-ID",
+    "traceparent",
+    "tracestate",
+)
+_HOP_BY_HOP = {
+    "connection",
+    "keep-alive",
+    "transfer-encoding",
+    "content-length",
+    "te",
+    "trailer",
+    "upgrade",
+}
 
 
 class _NoRedirect(urllib.request.HTTPRedirectHandler):
-    def redirect_request(self, *args, **kwargs):  # a redirected POST would change meaning; relay the 3xx instead
+    def redirect_request(
+        self, *args, **kwargs
+    ):  # a redirected POST would change meaning; relay the 3xx instead
         return None
 
 
 _opener = urllib.request.build_opener(_NoRedirect)
 
 
-def http_handler(upstream: str, observer: Observer, max_bytes: int = DEFAULT_MAX_MESSAGE_BYTES):
+def http_handler(
+    upstream: str, observer: Observer, max_bytes: int = DEFAULT_MAX_MESSAGE_BYTES
+):
     """A request handler that relays to ``upstream`` and feeds ``observer``."""
 
     class Handler(BaseHTTPRequestHandler):
-        protocol_version = "HTTP/1.0"  # one response per connection: SSE streams end at close
+        protocol_version = (
+            "HTTP/1.0"  # one response per connection: SSE streams end at close
+        )
 
         def log_message(self, *args):  # keep stdout/stderr free of per-request noise
             pass
@@ -347,19 +461,32 @@ def http_handler(upstream: str, observer: Observer, max_bytes: int = DEFAULT_MAX
             body = None
             if method == "POST":
                 length = int(self.headers.get("Content-Length") or 0)
-                if length > max_bytes:  # a request body must be read whole to forward it: refuse, don't buffer
+                if (
+                    length > max_bytes
+                ):  # a request body must be read whole to forward it: refuse, don't buffer
                     observer._safe(observer.oversize, "client", length, max_bytes)
-                    self.send_error(413, f"MCP message of {length} bytes exceeds the proxy limit of {max_bytes}")
+                    self.send_error(
+                        413,
+                        f"MCP message of {length} bytes exceeds the proxy limit of {max_bytes}",
+                    )
                     return
                 body = self.rfile.read(length)
-                observer._safe(observer.client_line, body, self.headers.get("traceparent"))
+                observer._safe(
+                    observer.client_line, body, self.headers.get("traceparent")
+                )
             req = urllib.request.Request(
-                upstream, data=body, method=method,
-                headers={h: self.headers[h] for h in _FORWARD_REQUEST if self.headers.get(h)},
+                upstream,
+                data=body,
+                method=method,
+                headers={
+                    h: self.headers[h] for h in _FORWARD_REQUEST if self.headers.get(h)
+                },
             )
             try:
                 resp = _opener.open(req, timeout=300)
-            except urllib.error.HTTPError as err:  # 4xx/5xx and unfollowed 3xx are relayed as they are
+            except (
+                urllib.error.HTTPError
+            ) as err:  # 4xx/5xx and unfollowed 3xx are relayed as they are
                 resp = err
             except OSError as exc:
                 self.send_error(502, f"upstream unreachable: {type(exc).__name__}")
@@ -370,7 +497,9 @@ def http_handler(upstream: str, observer: Observer, max_bytes: int = DEFAULT_MAX
                     if name.lower() not in _HOP_BY_HOP:
                         self.send_header(name, value)
                 self.end_headers()
-                if (resp.headers.get("Content-Type") or "").startswith("text/event-stream"):
+                if (resp.headers.get("Content-Type") or "").startswith(
+                    "text/event-stream"
+                ):
                     self._stream_events(resp)
                 else:
                     payload = resp.read(max_bytes + 1)
@@ -420,40 +549,86 @@ def http_handler(upstream: str, observer: Observer, max_bytes: int = DEFAULT_MAX
     return Handler
 
 
-def serve_http(upstream: str, observer: Observer, host: str = "127.0.0.1", port: int = 8765,
-               max_bytes: int = DEFAULT_MAX_MESSAGE_BYTES) -> ThreadingHTTPServer:
+def serve_http(
+    upstream: str,
+    observer: Observer,
+    host: str = "127.0.0.1",
+    port: int = 8765,
+    max_bytes: int = DEFAULT_MAX_MESSAGE_BYTES,
+) -> ThreadingHTTPServer:
     """Start relaying; the caller runs ``serve_forever()`` (or a thread) and ``shutdown()``."""
-    return ThreadingHTTPServer((host, port), http_handler(upstream, observer, max_bytes))
+    return ThreadingHTTPServer(
+        (host, port), http_handler(upstream, observer, max_bytes)
+    )
 
 
 def main(argv: list[str] | None = None) -> int:
     argv = list(sys.argv[1:] if argv is None else argv)
-    own, cmd = (argv[: argv.index("--")], argv[argv.index("--") + 1:]) if "--" in argv else (argv, [])
+    own, cmd = (
+        (argv[: argv.index("--")], argv[argv.index("--") + 1 :])
+        if "--" in argv
+        else (argv, [])
+    )
     p = argparse.ArgumentParser(prog="tip-mcp-proxy")
-    p.add_argument("--server-id", required=True, help="Stable identifier for the wrapped server")
-    p.add_argument("--agent-id", default=os.getenv("TIP_AGENT_ID"),
-                   help="Required (or TIP_AGENT_ID): the agent this proxy is deployed for")
-    p.add_argument("--log", default=os.getenv("TIP_AGENT_EVENTS", str(DEFAULT_EVENTS_PATH)))
-    p.add_argument("--host-session", default=os.getenv("TIP_HOST_SESSION"),
-                   help="Agent-host session id shared by this agent's proxies (set by the launcher, not the model)")
-    p.add_argument("--http-upstream", help="MCP server URL (Streamable HTTP); instead of a command after --")
-    p.add_argument("--listen", default="127.0.0.1:8765", help="host:port to serve on in HTTP mode")
-    p.add_argument("--max-message-bytes", type=int,
-                   default=int(os.getenv("TIP_MAX_MESSAGE_BYTES", DEFAULT_MAX_MESSAGE_BYTES)),
-                   help="Larger messages are relayed unchanged but not parsed (default 16 MiB)")
+    p.add_argument(
+        "--server-id", required=True, help="Stable identifier for the wrapped server"
+    )
+    p.add_argument(
+        "--agent-id",
+        default=os.getenv("TIP_AGENT_ID"),
+        help="Required (or TIP_AGENT_ID): the agent this proxy is deployed for",
+    )
+    p.add_argument(
+        "--log", default=os.getenv("TIP_AGENT_EVENTS", str(DEFAULT_EVENTS_PATH))
+    )
+    p.add_argument(
+        "--host-session",
+        default=os.getenv("TIP_HOST_SESSION"),
+        help="Agent-host session id shared by this agent's proxies (set by the launcher, not the model)",
+    )
+    p.add_argument(
+        "--http-upstream",
+        help="MCP server URL (Streamable HTTP); instead of a command after --",
+    )
+    p.add_argument(
+        "--listen", default="127.0.0.1:8765", help="host:port to serve on in HTTP mode"
+    )
+    p.add_argument(
+        "--max-message-bytes",
+        type=int,
+        default=int(os.getenv("TIP_MAX_MESSAGE_BYTES", DEFAULT_MAX_MESSAGE_BYTES)),
+        help="Larger messages are relayed unchanged but not parsed (default 16 MiB)",
+    )
     args = p.parse_args(own)
     if bool(cmd) == bool(args.http_upstream):
-        print("usage: python -m ingestion.mcp_proxy [options] -- <server command>\n"
-              "   or: python -m ingestion.mcp_proxy [options] --http-upstream <url>", file=sys.stderr)
+        print(
+            "usage: python -m ingestion.mcp_proxy [options] -- <server command>\n"
+            "   or: python -m ingestion.mcp_proxy [options] --http-upstream <url>",
+            file=sys.stderr,
+        )
         return 2
     if not args.agent_id:
-        p.error("--agent-id (or TIP_AGENT_ID) is required; the client's self-reported name is not trusted")
-    observer = Observer(EventLog(args.log), server_id=args.server_id, agent_id=args.agent_id,
-                        host_session=args.host_session)
+        p.error(
+            "--agent-id (or TIP_AGENT_ID) is required; the client's self-reported name is not trusted"
+        )
+    observer = Observer(
+        EventLog(args.log),
+        server_id=args.server_id,
+        agent_id=args.agent_id,
+        host_session=args.host_session,
+    )
     if cmd:
-        return run_proxy(cmd, observer, sys.stdin.buffer, sys.stdout.buffer, args.max_message_bytes)
+        return run_proxy(
+            cmd, observer, sys.stdin.buffer, sys.stdout.buffer, args.max_message_bytes
+        )
     host, _, port = args.listen.rpartition(":")
-    server = serve_http(args.http_upstream, observer, host or "127.0.0.1", int(port), args.max_message_bytes)
+    server = serve_http(
+        args.http_upstream,
+        observer,
+        host or "127.0.0.1",
+        int(port),
+        args.max_message_bytes,
+    )
     print(f"[tip-mcp-proxy] {args.listen} -> {args.http_upstream}", file=sys.stderr)
     try:
         server.serve_forever()
