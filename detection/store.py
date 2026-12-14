@@ -42,6 +42,12 @@ CREATE TABLE IF NOT EXISTS agent_exec_state(
 CREATE TABLE IF NOT EXISTS agent_failure_state(
     event_id TEXT PRIMARY KEY, agent_id TEXT NOT NULL, event_time TEXT NOT NULL,
     server_id TEXT NOT NULL, tool TEXT NOT NULL, scope TEXT NOT NULL, execution_id TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS agent_baseline_meta(
+    key TEXT PRIMARY KEY, value TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS agent_baseline_audit(
+    id INTEGER PRIMARY KEY AUTOINCREMENT, run_at TEXT NOT NULL, baseline_version TEXT NOT NULL,
+    bucket_minutes TEXT NOT NULL, events_learned INTEGER NOT NULL, events_excluded INTEGER NOT NULL,
+    exclusions TEXT NOT NULL, note TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS agent_bigrams(
     agent_id TEXT NOT NULL, a TEXT NOT NULL, b TEXT NOT NULL, count INTEGER NOT NULL,
     PRIMARY KEY(agent_id, a, b));
@@ -146,6 +152,48 @@ class DetectionStore:
         ).fetchall()
         return [dict(zip(("event_id", "event_time", "server", "tool", "scope", "execution_id"), r)) for r in rows]
 
+    # -- baseline governance -----------------------------------------------------------
+    _BASELINE_TABLES = ("agent_rate_buckets", "agent_read_buckets", "agent_bigrams", "agent_executions")
+
+    def _meta(self, key: str) -> str | None:
+        r = self.conn.execute("SELECT value FROM agent_baseline_meta WHERE key=?", (key,)).fetchone()
+        return r[0] if r else None
+
+    def baseline_version(self) -> str:
+        return self._meta("baseline_version") or "1"
+
+    def check_baseline_config(self, bucket_minutes: int) -> None:
+        """Baselines count calls per bucket; buckets of another width are not comparable."""
+        stored = self._meta("bucket_minutes")
+        if stored is None:
+            with self.conn:
+                self.conn.execute("INSERT INTO agent_baseline_meta VALUES('bucket_minutes', ?) "
+                                  "ON CONFLICT(key) DO UPDATE SET value=excluded.value", (str(bucket_minutes),))
+        elif int(stored) != int(bucket_minutes):
+            raise ValueError(f"call_rate.bucket_minutes changed from {stored} to {bucket_minutes}; existing "
+                             "baselines are in the old width. Rebuild them: python -m detection.run --reset-baselines")
+
+    def reset_baselines(self, reason: str) -> str:
+        """Forget learned behaviour (volumes, sequences, warm-up counts); keep findings,
+        incidents and trusted tool hashes. Returns the new baseline version."""
+        version = str(int(self.baseline_version()) + 1)
+        now = datetime.now(timezone.utc).isoformat()
+        with self.conn:
+            for table in self._BASELINE_TABLES:
+                self.conn.execute(f"DELETE FROM {table}")
+            self.conn.execute("DELETE FROM agent_baseline_meta WHERE key='bucket_minutes'")
+            self.conn.execute("INSERT INTO agent_baseline_meta VALUES('baseline_version', ?) "
+                              "ON CONFLICT(key) DO UPDATE SET value=excluded.value", (version,))
+            self.conn.execute("INSERT INTO agent_baseline_audit(run_at, baseline_version, bucket_minutes, "
+                              "events_learned, events_excluded, exclusions, note) VALUES(?,?,?,?,?,?,?)",
+                              (now, version, "-", 0, 0, "{}", f"reset: {reason}"))
+        return version
+
+    def baseline_audit(self, limit: int = 50) -> list[dict]:
+        cur = self.conn.execute("SELECT * FROM agent_baseline_audit ORDER BY id DESC LIMIT ?", (limit,))
+        cols = [d[0] for d in cur.description]
+        return [dict(zip(cols, r), exclusions=json.loads(r[cols.index("exclusions")])) for r in cur.fetchall()]
+
     def bigrams(self, agent_id: str) -> set[tuple[str, str]]:
         return {(a, b) for a, b in self.conn.execute("SELECT a, b FROM agent_bigrams WHERE agent_id=?", (agent_id,))}
 
@@ -167,6 +215,7 @@ class DetectionStore:
         executions: set[tuple[str, str, str]],
         tool_hashes: dict[tuple[str, str], tuple[str, str]],
         state: dict | None = None,
+        audit: dict | None = None,
     ) -> None:
         """``state``: {"executions": [(agent, scope, ex, last_tool, last_time, reads_json)],
         "failures": [(event_id, agent, time, server, tool, scope, ex)], "expire_before": iso}."""
@@ -209,6 +258,13 @@ class DetectionStore:
             )
             self.conn.executemany("INSERT INTO agent_failure_state VALUES(?,?,?,?,?,?,?) ON CONFLICT DO NOTHING",
                                   state.get("failures", []))
+            if audit is not None:  # what this run taught the baselines, and what it refused to learn
+                self.conn.execute(
+                    "INSERT INTO agent_baseline_audit(run_at, baseline_version, bucket_minutes, events_learned, "
+                    "events_excluded, exclusions, note) VALUES(?,?,?,?,?,?,?)",
+                    (now, self.baseline_version(), str(audit["bucket_minutes"]), audit["learned"],
+                     audit["excluded"], json.dumps(audit["exclusions"], sort_keys=True), "run"),
+                )
             if state.get("expire_before"):
                 self.conn.execute("DELETE FROM agent_exec_state WHERE last_time < ?", (state["expire_before"],))
                 self.conn.execute("DELETE FROM agent_failure_state WHERE event_time < ?", (state["expire_before"],))
