@@ -38,11 +38,30 @@ jobs:
       - name: Syntax check (compileall)
         run: python -m compileall -q api ingestion processing ml decision reporting explainability dashboard scripts tests demo detection scenarios common
 
+      - name: Lint and format
+        run: |
+          ruff check --select F,E9 .
+          ruff format --check .
+
+      - name: Type check (agent-security modules)
+        run: >-
+          mypy --ignore-missing-imports --follow-imports=silent --explicit-package-bases
+          common/env.py reporting/db.py ingestion/agent_events.py ingestion/mcp_proxy.py
+          ingestion/otel_import.py detection/
+
+      - name: Static security analysis
+        run: bandit -q -r api common dashboard decision detection ingestion ml processing reporting scripts scenarios demo -ll
+
+      - name: Dependency vulnerabilities (reported, not yet blocking)
+        run: pip-audit -r requirements.txt || echo "::warning::pip-audit found vulnerable pinned dependencies; see this step's log"
+
       - name: Config validation gate
         run: python -m decision.config_validation
 
-      - name: Test suite
-        run: pytest -q
+      - name: Test suite (with agent-pipeline coverage)
+        run: >-
+          pytest -q --cov=ingestion --cov=detection --cov=common
+          --cov-report=term-missing:skip-covered --cov-fail-under=85
         env:
           TIP_TEST_DB_URL: postgresql://tip:tip@localhost:5432/tip
 

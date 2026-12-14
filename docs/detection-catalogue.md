@@ -8,10 +8,10 @@ classes (`config/tool_classes.yaml`).
 | Rule | Title | Type | Severity | Fires when |
 |---|---|---|---|---|
 | AGT-001 | Unapproved tool invoked | deterministic | high | The blueprint version in force does not approve the server:tool, or the agent has no blueprint |
-| AGT-002 | Tool definition differs from the approved one | deterministic | high | A tool's name + description + input-schema hash differs from the hash pinned in the blueprint version in force, or, for an unpinned tool, from the first hash seen |
+| AGT-002 | Tool definition differs from the approved one | deterministic | high | A tool's definition hash (fingerprint v2: name, description, input and output schema, annotations) differs from the hash pinned in the blueprint version in force, or, for an unpinned tool, from the first hash seen. An approved tool with no pin is reported once, low severity, as *unverified* |
 | AGT-003 | Agent acted on expired or revoked authority | deterministic | high | A call at or after the blueprint version's `delegation_expires` or `revoked_at` |
-| AGT-004 | Burst of failed tool calls | deterministic | medium | ≥ `min_failures` failed calls (tool or protocol error) by one agent within `window_seconds` |
-| AGT-005 | Sensitive read followed by external write | deterministic | high | In one execution, a successful `sensitive_read` tool and then an `external_write` tool |
+| AGT-004 | Burst of failed tool calls | deterministic | medium | ≥ `min_failures` failed calls by one agent within `window_seconds`. Failures are tool or protocol errors, not necessarily authorization denials |
+| AGT-005 | Sensitive read followed by external write | deterministic | high | A successful `sensitive_read`, then a **successful** `external_write`: in the same execution (high confidence), or in another execution of the same session within `correlation.window_minutes` (medium: a task split to evade correlation). A failed write is a separate medium "attempted" finding. Session-level correlation (no task context from the client) lowers confidence and says so |
 | AGT-006 | Unusual call volume | behavioral | medium | Calls in an hour ≥ `min_calls` and above mean + z·max(sd, √(mean·calls per execution), 1) of the agent's past buckets at the same hour and day type, after `warmup_buckets` such buckets |
 | AGT-007 | Never-seen tool sequence | behavioral | low | An execution contains a tool transition the agent never made before, after `warmup_executions` |
 | AGT-008 | Unusual volume of sensitive records read | behavioral | medium | Distinct sensitive records read in an hour (tool + argument hash, successful reads) ≥ `min_records` and above mean + z·max(sd, √mean, 1) of the same-hour baseline, even when every tool used is approved |
@@ -49,13 +49,27 @@ check them against the latest releases before quoting externally.
   authorization comes only from the blueprint.
 - **Idempotent.** Each event is evaluated once; a finding seen again in a later run
   is merged into the same finding (stable id = rule + key), not duplicated.
+- **Trusted execution scope.** An execution is (agent, scope, execution id). The scope
+  is the agent host's session (`--host-session`, set by whoever launches the proxies,
+  never by the model), else the proxy's own session, so a client reusing an execution
+  id elsewhere cannot merge two sessions. Each call records whether the client named
+  a task (`execution`) or only the session is known (`session`).
+- **Cross-run continuity.** Failures, earlier sensitive reads and each execution's
+  last tool carry between detection runs (event ids, times and tool names only, for
+  `correlation.state_hours`), so a burst, a read→write chain or a tool sequence split
+  across two runs is still seen whole.
+- **Auditable baselines.** The bucket width is pinned with the baselines (changing it
+  is refused until `python -m detection.run --reset-baselines "<reason>"`), and every
+  run records how many calls it learned, how many it excluded and which findings
+  excluded them.
 
 ## Known limits
 
-- Bursts (AGT-004) and read→write chains (AGT-005) are evaluated within one
-  detection run; a chain split across two runs is missed.
 - Volume baselines count only active buckets, use UTC hours, and need a few days
   of history (`warmup_buckets` past hours of the same slot) before they fire.
+- Novel-sequence detection (AGT-007) skips calls with session-level correlation:
+  without task context a "sequence" would mix unrelated tasks.
+- Baselines can be reset, not rolled back to an earlier version.
 - Harvesting a few records an hour through an approved tool during business hours
   stays inside normal variation (`slow_harvest`: 1 of 3 caught, at a quiet hour).
 - An unpinned tool is trusted on first use, so a server already poisoned when it

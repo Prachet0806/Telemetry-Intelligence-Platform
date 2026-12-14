@@ -277,6 +277,13 @@ the proxy, never from the client, so a rogue agent cannot claim an approved
 agent's blueprint. The name the client reports is kept as `actor.client_name`.
 Several proxies can share one log; appends are locked across processes.
 
+| Proxy setting | Why |
+|---|---|
+| `--host-session` / `TIP_HOST_SESSION` | Set by whatever launches the agent's proxies (never the model): one id shared by all of an agent session's proxies, so a task spanning servers correlates, and an execution id reused in another session never merges with this one |
+| `--max-message-bytes` / `TIP_MAX_MESSAGE_BYTES` | Default 16 MiB. Larger messages are relayed unchanged in bounded chunks but not parsed; logged as `proxy.message.oversize` |
+| `TIP_EVIDENCE_KEY`, `TIP_EVIDENCE_KEY_ID` | Argument and result digests become HMAC-SHA256 under this key, so predictable values cannot be guessed from their hash; rotate by changing both |
+| `TIP_LOG_KEY` | Keys the hash chain written beside every log file. `python -m ingestion.agent_events verify` checks it; detection checks it on every run |
+
 **Traces.** If the agent sends W3C trace context (a call's `params._meta.traceparent`,
 or the HTTP `traceparent` header), each tool call records its trace id. Import the
 agent's OpenTelemetry spans (OTLP/JSON, as the Collector's file exporter writes them)
@@ -515,7 +522,7 @@ cp .env.example .env
 | Variable | Required | Purpose |
 |---|---|---|
 | `GOOGLE_API_KEY` | Optional | Enables GenAI consulting narratives |
-| `APP_ENV` | Optional | Compose defaults to `production`; use `development` only for a trusted local setup |
+| `APP_ENV` | Required for local runs | One rule everywhere (`common/env.py`): only an explicit `development` enables the open API, default dashboard passwords and local/mock data fallback. Unset or any other value is production, which fails closed, including the pipeline when CloudWatch is unavailable |
 | `AWS_ACCESS_KEY_ID` | Optional | Activates live CloudWatch ingestion |
 | `AWS_SECRET_ACCESS_KEY` | Optional | Activates live CloudWatch ingestion |
 | `AWS_SESSION_TOKEN` | Optional | For temporary STS credentials |

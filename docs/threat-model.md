@@ -44,11 +44,13 @@ agent  ──JSON-RPC──▶  tip-mcp-proxy  ──JSON-RPC──▶  MCP serv
 | Probing | Repeated calls to tools that do not exist or are denied | AGT-004 (failure burst) | Slow probing below the window threshold |
 | Runaway loop / resource abuse | Agent hammers one tool for minutes | AGT-006 (volume vs own same-hour baseline) | Needs a few days of history; UTC hours, not each agent's local working day |
 | Identity spoofing | Rogue client names itself after an approved agent | Proxy refuses to start without a configured agent ID | — |
+| Execution-id manipulation | Client reuses an id to merge tasks, or splits one task across ids | Executions keyed by agent + trusted host session + id; read→write across executions in one session still flagged | Without a host session, correlation is per proxy and marked as such |
+| Resource exhaustion through the proxy | A server returns a huge message to exhaust memory | Messages over `--max-message-bytes` (16 MiB) are relayed in bounded chunks without parsing and logged as `proxy.message.oversize`; HTTP request bodies over the limit get 413 | An oversize reply to a pending call is later recorded as `no_response` |
 | Bypassing the proxy | Agent reaches the MCP server directly | Not detectable by TIP | Servers must only be reachable through the proxy (deployment control) |
-| Evidence loss or tampering | Concurrent writers overwrite lines; someone edits the log | Cross-process lock on appends; findings cite event IDs; run artifacts hashed | Log is not tamper-evident (no hash chain or signing); relies on file permissions |
-| Sensitive data in telemetry | Payloads copied into logs | Only SHA-256 of arguments and results is stored | Hashes of low-entropy arguments (e.g. a customer ID) can be guessed by brute force |
+| Evidence loss or tampering | Concurrent writers overwrite lines; someone edits the log | Cross-process lock on appends; a hash chain beside every log file (keyed with `TIP_LOG_KEY`), verified on every detection run and by `python -m ingestion.agent_events verify` | Detects edits, insertions, removals and truncation; does not stop deletion of a whole file with its chain |
+| Sensitive data in telemetry | Payloads copied into logs | Only digests of arguments and results are stored; with `TIP_EVIDENCE_KEY` they are keyed HMAC-SHA256, so low-entropy values cannot be guessed offline | Without the key, plain SHA-256 of a predictable value can be brute-forced |
 | Reaching the dashboard or API | Unauthenticated read of incidents | API fails closed without a key; dashboard roles; `APP_ENV` defaults to production | One shared API key; dashboard passwords are not tied to an identity provider |
-| Abusing the alert channel | Webhook pointed at an internal address, or plain HTTP | HTTPS only; private and metadata addresses refused; durable outbox | DNS can change between the check and the request (rebinding) |
+| Abusing the alert channel | Webhook pointed at an internal address, or plain HTTP | HTTPS only; every resolved address must be public; the connection is pinned to the validated IP with TLS still checking the host name; durable outbox | — |
 
 ## Non-goals
 
