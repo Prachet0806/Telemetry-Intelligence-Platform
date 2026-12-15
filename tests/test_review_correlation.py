@@ -142,6 +142,33 @@ def test_failure_burst_split_across_runs(tmp_path):
     assert len(f["evidence_event_ids"]) == 3
 
 
+@pytest.mark.parametrize("split_runs", [False, True])
+def test_single_failures_in_separate_sessions_are_not_a_burst(tmp_path, split_runs):
+    """Real-agent capture: 18 unrelated sessions each failed once and were called probing."""
+    env = Env(tmp_path)
+    calls = [
+        call("get_customer", t=t, status="tool_error", ex=f"f{t}", session=f"s{t}")
+        for t in (0, 10, 20, 30)
+    ]
+    for batch in [[c] for c in calls] if split_runs else [calls]:
+        env.run(batch)
+    assert _rules(env, "AGT-004") == []
+
+
+def test_probing_two_servers_in_one_host_session_is_one_burst(tmp_path):
+    env = Env(tmp_path)
+    bad = {"status": "tool_error", "host": "host-1"}
+    env.run(
+        [
+            call("get_customer", t=0, ex="a", session="p1", **bad),
+            call("list_tickets", "ticketing", t=5, ex="b", session="p2", **bad),
+            call("get_customer", t=10, ex="c", session="p1", **bad),
+        ]
+    )
+    (f,) = _rules(env, "AGT-004")
+    assert len(f["evidence_event_ids"]) == 3
+
+
 def test_read_then_write_split_across_runs(tmp_path):
     env = Env(tmp_path)
     env.run([call("get_customer", t=0, ex="x")])

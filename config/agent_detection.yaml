@@ -1,6 +1,6 @@
 # Thresholds for agent detectors (see docs/detection-catalogue.md).
 failed_call_burst:        # AGT-004: tool or protocol errors, not necessarily authorization denials
-  min_failures: 3        # failed calls by one agent ...
+  min_failures: 3        # failed calls in one agent session ...
   window_seconds: 60     # ... within this window
 call_rate:
   bucket_minutes: 60

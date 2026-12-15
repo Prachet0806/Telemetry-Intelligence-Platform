@@ -318,7 +318,10 @@ def expired_delegation(events, ctx: Context) -> list[Finding]:
 
 
 def failed_call_burst(events, ctx: Context) -> list[Finding]:
-    """AGT-004: many failed calls (tool or protocol errors) by one agent in a short window.
+    """AGT-004: many failed calls (tool or protocol errors) in one agent session in a short window.
+
+    Counted per trusted session (``scope_of``), not per agent: a busy agent's unrelated
+    sessions each failing once is not probing. The launcher sets the session, not the model.
 
     Failures are not necessarily authorization denials: invalid arguments and broken tools
     count too. A burst that straddles two runs is still one burst (earlier failures come
@@ -328,17 +331,18 @@ def failed_call_burst(events, ctx: Context) -> list[Finding]:
     window = timedelta(
         seconds=float(ctx.cfg("failed_call_burst", "window_seconds", 60))
     )
-    by_agent: dict = defaultdict(list)
+    by_session: dict = defaultdict(list)
     for e in invoked(events):
         if e["outcome"]["status"] in FAILED:
-            by_agent[e["actor"]["id"]].append(e)
-    new_ids = {e["event_id"] for fails in by_agent.values() for e in fails}
+            by_session[(e["actor"]["id"], scope_of(e))].append(e)
+    new_ids = {e["event_id"] for fails in by_session.values() for e in fails}
     bursts: list[list[dict]] = []
-    for agent, fails in by_agent.items():
+    for (agent, scope), fails in by_session.items():
         since = (when(fails[0]) - window).isoformat()
         earlier = [
             _stub(agent, r["scope"], r["execution_id"], r)
             for r in ctx.store.recent_failures(agent, since)
+            if r["scope"] == scope
         ]
         win: deque = deque()
         current: list[dict] | None = None  # overlapping windows extend one burst
@@ -356,7 +360,7 @@ def failed_call_burst(events, ctx: Context) -> list[Finding]:
     return [
         _finding(
             "AGT-004",
-            "2",
+            "3",
             "Burst of failed tool calls",
             "medium",
             "high",
