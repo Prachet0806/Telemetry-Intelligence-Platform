@@ -508,8 +508,13 @@ the dashboard. Fallback passwords work only with an explicit
 
 ### 1. Install dependencies
 
+Use a virtual environment: the pins are exact and will clash with other projects
+sharing one interpreter.
+
 ```bash
-pip install -r requirements.txt
+python -m venv .venv
+source .venv/bin/activate          # Windows PowerShell: .venv\Scripts\Activate.ps1
+pip install -r requirements.txt    # requirements-dev.txt adds tests, linters and scanners
 ```
 
 ### 2. Configure environment
