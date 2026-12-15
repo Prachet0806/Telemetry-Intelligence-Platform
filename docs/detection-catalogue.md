@@ -71,8 +71,11 @@ check them against the latest releases before quoting externally.
 - Detection is a batch job: a finding appears at the next run, not as the call happens.
 - Volume baselines count only active buckets, use UTC hours, and need a few days
   of history (`warmup_buckets` past hours of the same slot) before they fire.
+- AGT-004 counts an agent's failures across all its sessions, so a busy agent's unrelated
+  single failures can add up to a false alarm (seen in the [live capture](real-agent-results.md)).
 - Novel-sequence detection (AGT-007) skips calls with session-level correlation:
-  without task context a "sequence" would mix unrelated tasks.
+  without task context a "sequence" would mix unrelated tasks. Claude Code sends no task
+  id, so AGT-007 is silent for it.
 - Baselines can be reset, not rolled back to an earlier version.
 - Harvesting a few records an hour through an approved tool during business hours
   stays inside normal variation (`slow_harvest`: 1 of 3 caught, at a quiet hour).

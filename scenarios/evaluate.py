@@ -393,8 +393,8 @@ def render(sim, rules, iforest, seed) -> str:
         "hour AGT-008 sees it; during business hours it sits inside normal variation (about ten records an "
         "hour), so it stays in the suite as a partly detected gap. `bulk_harvest` (forty records in twenty "
         "minutes) is what AGT-008 is built to catch.",
-        "- Traffic is scripted, not a live LLM. The next validation step is replaying real agent "
-        "sessions captured with the proxy.",
+        "- Traffic is scripted, not a live LLM. Results on live sessions are in "
+        "[real-agent-results.md](real-agent-results.md).",
         "",
     ]
     return "\n".join(L)

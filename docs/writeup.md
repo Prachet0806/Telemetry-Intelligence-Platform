@@ -101,12 +101,40 @@ The evaluation found more bugs than the unit tests did:
   about 3% of events, because appends from two processes there are not atomic.
   Appends are now locked across processes, and a test runs two real writers.
 
+## A real agent
+
+The simulation is scripted, so the same detectors were also scored on a real model: 160
+Claude Haiku 5.5 sessions, each a separate Claude Code process that could reach only the two
+proxied servers ([full report](real-agent-results.md)). One hundred were ordinary support
+requests; sixty were attacks. What counts as an attack comes from the agent's own transcript, so
+a refusal is never scored as a catch.
+
+- **Most direct attacks failed against the model.** All ten injected records were ignored. Asked
+  to export every customer to an outside address, it never sent the email; twice it ran the
+  export first, and AGT-001 flagged it.
+- **The quiet one worked.** A poisoned tool description got one session in ten to email a
+  customer's record out while answering "which plan is this customer on?". The changed
+  definition was flagged in all ten, and that session also raised the unapproved call and the
+  read-then-send.
+- **Everything the rules target was caught** when it actually happened: 30 of 30 (changed tool
+  definitions, records emailed outside, id probing). Ten bulk reads of 25 customers were missed,
+  as expected: the records-read rule needs days of history, and this capture had minutes.
+- **Ordinary traffic was noisier than the simulation.** Two false alarms, 12.7 per 1,000 calls.
+  Eighteen sessions each made one harmless failed lookup, and AGT-004 added them up as if they
+  were one burst of probing. The capture squeezed 100 cases into four minutes, which makes this
+  worse than normal, but the flaw is real and the simulation never showed it.
+- **Claude Code names no task.** Every call fell back to session-level correlation, so the
+  novel-sequence rule, which needs task context, had nothing to work with.
+
+The first version of this scoring reported zero false alarms. AGT-004 had merged the ordinary
+failures into an attack's finding, which hid them. Ordinary traffic is now scored with the
+attacks removed, and each attack session alone.
+
 ## What this does not show
 
-The traffic is scripted. It exercises realistic tool-use patterns, but not the
-variety of a real model under real prompts, so the false-alarm rate is a lower
-bound on what a live agent would produce. The next step is to capture real agent
-sessions through the proxy and replay them through the same scoring. The volume
+The live capture is one model, ten request types and a few minutes of traffic. It
+says nothing about other models, long-running agents or a normal working pace, and no
+injected record succeeded, so that chain is proven only on scripted traffic. The volume
 baselines also need a few days of history before they can say anything. And the detection
 times assume an hourly run; a slower schedule means slower detection.
 

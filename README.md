@@ -38,8 +38,20 @@ On a seeded 7-day simulation with 24 attack instances
 | False alarms over the whole week | 0.5 per 1,000 benign calls | — |
 | Median time to detect (hourly runs) | 22–49 min | — |
 
-**Limits.** Traffic is scripted, not a live LLM, so treat the false-alarm rate as a lower
-bound. An eighth scenario, twelve records read over an hour through an approved tool, is
+**With a real LLM agent.** The same detectors were scored on 160 live Claude Haiku 5.5
+sessions captured through the proxy ([report](docs/real-agent-results.md)):
+
+- All 30 attacks that happened and that the rules target were caught: 10 changed tool
+  definitions, 10 records emailed outside, 10 runs of id probing.
+- 10 bulk reads (25 customers each) were missed: that rule needs days of history first.
+- The model refused or stopped short of the other 20: every prompt injection and every full
+  export to an outside address.
+- In one session it obeyed a poisoned tool description and emailed out a customer record.
+- Ordinary sessions raised 2 false alarms, 12.7 per 1,000 calls. Both came from AGT-004 adding
+  up single failed lookups across separate sessions.
+
+**Limits.** The table above is scripted traffic. The live capture is one model, short, and far
+busier than a real support desk. An eighth scripted scenario, twelve records read over an hour through an approved tool, is
 only partly caught (1 of 3): during business hours it looks like normal work. The
 [write-up](docs/writeup.md) covers what the numbers do and don't show.
 
@@ -106,7 +118,8 @@ Rules decide and ML advises. Exposure figures are heuristics, not calibrated los
 | [Agent security reference](docs/agent-security.md) | Proxy settings, events, blueprints, detection, incidents, evaluation gates |
 | [Detection catalogue](docs/detection-catalogue.md) | The eight rules, framework mapping, known limits |
 | [Threat model](docs/threat-model.md) | Trust boundaries, coverage and gaps |
-| [Evaluation report](docs/eval-results.md) | Generated results by scenario and rule |
+| [Evaluation report](docs/eval-results.md) | Generated results on scripted traffic, by scenario and rule |
+| [Real-agent report](docs/real-agent-results.md) | Generated results on live Claude sessions |
 | [Cloud pipeline](docs/cloud-pipeline.md) | Sources, schema, decision logic, artifacts, alerting |
 | [Operations](docs/operations.md) | Environment variables, Compose, SSO, API, PostgreSQL, scheduler, retention |
 | [Roadmap](ROADMAP.md) | What is done and what is open |
@@ -118,7 +131,7 @@ Rules decide and ML advises. Exposure figures are heuristics, not calibrated los
 | `ingestion/` | MCP proxy, agent events, OpenTelemetry import; CloudWatch and file sources |
 | `detection/` | Detectors, blueprints, baselines, incidents |
 | `blueprints/` | What each agent is approved to do |
-| `scenarios/` | Attack simulation, scoring and CI gates |
+| `scenarios/` | Attack simulation, real-agent capture, scoring and CI gates |
 | `demo/` | Scripted support agent and MCP servers (no MCP SDK needed) |
 | `processing/`, `ml/`, `decision/`, `explainability/` | Cloud track: features, rules, models, severity and exposure, narratives |
 | `reporting/` | Database access, run history, alert outbox, briefs, exports |
@@ -132,6 +145,7 @@ Rules decide and ML advises. Exposure figures are heuristics, not calibrated los
 pip install -r requirements-dev.txt
 pytest
 python -m scenarios.evaluate --check
+python -m scenarios.real_agent --check   # re-scores the saved capture; no model calls
 ```
 
 Over 330 tests. The PostgreSQL ones run only when `TIP_TEST_DB_URL` is set, as it is in CI.

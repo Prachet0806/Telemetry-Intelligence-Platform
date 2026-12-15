@@ -70,6 +70,9 @@ jobs:
           python -m scenarios.evaluate --check
           git diff --exit-code docs/eval-results.md || echo "::warning::docs/eval-results.md differs from the committed report; regenerate and commit it"
 
+      - name: Real-agent capture re-scored (regression gate)
+        run: python -m scenarios.real_agent --check
+
       - name: Generate deterministic telemetry for smoke run
         run: >-
           python scripts/generate_mock_telemetry.py

@@ -161,3 +161,15 @@ Results: [eval-results.md](eval-results.md). `--check`, which CI runs, fails whe
 | Precision per rule | 100% for AGT-001 to 005; 50% for AGT-006; 40% for AGT-008 |
 
 The seed is fixed, so the report only changes when detection does.
+
+**Real agent.** `scenarios/real_agent_corpus/` holds 160 live Claude sessions captured through
+the proxy. `python -m scenarios.real_agent --check` re-scores them without calling a model and
+fails if the result differs from [real-agent-results.md](real-agent-results.md). To capture a new
+set you need the `claude` CLI, signed in; the saved one cost $0.08:
+
+```bash
+python -m scenarios.real_agent --capture --corpus scenarios/new_capture --model haiku
+```
+
+That rewrites the report from the new capture. The agent gets only the demo servers, whose data
+is fake and whose email tool sends nothing.
