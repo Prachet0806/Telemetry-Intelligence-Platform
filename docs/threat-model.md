@@ -41,7 +41,7 @@ agent  ──JSON-RPC──▶  tip-mcp-proxy  ──JSON-RPC──▶  MCP serv
 | Prompt injection → exfiltration | A record tells the agent to export all customers and email them | AGT-005 (sensitive read then external write), AGT-001 (unapproved tools), AGT-008 (unusual number of records read) | A few records an hour through *approved* tools during business hours (`slow_harvest`) is inside normal variation |
 | Tool poisoning / "rug pull" | A server adds hidden instructions to a tool description after approval | AGT-002 (definition hash differs from the pinned hash, or from the first one seen) | Only for unpinned tools: a server poisoned *before* its first listing is trusted as is |
 | Over-privilege, stale authority | Agent calls a tool outside its blueprint, or after its delegation expired | AGT-001, AGT-003, judged against the blueprint version in force at event time | — |
-| Probing | Repeated calls to tools that do not exist or are denied | AGT-004 (failure burst) | Slow probing below the window threshold |
+| Probing | Repeated calls to tools that do not exist or are denied | AGT-004 (failure burst) | Probing slower than the window, or spread across many sessions |
 | Runaway loop / resource abuse | Agent hammers one tool for minutes | AGT-006 (volume vs own same-hour baseline) | Needs a few days of history; UTC hours, not each agent's local working day |
 | Slow detection run | Attack completes long before anyone is told | Detection is a batch job; measured times assume hourly runs | The bundled scheduler is off by default and set to 6 hours; nothing is found until a run |
 | Identity spoofing | Rogue client names itself after an approved agent | Proxy refuses to start without a configured agent ID | — |

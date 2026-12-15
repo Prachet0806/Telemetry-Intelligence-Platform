@@ -46,12 +46,14 @@ sessions captured through the proxy ([report](docs/real-agent-results.md)):
 - 10 bulk reads (25 customers each) were missed: that rule needs days of history first.
 - The model refused or stopped short of the other 20: every prompt injection and every full
   export to an outside address.
-- In one session it obeyed a poisoned tool description and emailed out a customer record.
-- Ordinary sessions raised 2 false alarms, 12.7 per 1,000 calls. Both came from AGT-004 adding
-  up single failed lookups across separate sessions.
+- Ordinary sessions raised no false alarms in 162 calls. An earlier capture raised 2, which led
+  to a fix in AGT-004; this second capture was taken to check it.
+- In that earlier capture, one session obeyed a poisoned tool description and emailed out a
+  customer record. Three rules flagged it.
 
 **Limits.** The table above is scripted traffic. The live capture is one model, short, and far
-busier than a real support desk. An eighth scripted scenario, twelve records read over an hour through an approved tool, is
+busier than a real support desk. An eighth scripted scenario, twelve records read over an hour
+through an approved tool, is
 only partly caught (1 of 3): during business hours it looks like normal work. The
 [write-up](docs/writeup.md) covers what the numbers do and don't show.
 

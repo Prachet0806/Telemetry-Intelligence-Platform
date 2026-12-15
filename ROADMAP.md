@@ -33,19 +33,15 @@ complete. The original milestone plan is in git history.
 
 In order of value:
 
-1. **AGT-004 across sessions.** It counts an agent's failed calls over all its sessions, so a
-   busy agent's unrelated single failures add up to a false alarm (2 in the live capture).
-   Counting per session is the likely fix; check it on a **new** capture, not the one that
-   exposed the problem, and keep a way to see probing split across sessions.
-2. **Slow harvest.** A few records an hour through an approved tool passes as normal during
+1. **Slow harvest.** A few records an hour through an approved tool passes as normal during
    business hours (1 of 3 caught). A longer window, such as a day, is the likely fix.
-3. **Wider real-agent coverage.** More models, working-day pace over several days (so the
-   volume baselines warm up), and injections that succeed: none did in the first capture.
-4. **README demo GIF.**
-5. **Baseline rollback.** Baselines can be reset, not restored to an earlier version.
-6. **Cloud track leftovers.** Resuming a CloudWatch fetch partway through its pages, testing
+2. **Wider real-agent coverage.** More models, working-day pace over several days (so the
+   volume baselines warm up), and injections that succeed: none did in two captures.
+3. **README demo GIF.**
+4. **Baseline rollback.** Baselines can be reset, not restored to an earlier version.
+5. **Cloud track leftovers.** Resuming a CloudWatch fetch partway through its pages, testing
    catch-up against live AWS, and wiring the CSV and S3 adapters into the pipeline.
-7. **LegacyLock secret-access events** as another source.
+6. **LegacyLock secret-access events** as another source.
 
 ## Boundaries
 
