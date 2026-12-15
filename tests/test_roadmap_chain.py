@@ -291,3 +291,17 @@ def test_scheduler_runs_pipeline_then_detection_even_if_first_fails(monkeypatch)
     assert scheduler.run_once() == 1
     assert calls[0][-1].endswith("run_pipeline.py")
     assert calls[1][-2:] == ["-m", "detection.run"]
+
+
+def test_scheduler_file_makes_the_project_importable(tmp_path):
+    """Compose and the docs run the file directly, where only scripts/ is on the path."""
+    import subprocess
+    import sys
+    from pathlib import Path
+
+    script = Path(__file__).resolve().parents[1] / "scripts" / "scheduler.py"
+    code = f"import runpy; runpy.run_path({str(script)!r}); import decision.config_validation"
+    r = subprocess.run(
+        [sys.executable, "-c", code], cwd=tmp_path, capture_output=True, text=True
+    )
+    assert r.returncode == 0, r.stderr

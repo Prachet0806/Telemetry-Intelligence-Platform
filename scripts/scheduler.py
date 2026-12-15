@@ -16,6 +16,8 @@ from pathlib import Path
 import yaml
 
 PROJECT_ROOT = Path(__file__).resolve().parents[1]
+if str(PROJECT_ROOT) not in sys.path:  # run as a script, only scripts/ is on the path
+    sys.path.insert(0, str(PROJECT_ROOT))
 STEPS = {
     "pipeline": [sys.executable, str(PROJECT_ROOT / "scripts" / "run_pipeline.py")],
     "agent detection": [sys.executable, "-m", "detection.run"],
