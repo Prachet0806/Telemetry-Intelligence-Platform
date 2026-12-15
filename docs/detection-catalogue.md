@@ -3,7 +3,8 @@
 Detectors run over `agent-1.0` events from the MCP proxy (`python -m detection.run`).
 Code: `detection/detectors.py`. Thresholds: `config/agent_detection.yaml`.
 Inputs: blueprints (`blueprints/*.yaml`, judged at each event's time) and tool
-classes (`config/tool_classes.yaml`).
+classes (`config/tool_classes.yaml`). Setup: [agent security reference](agent-security.md).
+Measured results: [eval-results.md](eval-results.md).
 
 | Rule | Title | Type | Severity | Fires when |
 |---|---|---|---|---|
@@ -65,6 +66,9 @@ check them against the latest releases before quoting externally.
 
 ## Known limits
 
+- AGT-005 and AGT-008 only see tools classified in `config/tool_classes.yaml`; an
+  unclassified export or email tool is invisible to them.
+- Detection is a batch job: a finding appears at the next run, not as the call happens.
 - Volume baselines count only active buckets, use UTC hours, and need a few days
   of history (`warmup_buckets` past hours of the same slot) before they fire.
 - Novel-sequence detection (AGT-007) skips calls with session-level correlation:

@@ -13,10 +13,11 @@ false alarms?
 A small proxy sits between the agent and each MCP server. It passes every byte
 through unchanged and never blocks. Alongside, it writes two kinds of event:
 
-- **Tool listings**, with a SHA-256 of each tool's name, description and input
-  schema. The description matters: it is text the model reads and follows.
+- **Tool listings**, with a SHA-256 of each tool's name, description, schemas and
+  annotations. The description matters: it is text the model reads and follows.
 - **Tool calls**, with the tool, the outcome, the duration and hashes of the
-  arguments and result, but never the arguments or result themselves.
+  arguments and result, but never the arguments or result themselves. The hashes can be
+  keyed, so a predictable value such as a customer number cannot be guessed from its hash.
 
 Two decisions shaped everything after. First, the agent's identity comes from
 whoever deploys the proxy, not from the agent. An early version took the name the
@@ -86,9 +87,10 @@ The evaluation found more bugs than the unit tests did:
   to learn anything it had flagged. A rare but harmless path would have been
   flagged on every occurrence forever. Novelty is now learned after one finding;
   only medium and high findings are kept out of the baselines.
-- **Credit for someone else's catch.** One "detection" of the undetectable
-  scenario was really the volume finding of a different attack in the same hour.
-  Attacks now get separate two-hour slots, and the result fell to the honest 0/3.
+- **Credit for someone else's catch.** One "detection" of the slow harvest was really
+  the volume finding of a different attack in the same hour. Attacks now get separate
+  two-hour slots, and the result fell to an honest 0/3. (The records-read detector, added
+  later, brought it to today's 1/3.)
 - **A baseline that ignored the clock.** The volume rule compared every hour with
   every other hour, so a busy Friday morning looked like an attack. It now compares
   like with like, and its noise floor accounts for calls arriving in bunches per
@@ -105,7 +107,8 @@ The traffic is scripted. It exercises realistic tool-use patterns, but not the
 variety of a real model under real prompts, so the false-alarm rate is a lower
 bound on what a live agent would produce. The next step is to capture real agent
 sessions through the proxy and replay them through the same scoring. The volume
-baselines also need a few days of history before they can say anything.
+baselines also need a few days of history before they can say anything. And the detection
+times assume an hourly run; a slower schedule means slower detection.
 
 TIP observes; it does not enforce. If an agent can reach an MCP server without
 going through the proxy, none of this applies. That boundary belongs to the

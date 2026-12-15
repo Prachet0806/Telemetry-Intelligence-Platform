@@ -1,0 +1,163 @@
+# Agent security reference
+
+How to put TIP in front of an agent, what it records, and how findings become
+incidents. What each rule does is in the [detection catalogue](detection-catalogue.md);
+what TIP can and cannot see is in the [threat model](threat-model.md).
+
+## 1. Run the proxy
+
+One proxy process sits between one agent and one MCP server. It relays every byte
+unchanged and never blocks. If recording fails, relaying continues.
+
+```bash
+# stdio: the proxy starts the server. Register this command as the MCP server in your agent.
+python -m ingestion.mcp_proxy --server-id customer-db --agent-id support-agent-01 \
+  -- python demo/mcp_servers/customer_db.py
+
+# Streamable HTTP (JSON and SSE): point the agent at http://127.0.0.1:8765 instead of the server
+python -m ingestion.mcp_proxy --server-id crm --agent-id support-agent-01 \
+  --http-upstream https://crm.example/mcp --listen 127.0.0.1:8765
+```
+
+| Setting | Purpose |
+|---|---|
+| `--server-id` | Required. Stable name of the server, as used in blueprints and tool classes |
+| `--agent-id` / `TIP_AGENT_ID` | Required. Identity comes from whoever deploys the proxy, never from the client, so a rogue agent cannot claim an approved agent's blueprint. The client's own name is kept only as `actor.client_name` |
+| `--host-session` / `TIP_HOST_SESSION` | One id shared by all of an agent session's proxies, set by whatever launches them (never the model). Lets a task that spans servers correlate, and stops an execution id reused in another session from merging with this one |
+| `--log` / `TIP_AGENT_EVENTS` | Where events go. Default `data/agent_events/`, one file per day. Several proxies can share it |
+| `--max-message-bytes` / `TIP_MAX_MESSAGE_BYTES` | Default 16 MiB. Larger messages are relayed in chunks but not parsed, and logged as `proxy.message.oversize`. Oversized HTTP requests get a 413 |
+| `TIP_EVIDENCE_KEY`, `TIP_EVIDENCE_KEY_ID` | Makes argument and result digests HMAC-SHA256, so predictable values cannot be guessed from their hash. Rotate by changing both |
+| `TIP_LOG_KEY` | Keys the log's hash chain. Set the same value for the proxy, the detection run and any other process that writes or verifies the log |
+
+The proxy and detection read these from the process environment; they do not load `.env`.
+
+## 2. What gets recorded
+
+Events use the `agent-1.0` schema (`ingestion/agent_events.py`):
+
+| Event | When | Key fields |
+|---|---|---|
+| `mcp.tools.listed` | `tools/list` response | One fingerprint per tool: SHA-256 of name, description, input schema, output schema and annotations |
+| `agent.tool.invoked` | `tools/call` round trip | Tool, outcome (`success`, `tool_error`, `rpc_error`, `no_response`), duration, argument and result digests |
+| `proxy.message.oversize` | Message over the limit | Direction, size, limit |
+| Trace spans | Imported, see below | Allow-listed attributes only |
+
+Prompts, tool arguments and tool results are never stored.
+
+**Executions.** A call's execution id is its `params._meta.executionId`, else its W3C
+trace id, else the proxy session. Each event records whether the client named a task
+(`execution`) or only the session is known (`session`); the second lowers confidence.
+
+**Integrity.** Appends are locked across processes, and every daily file has a
+`.chain` file beside it that links each line to the one before. Detection verifies the
+chain on every run. To check it by hand:
+
+```bash
+python -m ingestion.agent_events verify
+```
+
+**Traces.** If the agent sends W3C trace context (`params._meta.traceparent` or the HTTP
+`traceparent` header), tool calls record the trace id. Import the agent's own
+OpenTelemetry spans (OTLP/JSON, as the Collector's file exporter writes them) to see model
+calls, cloud API calls and tool calls on one timeline:
+
+```bash
+python -m ingestion.otel_import --file traces.jsonl --agent-id support-agent-01
+```
+
+Only model, token-count, cloud-service and similar attributes are kept, never prompt or
+completion text. Spans are context; no detector reads them.
+
+## 3. Declare what the agent may do
+
+**Blueprints** (`blueprints/<agent>.yaml`) list the approved tools. They are exported
+from the IAM governance system; TIP only reads them. An agent without one has every call
+flagged as unapproved.
+
+```yaml
+schema_version: 1
+agent_id: support-agent-01
+owner: support-team-lead
+versions:                       # add versions, never edit one in place
+  - version: 1
+    effective_from: "2026-01-01T00:00:00Z"       # quoted, with a timezone
+    delegation_expires: "2027-06-30T00:00:00Z"   # optional
+    revoked_at: null                             # optional
+    approved_tools:
+      customer-db: [get_customer, search_customers]
+    approval: {by: security-review@governance, at: "2026-01-01T00:00:00Z"}   # required with pins
+    tool_hashes:                                 # optional, recommended
+      customer-db:
+        get_customer: <64-hex fingerprint>
+```
+
+Each event is judged by the version in force at its own time. Invalid files stop the run.
+
+**Pin tool definitions** so a server that was already poisoned when first seen is still
+caught. This prints each tool's hash with its description. Read the descriptions before
+pasting: pinning approves exactly that text, and the agent will follow it.
+
+```bash
+python -m detection.pin_tools --server-id customer-db -- python demo/mcp_servers/customer_db.py
+```
+
+**Tool classes** (`config/tool_classes.yaml`) mark which tools are `sensitive_read` or
+`external_write`. AGT-005 and AGT-008 only see tools classified here, so classify every
+new server's tools.
+
+## 4. Run detection
+
+```bash
+python -m detection.run
+```
+
+Only events not seen before are evaluated. Findings, baseline updates and processed marks
+commit in one transaction, so reruns never duplicate anything. Thresholds live in
+`config/agent_detection.yaml`; unknown keys are errors.
+
+**Cadence sets detection speed.** The measured times to detect assume hourly runs. The
+bundled scheduler is off by default and set to 6 hours, so lower `interval_hours` or run
+detection from cron to match them. See [operations](operations.md#scheduler).
+
+**Baselines** stay silent until they have enough history (three past hours of the same slot
+for volume, 20 executions for sequences). They are pinned to their bucket width. After
+changing it, or if a baseline learned something bad, reset them with a recorded reason:
+
+```bash
+python -m detection.run --reset-baselines "bucket width changed to 30 minutes"
+```
+
+## 5. Incidents
+
+- A medium or high finding opens an incident. Any finding for the same agent within
+  `incidents.window_minutes` (default 60) of its last activity joins it. Low findings
+  never open one alone.
+- Each incident alerts once per severity level, through the same outbox and `min_severity`
+  as [cloud alerts](cloud-pipeline.md#alerting), with a first response per rule.
+- People move incidents through `open → investigating → resolved / false_positive`. Closing
+  needs a reason, and every change records who made it.
+- A resolved incident reopens if one of its findings recurs. A false positive stays closed.
+
+The **Agent Activity** page is the workspace: agents with their blueprint and open
+incidents; per incident, the evidence chain from each finding (rule version, blueprint
+version) to the exact events and digests; triage and history; then the tool-call timeline,
+executions, traces and tool catalogue.
+
+## 6. Evaluation
+
+```bash
+python -m scenarios.evaluate --check     # about 30 s; rewrites docs/eval-results.md
+```
+
+A seeded 7-day simulation sends a support agent and a billing agent through the real proxy
+parser and real tool handlers on a simulated clock, with 24 attacks across 8 scenarios.
+Results: [eval-results.md](eval-results.md). `--check`, which CI runs, fails when:
+
+| Gate | Limit |
+|---|---|
+| Targeted scenario caught by every rule expected to catch it | 100% of instances |
+| False alarms per 1,000 benign calls | 2.0 over the week, 1.0 in the attack window |
+| Time to detect | Median 90 min, worst 120 min |
+| Precision per rule | 100% for AGT-001 to 005; 50% for AGT-006; 40% for AGT-008 |
+
+The seed is fixed, so the report only changes when detection does.

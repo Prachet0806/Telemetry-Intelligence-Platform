@@ -11,7 +11,7 @@ can reach).
 |---|---|
 | Data reachable through tools (customer records, tickets) | The usual target of a misused agent |
 | Agent authority: blueprints and delegations | Decides what counts as allowed |
-| Tool definitions (name, description, input schema) | Agents follow them; a changed description can carry instructions |
+| Tool definitions (name, description, schemas, annotations) | Agents follow them; a changed description can carry instructions |
 | The telemetry and findings themselves | The evidence for every incident |
 
 ## Trust boundaries
@@ -20,10 +20,10 @@ can reach).
 agent  ──JSON-RPC──▶  tip-mcp-proxy  ──JSON-RPC──▶  MCP server
                            │
                            ▼ append (locked, hashes only)
-                     agent event log ──▶ detection ──▶ findings / incidents (SQLite)
+                     agent event log ──▶ detection ──▶ findings / incidents (database)
                                             ▲                    │
                           blueprints (from IAM governance)       ▼
-                                                     dashboard · API · webhook alerts
+                                                     dashboard · webhook alerts
 ```
 
 - **The agent is untrusted.** It may be prompt-injected or misconfigured. Nothing it
@@ -43,13 +43,14 @@ agent  ──JSON-RPC──▶  tip-mcp-proxy  ──JSON-RPC──▶  MCP serv
 | Over-privilege, stale authority | Agent calls a tool outside its blueprint, or after its delegation expired | AGT-001, AGT-003, judged against the blueprint version in force at event time | — |
 | Probing | Repeated calls to tools that do not exist or are denied | AGT-004 (failure burst) | Slow probing below the window threshold |
 | Runaway loop / resource abuse | Agent hammers one tool for minutes | AGT-006 (volume vs own same-hour baseline) | Needs a few days of history; UTC hours, not each agent's local working day |
+| Slow detection run | Attack completes long before anyone is told | Detection is a batch job; measured times assume hourly runs | The bundled scheduler is off by default and set to 6 hours; nothing is found until a run |
 | Identity spoofing | Rogue client names itself after an approved agent | Proxy refuses to start without a configured agent ID | — |
 | Execution-id manipulation | Client reuses an id to merge tasks, or splits one task across ids | Executions keyed by agent + trusted host session + id; read→write across executions in one session still flagged | Without a host session, correlation is per proxy and marked as such |
 | Resource exhaustion through the proxy | A server returns a huge message to exhaust memory | Messages over `--max-message-bytes` (16 MiB) are relayed in bounded chunks without parsing and logged as `proxy.message.oversize`; HTTP request bodies over the limit get 413 | An oversize reply to a pending call is later recorded as `no_response` |
 | Bypassing the proxy | Agent reaches the MCP server directly | Not detectable by TIP | Servers must only be reachable through the proxy (deployment control) |
 | Evidence loss or tampering | Concurrent writers overwrite lines; someone edits the log | Cross-process lock on appends; a hash chain beside every log file (keyed with `TIP_LOG_KEY`), verified on every detection run and by `python -m ingestion.agent_events verify` | Detects edits, insertions, removals and truncation; does not stop deletion of a whole file with its chain |
 | Sensitive data in telemetry | Payloads copied into logs | Only digests of arguments and results are stored; with `TIP_EVIDENCE_KEY` they are keyed HMAC-SHA256, so low-entropy values cannot be guessed offline | Without the key, plain SHA-256 of a predictable value can be brute-forced |
-| Reaching the dashboard or API | Unauthenticated read of incidents | API fails closed without a key; dashboard roles; `APP_ENV` defaults to production | One shared API key; dashboard passwords are not tied to an identity provider |
+| Reaching the dashboard or API | Unauthenticated read of incidents or briefs | Both support OIDC: the API checks issuer, audience and scope per route, and the dashboard maps identity-provider groups to roles. Without an explicit `APP_ENV=development`, missing credentials mean no access | OIDC is optional. The fallback is one shared API key for every route and one password per dashboard role |
 | Abusing the alert channel | Webhook pointed at an internal address, or plain HTTP | HTTPS only; every resolved address must be public; the connection is pinned to the validated IP with TLS still checking the host name; durable outbox | — |
 
 ## Non-goals

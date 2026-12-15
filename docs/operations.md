@@ -1,0 +1,149 @@
+# Operations
+
+Configuration, deployment, access and upkeep.
+
+## Configuration
+
+Policy lives in `config/*.yaml`, with no secrets. Check it with
+`python -m decision.config_validation`. Secrets and deployment settings are environment
+variables.
+
+**Who reads `.env`:** Docker Compose services (except the demo) and `scripts/run_pipeline.py`.
+The dashboard, API, detection and proxy do not load it when you start them yourself, so set
+variables in the shell first:
+
+```powershell
+$env:APP_ENV = "development"
+```
+
+```bash
+export APP_ENV=development
+```
+
+| Variable | Used by | Purpose |
+|---|---|---|
+| `APP_ENV` | All | Only an explicit `development` enables the open API, default dashboard passwords, and local or mock data. Unset or anything else is production, which fails closed |
+| `DASH_PASS_OPERATOR`, `DASH_PASS_ANALYST`, `DASH_PASS_EXECUTIVE`, `DASH_PASS_ADMIN` | Dashboard | Passwords for the four users. Required in production without SSO |
+| `OIDC_ISSUER`, `OIDC_AUDIENCE` | API | Accept only JWTs from this issuer for this audience. Recommended in production |
+| `API_KEY` | API | Shared bearer key. Required in production without OIDC; ignored once `OIDC_ISSUER` is set |
+| `AI_TELEMETRY_DB_URL` | All | `postgresql://...` to share one database. Overrides the SQLite path |
+| `AI_TELEMETRY_DB_PATH` | All | SQLite file, default `data/history.db` |
+| `AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY`, `AWS_SESSION_TOKEN`, `AWS_DEFAULT_REGION` | Pipeline | CloudWatch access |
+| `CLOUDWATCH_LOG_GROUP` | Pipeline | Default `CloudTrail/DefaultLogGroup` |
+| `ALERT_WEBHOOK_URL` | Pipeline, detection | Alert target, `https://` only |
+| `GOOGLE_API_KEY`, `GOOGLE_GENAI_MODEL` | Pipeline, dashboard | Gemini narratives; templates without a key |
+| `POSTGRES_PASSWORD` | Compose `db` | Password for the bundled PostgreSQL |
+| `TIP_*` | Proxy, detection | See [agent security](agent-security.md#1-run-the-proxy) |
+
+## Docker Compose
+
+| Command | Starts |
+|---|---|
+| `docker compose up demo` | The seeded demo on :8501, in its own volume. No `.env` needed |
+| `docker compose up` | Dashboard :8501 and API :8000. Needs `.env` |
+| `docker compose --profile scheduler up` | The same plus the scheduler. Enable it in `config/scheduler.yaml` first, or the container restarts in a loop |
+| `docker compose --profile postgres up -d db` | PostgreSQL 16 |
+
+Services share `./data` and default to production mode. `config/` and `blueprints/` are copied
+into the image, so add `--build` after editing them. The demo and the normal dashboard
+both use port 8501, so run one at a time. Proxies run beside the agent, not in Compose;
+write their log to `data/agent_events/` so detection finds it.
+
+The image's default command is an offline pipeline run, which needs `APP_ENV=development`.
+
+## Dashboard access
+
+```bash
+streamlit run dashboard/app.py
+```
+
+| Page | Roles |
+|---|---|
+| Home, History | All |
+| Operations | operator, analyst, admin |
+| Security, Technical, Agent Activity | analyst, admin |
+| Executive | executive, admin |
+
+**Passwords.** Users are `operator`, `analyst`, `executive` and `admin`. With
+`APP_ENV=development` and no password set, each is `<user>123`.
+
+**Single sign-on.** Add this to `.streamlit/secrets.toml` and password login switches off.
+Never commit the file.
+
+```toml
+[auth]
+redirect_uri = "https://tip.example/oauth2callback"
+cookie_secret = "<long random string>"
+client_id = "tip-dashboard"
+client_secret = "<from your identity provider>"
+server_metadata_url = "https://idp.example/.well-known/openid-configuration"
+```
+
+Roles come from an ID-token claim (default `groups`), mapped in the `oidc` block of
+`config/roles.yaml`. The first match wins; users with no match get no access.
+
+## API
+
+```bash
+uvicorn api.main:app --host 127.0.0.1 --port 8000
+```
+
+| Route | Scope |
+|---|---|
+| `GET /health` | Public. 503 until there is a completed run and a working database |
+| `GET /brief/latest`, `GET /brief/{run_id}`, `GET /runs?limit=1..200` | `tip:read` |
+| `GET /export/csv`, `GET /export/pdf` | `tip:export` |
+
+Send `Authorization: Bearer <token>`. With OIDC, the token must carry the route's scope. With
+only `API_KEY`, the one key opens every route. With neither, production returns 503 and
+development is open. The API serves cloud briefs; agent incidents are only on the dashboard.
+
+## PostgreSQL
+
+SQLite suits one host. To run the scheduler, API and dashboards as separate instances, set
+`POSTGRES_PASSWORD`, start the `db` service, and set:
+
+```
+AI_TELEMETRY_DB_URL=postgresql://tip:<password>@db:5432/tip
+```
+
+Tables are created on first use. Existing SQLite data is not migrated. The run lease,
+checkpoints and triage are single-statement updates, so instances cannot overwrite each
+other. Run artifacts and agent logs are still files, so instances also need a shared `data/`.
+
+## Scheduler
+
+`python scripts/scheduler.py` runs the pipeline, then agent detection, every
+`interval_hours`. One failing does not skip the other. Configure it in
+`config/scheduler.yaml`: it ships with `enabled: false` and `interval_hours: 6`. Agent
+findings appear only when detection runs, so set it to 1 to match the published detection
+times.
+
+## Retention
+
+Run `python scripts/prune.py` on a schedule; nothing prunes automatically. Limits are in
+`config/retention.yaml`:
+
+| Setting | Default | Removes |
+|---|---|---|
+| `history_days` | 365 | Run history, triage, findings, baseline hours and daily agent logs |
+| `processed_days` | 60 | Old run directories, never the latest |
+| `raw_days` | 90 | Old files in `data/raw`, never the current cache |
+
+Learned tool hashes and tool sequences are kept. Incidents are not pruned.
+
+## Routine checks
+
+| Check | Command |
+|---|---|
+| Config is valid | `python -m decision.config_validation` |
+| Pipeline works, nothing written | `python scripts/run_pipeline.py --offline --dry-run --skip-alerts` (development, with a local file) |
+| Agent log is intact | `python -m ingestion.agent_events verify` |
+| API is ready | `curl http://localhost:8000/health` |
+
+| Symptom | Cause |
+|---|---|
+| `production fallback to cached or mock data is disabled` | `APP_ENV` is not `development` and CloudWatch gave no events |
+| Dashboard rejects `analyst123` | `APP_ENV=development` is not set in the shell that started it |
+| `[BUSY]`, exit code 75 | Another run holds the lease; it frees itself within 15 minutes of a crash |
+| `does not match its hash chain` | The log was edited, or `TIP_LOG_KEY` differs between writer and verifier |
