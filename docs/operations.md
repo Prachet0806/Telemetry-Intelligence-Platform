@@ -130,7 +130,21 @@ Run `python scripts/prune.py` on a schedule; nothing prunes automatically. Limit
 | `processed_days` | 60 | Old run directories, never the latest |
 | `raw_days` | 90 | Old files in `data/raw`, never the current cache |
 
-Learned tool hashes and tool sequences are kept. Incidents are not pruned.
+Delivered alerts expire after `sent_alert_days` (90 by default). Pending, failed,
+and exhausted deliveries are retained for audit. Detection drains the outbox even
+when no incident changes. A delivery can be retried after an interrupted attempt.
+Webhook receivers should honor its idempotency key.
+
+Closed incidents and their status history expire after `history_days`. Active
+incidents, learned tool hashes, and tool sequences are retained. Verified event
+rows follow `history_days`. The activity page shows pages from the detector's
+indexed events for the selected agent and UTC interval. Run detection to index
+new activity. Current shards are reverified each run, and the detector resumes parsing after the trusted checkpoint. Closed shards with unchanged
+file metadata are reverified daily, or immediately with `python -m detection.run --full-verify`.
+
+To enforce repository checks on `main`, configure a GitHub ruleset requiring
+the `test` and `windows-agent` jobs. Worktree changes alone cannot turn on a
+hosted ruleset.
 
 ## Routine checks
 
@@ -143,7 +157,7 @@ Learned tool hashes and tool sequences are kept. Incidents are not pruned.
 
 | Symptom | Cause |
 |---|---|
-| `production fallback to cached or mock data is disabled` | `APP_ENV` is not `development` and CloudWatch gave no events |
+| `production fallback to cached or mock data is disabled` | `APP_ENV` is not `development` and CloudWatch was unavailable or the fetch failed |
 | Dashboard rejects `analyst123` | `APP_ENV=development` is not set in the shell that started it |
 | `[BUSY]`, exit code 75 | Another run holds the lease; it frees itself within 15 minutes of a crash |
 | `does not match its hash chain` | The log was edited, or `TIP_LOG_KEY` differs between writer and verifier |

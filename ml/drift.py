@@ -68,7 +68,9 @@ def save_reference(
     ref = {
         "columns": cols,
         "means": Xa.mean(axis=0).tolist(),
-        "samples": Xa[:2000].tolist(),
+        "samples": Xa[
+            np.linspace(0, len(Xa) - 1, min(len(Xa), 2000), dtype=int)
+        ].tolist(),
         "label_rate": float(np.asarray(y).mean()) if y is not None else None,
         "n": len(Xa),
         "created_at": datetime.now(timezone.utc).isoformat(),
@@ -132,23 +134,35 @@ def check_drift(
     if not path.exists():
         return {"drift": False, "reason": "no_reference", "features": {}}
     ref = json.loads(path.read_text(encoding="utf-8"))
+    cols = ref.get("columns", [])
+    cur_cols = (
+        list(X.columns)
+        if isinstance(X, pd.DataFrame)
+        else [f"f{i}" for i in range(np.asarray(X).shape[1])]
+    )
+    missing = [col for col in cols if col not in cur_cols]
+    unexpected = [col for col in cur_cols if col not in cols]
+    schema = {
+        "schema_drift": bool(missing or unexpected),
+        "missing_features": missing,
+        "unexpected_features": unexpected,
+    }
     if int(ref.get("n", 0)) < min_events or len(X) < min_events:
         return {
-            "drift": False,
+            **schema,
+            "drift": schema["schema_drift"],
             "reason": "insufficient_events",
             "reference_events": int(ref.get("n", 0)),
             "current_events": len(X),
             "minimum_events": min_events,
             "features": {},
         }
-    cols = ref.get("columns", [])
     ref_samples = np.asarray(ref.get("samples", []), dtype=float)
     Xa = (
         X.to_numpy(dtype=float)
         if isinstance(X, pd.DataFrame)
         else np.asarray(X, dtype=float)
     )
-    cur_cols = list(X.columns) if isinstance(X, pd.DataFrame) else []
     feats = {}
     flagged = []
     for j, col in enumerate(cols):
@@ -167,7 +181,8 @@ def check_drift(
         if abs(lr - float(ref["label_rate"])) > label_delta:
             label_flag = True
     return {
-        "drift": bool(flagged or label_flag),
+        **schema,
+        "drift": bool(flagged or label_flag or schema["schema_drift"]),
         "flagged_features": flagged,
         "label_drift": label_flag,
         "features": feats,

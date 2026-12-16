@@ -347,7 +347,10 @@ def _commit_cloudwatch_checkpoint(df, ingest_stats: dict) -> None:
         "cloudwatch",
         records,
         latest,
-        rejected=ingest_stats.get("cloudwatch_rejected", []),
+        rejected=[
+            *ingest_stats.get("cloudwatch_rejected", []),
+            *ingest_stats.get("cloudwatch_malformed_rejected", []),
+        ],
     )
 
 
@@ -713,28 +716,33 @@ def _run(args) -> int:
     input_hash = _hash_events(df.to_dict("records"))
 
     if df.empty:
-        rejected = len(ingest_stats.get("cloudwatch_rejected", [])) + int(
-            ingest_stats.get("cloudwatch_malformed_messages", 0)
+        if ingest_stats.get("data_source") != "cloudwatch":
+            print("[ERROR] Pipeline aborted: no valid events after schema validation.")
+            return 1
+
+        rejected = len(ingest_stats.get("cloudwatch_rejected", [])) + len(
+            ingest_stats.get("cloudwatch_malformed_rejected", [])
         )
-        if ingest_stats.get("data_source") == "cloudwatch" and rejected:
-            # Processed, but nothing usable: record the rejects and move on rather than refetch them forever.
-            if not args.dry_run:
-                _commit_cloudwatch_checkpoint(df, ingest_stats)
-            print(
-                f"[WARN] All {rejected} new CloudWatch record(s)/message(s) were rejected; "
-                "checkpoint advanced, details in rejected_events.json and the source_rejects table."
-            )
-            return 0
-        if (
-            ingest_stats.get("data_source") == "cloudwatch"
-            and int(ingest_stats.get("duplicates_from_prior_runs", 0)) > 0
+        if not args.dry_run and (
+            rejected or ingest_stats.get("cloudwatch_max_event_time")
         ):
-            print(
-                "[INFO] No new CloudWatch events after event-ID deduplication; no run published."
+            try:
+                _commit_cloudwatch_checkpoint(df, ingest_stats)
+            except Exception as exc:
+                print(f"[ERROR] CloudWatch checkpoint failed: {exc}")
+                return 1
+        if rejected:
+            mode = (
+                "dry run; checkpoint unchanged"
+                if args.dry_run
+                else "rejects recorded; no snapshot published"
             )
-            return 0
-        print("[ERROR] Pipeline aborted: no valid events after schema validation.")
-        return 1
+            print(
+                f"[WARN] All {rejected} new CloudWatch record(s)/message(s) were rejected ({mode})."
+            )
+        else:
+            print("[INFO] No new CloudWatch events; no run published.")
+        return 0
 
     print("[INFO] Ingestion complete")
     print(f"        Data source    : {ingest_stats.get('data_source', 'local')}")

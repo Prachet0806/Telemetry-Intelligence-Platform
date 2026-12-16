@@ -6,8 +6,9 @@ what TIP can and cannot see is in the [threat model](threat-model.md).
 
 ## 1. Run the proxy
 
-One proxy process sits between one agent and one MCP server. It relays every byte
-unchanged and never blocks. If recording fails, relaying continues.
+One proxy process sits between one configured agent identity and one MCP server.
+The stdio relay preserves the byte stream. The HTTP relay enforces transport limits.
+If observation fails, the relay can still forward the traffic.
 
 ```bash
 # stdio: the proxy starts the server. Register this command as the MCP server in your agent.
@@ -23,13 +24,48 @@ python -m ingestion.mcp_proxy --server-id crm --agent-id support-agent-01 \
 |---|---|
 | `--server-id` | Required. Stable name of the server, as used in blueprints and tool classes |
 | `--agent-id` / `TIP_AGENT_ID` | Required. Identity comes from whoever deploys the proxy, never from the client, so a rogue agent cannot claim an approved agent's blueprint. The client's own name is kept only as `actor.client_name` |
-| `--host-session` / `TIP_HOST_SESSION` | One id shared by all of an agent session's proxies, set by whatever launches them (never the model). Lets a task that spans servers correlate, and stops an execution id reused in another session from merging with this one |
+| `--host-session` / `TIP_HOST_SESSION` | For stdio, one ID shared by all of an agent session's proxies, set by whatever launches them (never the model). Lets a task that spans servers correlate, and stops an execution id reused in another session from merging with this one |
 | `--log` / `TIP_AGENT_EVENTS` | Where events go. Default `data/agent_events/`, one file per day. Several proxies can share it |
-| `--max-message-bytes` / `TIP_MAX_MESSAGE_BYTES` | Default 16 MiB. Larger messages are relayed in chunks but not parsed, and logged as `proxy.message.oversize`. Oversized HTTP requests get a 413 |
-| `TIP_EVIDENCE_KEY`, `TIP_EVIDENCE_KEY_ID` | Makes argument and result digests HMAC-SHA256, so predictable values cannot be guessed from their hash. Rotate by changing both |
-| `TIP_LOG_KEY` | Keys the log's hash chain. Set the same value for the proxy, the detection run and any other process that writes or verifies the log |
+| `--max-message-bytes` / `TIP_MAX_MESSAGE_BYTES` | Default 16 MiB, with a valid range of 1 byte to 64 MiB. Larger messages are relayed in chunks but not parsed, and logged as `proxy.message.oversize`. Oversized HTTP requests get a 413 |
+| `TIP_EVIDENCE_KEY`, `TIP_EVIDENCE_KEY_ID` | Required in production. The key protects argument and result digests with HMAC-SHA256 and the ID identifies the version |
+| `TIP_LOG_KEY`, `TIP_LOG_KEY_ID` | Required in production. Keys the log's hash chain. Set the same value for the proxy, the detection run and any other process that writes or verifies the log |
 
-The proxy and detection read these from the process environment; they do not load `.env`.
+The proxy, OTLP importer, and detection read these settings from the process environment.
+Use the same `TIP_TOOL_CLASSES_PATH` on the proxy and detector to override the bundled classes.
+For local demos and evaluations, explicitly set `APP_ENV=development`.
+
+The HTTP listener binds to IPv4 loopback. For remote clients, put an authenticated
+gateway on the same host, terminate TLS there, and assign each gateway route to the
+proxy for the authenticated agent identity. Preserve MCP session and protocol headers.
+The local listener rejects browser Origin headers. A gateway serving browser clients
+must authenticate the caller and validate the origin before removing that header.
+Remote upstream URLs require HTTPS in production. HTTP request bodies require
+`Content-Length` and the proxy returns 501 for transfer-encoded requests.
+
+The upstream MCP session ID selects an independent observer for each initialized
+session. Clients send it on subsequent requests and reinitialize after expiry,
+deletion, or a proxy restart. Stateless requests have per-request observation.
+The relay caps HTTP concurrency at 32 connections and tracks up to 128 sessions with
+a one-hour idle timeout. Each observer keeps up to 256 pending requests for five
+minutes. Timed-out calls and calls whose responses could not be observed have
+explicit outcomes.
+
+### Key rotation and recovery
+
+Use independent secrets for the log and evidence keys. Deploy the same values and
+IDs to all writers and detectors. Rotate the log key at a daily shard boundary after
+stopping the old writers, or archive the current JSONL and chain together and start a
+new file. Reusing an existing file with a different active log key is refused.
+Configure `TIP_PREVIOUS_LOG_KEYS` as a secret JSON map of historical IDs to keys
+until their final shards expire. When rotating the evidence key and ID, put the old
+ID in the comma-separated `TIP_PREVIOUS_EVIDENCE_KEY_IDS` while its logs are retained.
+
+Use `python -m ingestion.agent_events verify <path>` to verify a restored
+log-and-chain pair. When detection reports an integrity incident, it exits with
+failure and writes a row to the detector database's `agent_integrity_incidents`
+table. Restore the pair from a trusted backup or isolate it before resuming.
+Historical chains need their original log key. Keep unkeyed development logs
+separate from production logs.
 
 ## 2. What gets recorded
 
@@ -38,9 +74,9 @@ Events use the `agent-1.0` schema (`ingestion/agent_events.py`):
 | Event | When | Key fields |
 |---|---|---|
 | `mcp.tools.listed` | `tools/list` response | One fingerprint per tool: SHA-256 of name, description, input schema, output schema and annotations |
-| `agent.tool.invoked` | `tools/call` round trip | Tool, outcome (`success`, `tool_error`, `rpc_error`, `no_response`), duration, argument and result digests |
+| `agent.tool.invoked` | `tools/call` round trip | Tool, outcome (`success`, `tool_error`, `rpc_error`, `no_response`, `timeout`, `unobserved`), duration, argument and result digests, and record counts for declared bulk tools with supported result shapes |
 | `proxy.message.oversize` | Message over the limit | Direction, size, limit |
-| Trace spans | Imported, see below | Allow-listed attributes only |
+| Trace spans | Imported, see below | Stable operation category as the span name and allow-listed attributes |
 
 Prompts, tool arguments and tool results are never stored.
 
@@ -101,9 +137,9 @@ pasting: pinning approves exactly that text, and the agent will follow it.
 python -m detection.pin_tools --server-id customer-db -- python demo/mcp_servers/customer_db.py
 ```
 
-**Tool classes** (`config/tool_classes.yaml`) mark which tools are `sensitive_read` or
-`external_write`. AGT-005 and AGT-008 only see tools classified here, so classify every
-new server's tools.
+**Tool classes** (`config/tool_classes.yaml`) mark tools as `sensitive_read` or
+`external_write`. Add `bulk_sensitive_read` to a sensitive tool with a multi-record
+result. AGT-005 and AGT-008 use these classes when evaluating server activity.
 
 ## 4. Run detection
 

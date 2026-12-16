@@ -53,7 +53,7 @@ def estimate_impact_detailed(
 
     by_category/by_region map name -> event count share helper; when omitted,
     breakdown is derived from fired multipliers (contributions). Sensitivity
-    range is +/- sensitivity_pct (default 25%) around the capped point.
+    range is +/- sensitivity_pct (default 25%) around the capped point, with the upper bound subject to the same cap.
     Returns {"point", "low", "high", "contributions", "by_category", "by_region"}.
     """
     m = _load_model()
@@ -94,7 +94,7 @@ def estimate_impact_detailed(
     if not 0 <= sens <= 1:
         raise ValueError("sensitivity_pct must be in [0, 1]")
     low = round(point * (1 - sens), 2)
-    high = round(point * (1 + sens), 2)
+    high = round(_apply_severity_cap(point * (1 + sens), sev), 2)
 
     # Pro-rate point across categories/regions when shares provided
     def _prorate(shares: dict | None) -> dict:

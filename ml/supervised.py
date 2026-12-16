@@ -93,7 +93,8 @@ def train_supervised_model(
             )
         if isinstance(X, (pd.DataFrame, pd.Series)):
             X_train, X_test = X.iloc[train_idx], X.iloc[test_idx]
-            y_train, y_test = y.iloc[train_idx], y.iloc[test_idx]
+            target = y if isinstance(y, pd.Series) else pd.Series(y_arr, index=X.index)
+            y_train, y_test = target.iloc[train_idx], target.iloc[test_idx]
         else:
             X_arr, y_arr = np.asarray(X_arr), np.asarray(y_arr)
             X_train, X_test = X_arr[train_idx], X_arr[test_idx]

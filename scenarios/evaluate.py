@@ -12,7 +12,6 @@ The report is deterministic for a given seed, so CI can diff it.
 from __future__ import annotations
 
 import argparse
-import json
 import sys
 import tempfile
 from collections import Counter, defaultdict
@@ -24,6 +23,7 @@ import numpy as np
 import pandas as pd
 
 from detection.run import run_detection
+from ingestion.agent_events import EventLog
 from detection.store import read_findings
 from scenarios.sim import EVAL_BLUEPRINTS, SCENARIOS, START, simulate
 
@@ -78,12 +78,7 @@ def run_rules(sim, workdir: Path) -> tuple[list[dict], dict]:
         j = i
         while j < len(events) and _t(events[j]["event_time"]) < end:
             j += 1
-        # One open per hour: per-event opens cost ~7 ms each on Windows. Events were
-        # validated by the simulator's recorder, as EventLog.append would.
-        with open(log, "a", encoding="utf-8") as fh:
-            fh.writelines(
-                json.dumps(e, separators=(",", ":")) + "\n" for e in events[i:j]
-            )
+        EventLog(log).append_many(events[i:j])
         i = j
         run_detection(log, db, blueprint_dir=bp, alerts=False)
         for f in read_findings(db, limit=100000):
@@ -94,10 +89,9 @@ def run_rules(sim, workdir: Path) -> tuple[list[dict], dict]:
 def score_rules(sim, findings, run_time) -> dict:
     """Score findings with expected-rule attribution.
 
-    A finding counts for an attack only when its rule is one that attack's scenario
-    expects; touching an attack event with any other rule is reported separately, not as
-    a hit. Findings whose evidence holds only benign events are false alarms; findings
-    mixing attack and benign evidence are counted and listed.
+    Precision credits a finding when the scenario declares its rule as required or
+    corroborating. Recall requires every required rule. Benign-only findings are false
+    alarms, and findings mixing attack and benign evidence are counted separately.
     """
     malicious = {eid: a for a in sim.attacks for eid in a.event_ids}
     benign_calls = sum(
@@ -106,6 +100,9 @@ def score_rules(sim, findings, run_time) -> dict:
         if e["event_type"] == "agent.tool.invoked" and e["event_id"] not in malicious
     )
     expected_for = {name: set(sc.expected_rules) for name, (sc, _) in SCENARIOS.items()}
+    corroborating_for = {
+        name: set(sc.corroborating_rules) for name, (sc, _) in SCENARIOS.items()
+    }
 
     per_rule = defaultdict(
         lambda: {
@@ -132,7 +129,11 @@ def score_rules(sim, findings, run_time) -> dict:
             continue
         if any(e not in malicious for e in evidence):
             stats["mixed"] += 1
-        expected = [n for n, a in attacks.items() if rule in expected_for[a.scenario]]
+        expected = [
+            n
+            for n, a in attacks.items()
+            if rule in expected_for[a.scenario] | corroborating_for[a.scenario]
+        ]
         stats["expected" if expected else "other_attack"] += 1
         for n, a in attacks.items():
             hits[n].append(
@@ -334,7 +335,7 @@ def render(sim, rules, iforest, seed) -> str:
         "",
         "## Results by rule",
         "",
-        "Precision counts a finding only when its rule is one the attack's scenario expects.",
+        "Precision credits required and corroborating rules declared for each scenario. AGT-008 can corroborate an injected export after its bulk-read baseline warms up.",
         "",
         "| Rule | Findings | Expected-rule hits | Other rule on attack | Benign only | Mixed evidence | Precision |",
         "|---|---|---|---|---|---|---|",
@@ -384,7 +385,7 @@ def render(sim, rules, iforest, seed) -> str:
         "low-severity context signal, so its expected-rule precision is 0 by construction.",
         "- Every false alarm is listed above with its reason. Novel-sequence findings (AGT-007) fire once "
         "on a rare but benign path and are then learned. The volume baselines (AGT-006 calls, AGT-008 "
-        "distinct sensitive records) compare each hour with the same hour on the same kind of day, with a "
+        "point reads, bulk records and unknown-volume bulk calls) compare each hour with the same hour on the same kind of day, with a "
         "floor for counting noise, so they only warm up after a few days of history.",
         "- The Isolation Forest judges each execution alone. It cannot see tool definitions or whether "
         "the agent was authorized, so it misses those attacks, and its partial catches cost "

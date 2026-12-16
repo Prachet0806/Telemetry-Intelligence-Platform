@@ -1,5 +1,9 @@
 import json
 
+import pytest
+
+from ingestion.cloudwatch_connector import CloudWatchFetchError
+
 from ingestion import source_router
 from tests.conftest import make_valid_event
 
@@ -79,7 +83,7 @@ def test_mock_generated_when_no_local_file(tmp_path, monkeypatch):
     assert len(df) == 2
 
 
-def test_zero_cloudwatch_events_falls_back(tmp_path, monkeypatch):
+def test_zero_cloudwatch_events_is_a_noop(tmp_path, monkeypatch):
     raw_path = tmp_path / "telemetry_logs.json"
     raw_path.write_text(json.dumps([make_valid_event()]), encoding="utf-8")
 
@@ -89,14 +93,10 @@ def test_zero_cloudwatch_events_falls_back(tmp_path, monkeypatch):
     df, stats = source_router.load_telemetry_auto(
         raw_path=str(raw_path), rejected_path=str(tmp_path / "rej.json")
     )
-    assert stats["data_source"] == "local"
-
-
-# --- TIP-03: typed CloudWatch outcome ---------------------------------------
-
-import pytest  # noqa: E402
-
-from ingestion.cloudwatch_connector import CloudWatchFetchError  # noqa: E402
+    assert stats["data_source"] == "cloudwatch"
+    assert stats["cloudwatch_outcome"] == "empty"
+    assert df.empty
+    assert json.loads(raw_path.read_text()) == [make_valid_event()]
 
 
 def _local_file(tmp_path):

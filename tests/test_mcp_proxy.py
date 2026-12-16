@@ -406,8 +406,10 @@ def test_http_proxy_relays_json_and_sse_unchanged_and_logs_events(tmp_path):
                 "params": {"name": "nope"},
             },
         ]
-        via_proxy = [_post(px_url, m) for m in msgs]
-        direct = [_post(up_url, m) for m in msgs]
+        via_proxy = [_post(px_url, msgs[0])]
+        direct = [_post(up_url, msgs[0])]
+        via_proxy.extend(_post(px_url, m, via_proxy[0][2]) for m in msgs[1:])
+        direct.extend(_post(up_url, m, direct[0][2]) for m in msgs[1:])
     finally:
         proxy.shutdown()
         upstream.shutdown()

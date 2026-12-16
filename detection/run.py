@@ -9,22 +9,34 @@ Findings, baseline updates and the processed-event marks commit together.
 from __future__ import annotations
 
 import argparse
+import hashlib
+import json
+import os
 import sys
 from collections import Counter
 from pathlib import Path
+from datetime import datetime, timedelta, timezone
 
 import yaml
 
 from detection.blueprints import (
     BLUEPRINT_DIR,
-    TOOL_CLASSES_PATH,
     load_blueprints,
     load_tool_classes,
 )
 from detection.detectors import DETECTORS, Context, baseline_updates
 from detection.incidents import alert_brief, correlate, incident_detail, mark_alerted
 from detection.store import DetectionStore
-from ingestion.agent_events import DEFAULT_EVENTS_PATH, load_agent_events, verify_log
+from common.env import is_development
+from ingestion.agent_events import (
+    DEFAULT_EVENTS_PATH,
+    LogIntegrityError,
+    log_files,
+    validate_agent_event,
+    _log_keys,
+    validate_evidence_config,
+    verified_lines,
+)
 
 THRESHOLDS_PATH = (
     Path(__file__).resolve().parents[1] / "config" / "agent_detection.yaml"
@@ -42,7 +54,12 @@ _THRESHOLD_SPEC: dict[str, dict[str, tuple[type, float]]] = {
         "min_calls": (int, 0),
     },
     "novel_sequence": {"warmup_executions": (int, 0)},
-    "sensitive_reads": {"z_threshold": (float, 0.1), "min_records": (int, 0)},
+    "sensitive_reads": {
+        "z_threshold": (float, 0.1),
+        "min_records": (int, 0),
+        "min_bulk_records": (int, 0),
+        "min_bulk_calls": (int, 0),
+    },
     "incidents": {"window_minutes": (int, 1)},
 }
 
@@ -75,24 +92,36 @@ def run_detection(
     log_path=DEFAULT_EVENTS_PATH,
     db=None,
     blueprint_dir=BLUEPRINT_DIR,
-    tool_classes_path=TOOL_CLASSES_PATH,
+    tool_classes_path=None,
     thresholds_path=THRESHOLDS_PATH,
     alerts: bool = True,
+    full_verify: bool = False,
 ) -> dict:
+    validate_evidence_config()
     thresholds = load_thresholds(thresholds_path)
     blueprints = load_blueprints(blueprint_dir)
     tool_classes = load_tool_classes(tool_classes_path)
-    events, rejected = load_agent_events(log_path)
-    integrity = verify_log(
-        log_path
-    )  # tampering is reported on every run, never silently absorbed
     store = DetectionStore(db)
     try:
-        fresh = store.unprocessed([e["event_id"] for e in events])
+        store.lock_run()
+        try:
+            new, total, rejected, indexed, checkpoints = _verified_fresh(
+                log_path, store, full_verify
+            )
+        except (LogIntegrityError, OSError) as exc:
+            _record_integrity_incident(store, log_path, str(exc))
+            return {
+                "events_total": 0,
+                "events_new": 0,
+                "rejected_lines": 0,
+                "integrity_problems": [str(exc)],
+                "findings": 0,
+                "by_rule": {},
+                "incidents_escalated": 0,
+                "alerts_queued": 0,
+            }
         # Stable: coarse clocks tie, and log order is the true order for ties.
-        new = sorted(
-            (e for e in events if e["event_id"] in fresh), key=lambda e: e["event_time"]
-        )
+        new.sort(key=lambda e: e["event_time"])
         minutes = int((thresholds.get("call_rate") or {}).get("bucket_minutes", 60))
         store.check_baseline_config(minutes)
         ctx = Context(blueprints, tool_classes, store, thresholds)
@@ -111,6 +140,9 @@ def run_detection(
             tool_hashes=hashes,
             state=state,
             audit=_audit(new, findings, minutes),
+            log_path=str(Path(log_path).resolve()),
+            indexed_events=indexed,
+            log_checkpoints=checkpoints,
         )
     finally:
         store.close()
@@ -118,10 +150,10 @@ def run_detection(
     escalated = correlate(db, window)
     queued = _alert(escalated, db) if alerts else 0
     return {
-        "events_total": len(events),
+        "events_total": total,
         "events_new": len(new),
-        "rejected_lines": len(rejected),
-        "integrity_problems": integrity,
+        "rejected_lines": rejected,
+        "integrity_problems": [],
         "findings": len(findings),
         "by_rule": dict(Counter(f.rule_id for f in findings)),
         "incidents_escalated": len(escalated),
@@ -129,16 +161,135 @@ def run_detection(
     }
 
 
+def _log_identity(file: Path, trust: str) -> str:
+    parts = [trust]
+    for path in (file, file.with_suffix(".chain")):
+        try:
+            st = path.stat()
+        except FileNotFoundError:
+            parts.append("missing")
+        else:
+            parts.append(
+                f"{st.st_dev}:{st.st_ino}:{st.st_size}:{st.st_mtime_ns}:{st.st_ctime_ns}"
+            )
+    return "|".join(parts)
+
+
+def _verified_fresh(log_path, store: DetectionStore, full_verify: bool):
+    new: dict[str, dict] = {}
+    indexed: dict[str, dict] = {}
+    batch: dict[str, dict] = {}
+    total = rejected = 0
+    checkpoints = []
+    production = not is_development()
+    approved_ids = {os.getenv("TIP_EVIDENCE_KEY_ID", "k1")}
+    approved_ids.update(os.getenv("TIP_PREVIOUS_EVIDENCE_KEY_IDS", "").split(","))
+    approved_digests = {f"hmac-sha256:{key}" for key in approved_ids if key}
+    trust = hashlib.sha256(
+        json.dumps(
+            [production, sorted(approved_digests), _log_keys()], sort_keys=True
+        ).encode()
+    ).hexdigest()
+    now = datetime.now(timezone.utc)
+    cutoff = (now - timedelta(days=1)).isoformat()
+    today = now.date().isoformat()
+    log_key = str(Path(log_path).resolve())
+
+    def flush() -> None:
+        fresh = store.unprocessed(list(batch))
+        missing = store.unindexed(log_key, list(batch))
+        for event_id, event in batch.items():
+            if event_id in fresh:
+                new.setdefault(event_id, event)
+            if event_id in missing:
+                indexed.setdefault(event_id, event)
+        batch.clear()
+
+    for file in log_files(log_path):
+        file_key = json.dumps([log_key, str(file.resolve())])
+        identity = _log_identity(file, trust)
+        checkpoint = store.log_checkpoint(file_key)
+        # Reverify the active shard every run. Closed, unchanged daily shards get
+        # a full chain scan at least daily, and immediately after any identity change.
+        closed = (
+            file.parent == Path(log_path) and len(file.stem) == 10 and file.stem < today
+        )
+        if (
+            closed
+            and not full_verify
+            and checkpoint
+            and identity == checkpoint[0]
+            and checkpoint[3] >= cutoff
+        ):
+            total += checkpoint[1]
+            rejected += checkpoint[2]
+            continue
+        file_total = file_rejected = line_number = 0
+        last_link = ""
+        head = (checkpoint[4], checkpoint[5]) if checkpoint and checkpoint[4] else None
+        skip_lines = 0
+        if checkpoint and not full_verify and checkpoint[0].split("|", 1)[0] == trust:
+            skip_lines = checkpoint[4]
+            file_total, file_rejected = checkpoint[1:3]
+        for line_number, line, last_link in verified_lines(file, head):
+            if line_number <= skip_lines:
+                continue
+            try:
+                event = validate_agent_event(json.loads(line))
+            except (ValueError, TypeError):
+                file_rejected += 1
+                continue
+            if production and event["event_type"] == "agent.tool.invoked":
+                if event["evidence"].get("digest") not in approved_digests:
+                    raise LogIntegrityError(
+                        f"{file.name}: line {line_number} has an unapproved evidence key ID"
+                    )
+            if event["event_type"] == "trace.span":
+                event["span"]["name"] = event["span"]["category"]
+            file_total += 1
+            batch.setdefault(event["event_id"], event)
+            if len(batch) == 500:
+                flush()
+        total += file_total
+        rejected += file_rejected
+        if identity == _log_identity(file, trust):
+            checkpoints.append(
+                (
+                    file_key,
+                    identity,
+                    file_total,
+                    file_rejected,
+                    now.isoformat(),
+                    line_number,
+                    last_link,
+                )
+            )
+    flush()
+    return list(new.values()), total, rejected, indexed.values(), checkpoints
+
+
+def _record_integrity_incident(store: DetectionStore, log_path, problem: str) -> None:
+    """Record only detector-generated details in the trusted database."""
+    key = hashlib.sha256(f"{Path(log_path).resolve()}|{problem}".encode()).hexdigest()
+    now = datetime.now(timezone.utc).isoformat()
+    with store.conn:
+        store.conn.execute(
+            "INSERT INTO agent_integrity_incidents VALUES(?,?,?,?,?) "
+            "ON CONFLICT(incident_id) DO UPDATE SET last_seen=excluded.last_seen",
+            (key, str(Path(log_path).resolve()), problem, now, now),
+        )
+
+
 def _audit(new: list[dict], findings, minutes: int) -> dict:
     """Which of this run's calls the baselines learned, and which findings kept the rest out."""
     calls = {e["event_id"] for e in new if e["event_type"] == "agent.tool.invoked"}
     exclusions = {
-        f.finding_id: len(calls & set(f.evidence_event_ids))
+        f.finding_id: len(calls & f.all_evidence_ids)
         for f in findings
         if f.severity != "low"
     }
     excluded = calls & {
-        i for f in findings if f.severity != "low" for i in f.evidence_event_ids
+        i for f in findings if f.severity != "low" for i in f.all_evidence_ids
     }
     return {
         "bucket_minutes": minutes,
@@ -151,21 +302,28 @@ def _audit(new: list[dict], findings, minutes: int) -> dict:
 def _alert(escalated: list[dict], db) -> int:
     """One alert per incident per severity level, through the durable outbox."""
     from reporting.alert_outbox import dispatch_pending, enqueue_alert
-    from reporting.notifications import should_alert
+    from reporting.notifications import _load_alert_config, should_alert
 
     queued = 0
+    cfg = _load_alert_config()
     for inc in escalated:
-        detail = incident_detail(inc["incident_id"], db) or {"findings": []}
-        brief = alert_brief(inc, sorted({f["rule_id"] for f in detail["findings"]}))
+        detail = incident_detail(inc["incident_id"], db)
+        if detail is None or detail["severity"] != inc["severity"]:
+            continue
+        brief = alert_brief(detail, sorted({f["rule_id"] for f in detail["findings"]}))
         if should_alert(
-            brief["Severity"]
+            brief["Severity"], cfg
         ):  # below min_severity: stays unalerted, may escalate later
+            generation = inc["alert_generation"]
+            suffix = f"-{generation}" if generation is not None else ""
             queued += enqueue_alert(
-                f"{inc['incident_id']}-{inc['severity']}", brief, db_path=db
+                f"{inc['incident_id']}{suffix}-{inc['severity']}",
+                brief,
+                db_path=db,
+                cfg=cfg,
             )
             mark_alerted(inc["incident_id"], inc["severity"], db)
-    if queued:
-        dispatch_pending(db_path=db)
+    dispatch_pending(db_path=db)
     return queued
 
 
@@ -184,6 +342,9 @@ def main(argv: list[str] | None = None) -> int:
         metavar="REASON",
         help="Forget learned behaviour (e.g. after changing bucket_minutes or a poisoned baseline)",
     )
+    p.add_argument(
+        "--full-verify", action="store_true", help="Reverify all retained log shards"
+    )
     args = p.parse_args(argv)
     if args.reset_baselines:
         store = DetectionStore(args.db)
@@ -194,7 +355,11 @@ def main(argv: list[str] | None = None) -> int:
         finally:
             store.close()
         return 0
-    s = run_detection(args.log, args.db)
+    try:
+        s = run_detection(args.log, args.db, full_verify=args.full_verify)
+    except (ValueError, OSError) as exc:
+        print(f"[DETECT] {exc}", file=sys.stderr)
+        return 1
     print(
         f"[DETECT] {s['events_new']} new of {s['events_total']} events; "
         f"{s['findings']} finding(s) {s['by_rule']}; "
@@ -206,7 +371,7 @@ def main(argv: list[str] | None = None) -> int:
         print(
             f"[WARN] {s['rejected_lines']} malformed log line(s) rejected; see load_agent_events"
         )
-    return 0
+    return int(bool(s["integrity_problems"]))
 
 
 if __name__ == "__main__":

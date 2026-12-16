@@ -17,9 +17,11 @@ import sqlite3
 from datetime import datetime, timedelta, timezone
 
 from detection.blueprints import parse_time
-from reporting.db import connect, connect_readonly
+from reporting.db import connect, connect_readonly, table_names
 
 SCHEMA = """
+CREATE TABLE IF NOT EXISTS agent_incident_mutex(id INTEGER PRIMARY KEY);
+INSERT INTO agent_incident_mutex VALUES(1) ON CONFLICT DO NOTHING;
 CREATE TABLE IF NOT EXISTS agent_incidents(
     incident_id TEXT PRIMARY KEY, agent_id TEXT NOT NULL, status TEXT NOT NULL,
     severity TEXT NOT NULL, title TEXT NOT NULL, opened_at TEXT NOT NULL,
@@ -49,6 +51,7 @@ RESPONSE = {
     "AGT-004": "Review the failed calls for probing; pause or rate-limit the agent.",
     "AGT-005": "Treat as possible exfiltration: list the records read, check the external destination, and cut the agent's data access.",
     "AGT-006": "Look for a runaway loop: pause the agent and inspect its latest executions.",
+    "AGT-008": "Investigate sensitive-read volume, identify affected records and executions, and verify the workload and access scope.",
     "AGT-007": "Review the new tool sequence with the agent owner; approve it as normal or escalate.",
 }
 
@@ -75,18 +78,24 @@ def correlate(db=None, window_minutes: int = 60) -> list[dict]:
     c = connect(db, SCHEMA)
     try:
         with c:
+            c.execute("UPDATE agent_incident_mutex SET id=1 WHERE id=1")
             rows = c.execute(
                 "SELECT f.finding_id, f.agent_id, f.severity, f.first_seen FROM agent_findings f "
                 "LEFT JOIN agent_incident_findings i ON i.finding_id = f.finding_id "
                 "WHERE i.finding_id IS NULL ORDER BY f.first_seen"
             ).fetchall()
             for finding_id, agent, severity, first_seen in rows:
+                start = parse_time(first_seen)
+                # Low context can precede the opening finding within its correlation window.
+                latest_start = (
+                    (start + window).isoformat() if severity == "low" else first_seen
+                )
                 active = c.execute(
-                    "SELECT incident_id, last_seen FROM agent_incidents WHERE agent_id=? AND status IN (?,?) "
+                    "SELECT incident_id, last_seen FROM agent_incidents WHERE agent_id=? AND status IN (?,?) AND first_seen<=? "
                     "ORDER BY last_seen DESC LIMIT 1",
-                    (agent, *ACTIVE),
+                    (agent, *ACTIVE, latest_start),
                 ).fetchone()
-                if active and parse_time(first_seen) - parse_time(active[1]) <= window:
+                if active and start <= parse_time(active[1]) + window:
                     incident_id = active[0]
                 elif RANK.get(severity, 0) >= RANK["medium"]:
                     incident_id = (
@@ -158,13 +167,21 @@ def correlate(db=None, window_minutes: int = 60) -> list[dict]:
                 ACTIVE,
             ).fetchall():
                 if RANK.get(row[2], 0) > RANK.get(row[4] or "", 0):
+                    generation = c.execute(
+                        "SELECT MAX(id) FROM agent_incident_history WHERE incident_id=? "
+                        "AND new_status='open' AND old_status IN ('resolved','false_positive')",
+                        (row[0],),
+                    ).fetchone()[0]
                     to_alert.append(
-                        dict(
-                            zip(
-                                ("incident_id", "agent_id", "severity", "title"),
-                                row[:4],
-                            )
-                        )
+                        {
+                            **dict(
+                                zip(
+                                    ("incident_id", "agent_id", "severity", "title"),
+                                    row[:4],
+                                )
+                            ),
+                            "alert_generation": generation,
+                        }
                     )
             return to_alert
     finally:
@@ -197,8 +214,10 @@ def mark_alerted(incident_id: str, severity: str, db=None) -> None:
     try:
         with c:
             c.execute(
-                "UPDATE agent_incidents SET alerted_severity=? WHERE incident_id=?",
-                (severity, incident_id),
+                "UPDATE agent_incidents SET alerted_severity=? WHERE incident_id=? "
+                "AND (alerted_severity IS NULL OR alerted_severity=? OR "
+                "(?='high' AND alerted_severity='medium'))",
+                (severity, incident_id, severity, severity),
             )
     finally:
         c.close()
@@ -210,7 +229,7 @@ def alert_brief(incident: dict, rules: list[str]) -> dict:
         "Severity": ALERT_TIER[incident["severity"]],
         "Executive Summary": f"Agent incident {incident['incident_id']} for {incident['agent_id']}: {incident['title']}",
         "Recommended Actions": [RESPONSE[r] for r in rules if r in RESPONSE],
-        "Confidence Level": "High" if incident["severity"] == "high" else "Medium",
+        "Confidence Level": incident.get("confidence", "unknown").capitalize(),
         "Estimated Financial Exposure": "N/A (agent security incident)",
         "Signal Summary": {
             "incident": incident["incident_id"],
@@ -237,8 +256,9 @@ def set_status(
             if status not in TRANSITIONS.get(old, set()):
                 raise ValueError(f"transition {old!r} -> {status!r} is not allowed")
             cur = c.execute(
-                "UPDATE agent_incidents SET status=? WHERE incident_id=? AND status=?",
-                (status, incident_id, old),
+                "UPDATE agent_incidents SET status=?,alerted_severity=CASE WHEN ?='open' "
+                "THEN NULL ELSE alerted_severity END WHERE incident_id=? AND status=?",
+                (status, status, incident_id, old),
             )
             if cur.rowcount != 1:
                 raise ValueError(
@@ -258,14 +278,37 @@ def _rows(c, sql, args=()) -> list[dict]:
     return [dict(zip(cols, r)) for r in cur.fetchall()]
 
 
-def list_incidents(db=None, agent_id: str | None = None) -> list[dict]:
+def open_incidents_by_agent(db=None) -> dict[str, int]:
+    c = connect_readonly(db)
+    if c is None:
+        return {}
+    try:
+        return dict(
+            c.execute(
+                "SELECT agent_id, count(*) FROM agent_incidents WHERE status IN (?,?) GROUP BY agent_id",
+                ACTIVE,
+            ).fetchall()
+        )
+    except sqlite3.OperationalError:
+        return {}
+    finally:
+        c.close()
+
+
+def list_incidents(
+    db=None, agent_id: str | None = None, *, page: int = 0, size: int | None = None
+) -> list[dict]:
     c = connect_readonly(db)
     if c is None:
         return []
     try:
         where, args = ("WHERE agent_id=? ", (agent_id,)) if agent_id else ("", ())
         # SQL identifiers here are code constants; every value is a bound parameter.
-        sql = f"SELECT * FROM agent_incidents {where}ORDER BY last_seen DESC"  # nosec B608
+        sql = f"SELECT * FROM agent_incidents {where}ORDER BY last_seen DESC, incident_id DESC"  # nosec B608
+        if size is not None:
+            size = max(1, min(size, 500))
+            sql += " LIMIT ? OFFSET ?"
+            args = (*args, size, max(0, page) * size)
         return _rows(c, sql, args)
     except sqlite3.OperationalError:  # detection has not created incidents yet
         return []
@@ -292,7 +335,18 @@ def incident_detail(incident_id: str, db=None) -> dict | None:
             "WHERE i.incident_id=? ORDER BY f.first_seen",
             (incident_id,),
         )
+        if "agent_finding_evidence_counts" in table_names(c):
+            counts = dict(
+                c.execute(
+                    "SELECT e.finding_id,e.evaluated_count FROM agent_finding_evidence_counts e "
+                    "JOIN agent_incident_findings i ON e.finding_id=i.finding_id WHERE i.incident_id=?",
+                    (incident_id,),
+                ).fetchall()
+            )
+        else:
+            counts = {}
         for f in findings:
+            f["total_evidence_count"] = counts.get(f["finding_id"])
             f["evidence_event_ids"] = json.loads(f["evidence_event_ids"])
             f["execution_ids"] = json.loads(f["execution_ids"])
             f["response"] = RESPONSE.get(f["rule_id"], "")
@@ -301,7 +355,17 @@ def incident_detail(incident_id: str, db=None) -> dict | None:
             "SELECT * FROM agent_incident_history WHERE incident_id=? ORDER BY id",
             (incident_id,),
         )
-        return {**inc[0], "findings": findings, "history": history}
+        confidence = min(
+            (f["confidence"] for f in findings if f["severity"] == inc[0]["severity"]),
+            key=lambda value: {"low": 0, "medium": 1, "high": 2}.get(value, -1),
+            default="unknown",
+        )
+        return {
+            **inc[0],
+            "confidence": confidence,
+            "findings": findings,
+            "history": history,
+        }
     except sqlite3.OperationalError:
         return None
     finally:

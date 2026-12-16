@@ -15,9 +15,27 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Iterable
 
+from detection.blueprints import parse_time
+from detection.detectors import MAX_EVIDENCE
 from reporting.db import connect, connect_readonly
 
 _SCHEMA = """
+CREATE TABLE IF NOT EXISTS agent_verified_events(
+    log_path TEXT NOT NULL, event_id TEXT NOT NULL, agent_id TEXT NOT NULL, event_time TEXT NOT NULL,
+    event_type TEXT NOT NULL, payload TEXT NOT NULL, PRIMARY KEY(log_path, event_id));
+CREATE INDEX IF NOT EXISTS agent_verified_events_by_agent
+    ON agent_verified_events(log_path, agent_id, event_time, event_id);
+CREATE INDEX IF NOT EXISTS agent_verified_events_by_time
+    ON agent_verified_events(log_path, event_time, event_id);
+CREATE TABLE IF NOT EXISTS agent_log_checkpoints(
+    file_path TEXT PRIMARY KEY, identity TEXT NOT NULL, event_count INTEGER NOT NULL,
+    rejected_count INTEGER NOT NULL, checked_at TEXT NOT NULL,
+    line_count INTEGER NOT NULL, chain_head TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS agent_integrity_incidents(
+    incident_id TEXT PRIMARY KEY, log_path TEXT NOT NULL, problem TEXT NOT NULL,
+    first_seen TEXT NOT NULL, last_seen TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS agent_detection_mutex(id INTEGER PRIMARY KEY);
+INSERT INTO agent_detection_mutex VALUES(1) ON CONFLICT DO NOTHING;
 CREATE TABLE IF NOT EXISTS agent_events_processed(
     event_id TEXT PRIMARY KEY, processed_at TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS agent_findings(
@@ -35,6 +53,14 @@ CREATE TABLE IF NOT EXISTS agent_rate_buckets(
 CREATE TABLE IF NOT EXISTS agent_read_buckets(
     agent_id TEXT NOT NULL, bucket_start TEXT NOT NULL, records INTEGER NOT NULL,
     PRIMARY KEY(agent_id, bucket_start));
+CREATE TABLE IF NOT EXISTS agent_bulk_record_buckets(
+    agent_id TEXT NOT NULL, bucket_start TEXT NOT NULL, records INTEGER NOT NULL,
+    PRIMARY KEY(agent_id, bucket_start));
+CREATE TABLE IF NOT EXISTS agent_bulk_call_buckets(
+    agent_id TEXT NOT NULL, bucket_start TEXT NOT NULL, calls INTEGER NOT NULL,
+    PRIMARY KEY(agent_id, bucket_start));
+CREATE TABLE IF NOT EXISTS agent_finding_evidence_counts(
+    finding_id TEXT PRIMARY KEY, evaluated_count INTEGER NOT NULL);
 CREATE TABLE IF NOT EXISTS agent_exec_state(
     agent_id TEXT NOT NULL, scope TEXT NOT NULL, execution_id TEXT NOT NULL,
     last_tool TEXT NOT NULL, last_time TEXT NOT NULL, reads TEXT NOT NULL,
@@ -89,12 +115,87 @@ def read_findings(
         conn.close()
 
 
+def event_page(
+    log_path,
+    *,
+    start: str,
+    end: str,
+    agent: str | None = None,
+    event_type: str | None = None,
+    page: int = 0,
+    size: int = 250,
+    db=None,
+) -> list[dict]:
+    """Read one bounded page from the verified event index."""
+    where = ["log_path=?", "event_time>=?", "event_time<?"]
+    args = [str(Path(log_path).resolve()), start, end]
+    if agent:
+        where.append("agent_id=?")
+        args.append(agent)
+    if event_type:
+        where.append("event_type=?")
+        args.append(event_type)
+    size = min(max(size, 1), 1000)
+    return _query_events(
+        f"SELECT payload FROM agent_verified_events WHERE {' AND '.join(where)} "  # nosec B608
+        "ORDER BY event_time DESC,event_id DESC LIMIT ? OFFSET ?",
+        (*args, size, max(0, page) * size),
+        db,
+    )
+
+
+def integrity_incidents(log_path, db=None) -> list[dict]:
+    conn = connect_readonly(db)
+    if conn is None:
+        return []
+    try:
+        cursor = conn.execute(
+            "SELECT problem,first_seen,last_seen FROM agent_integrity_incidents "
+            "WHERE log_path=? ORDER BY last_seen DESC LIMIT 20",
+            (str(Path(log_path).resolve()),),
+        )
+        return [
+            dict(zip(("problem", "first_seen", "last_seen"), row)) for row in cursor
+        ]
+    except sqlite3.OperationalError:
+        return []
+    finally:
+        conn.close()
+
+
+def evidence_events(log_path, ids: list[str], db=None) -> list[dict]:
+    if not ids:
+        return []
+    marks = ",".join("?" for _ in ids)
+    return _query_events(
+        f"SELECT payload FROM agent_verified_events WHERE log_path=? AND event_id IN ({marks})",  # nosec B608
+        (str(Path(log_path).resolve()), *ids),
+        db,
+    )
+
+
+def _query_events(sql: str, args: tuple, db=None) -> list[dict]:
+    conn = connect_readonly(db)
+    if conn is None:
+        return []
+    try:
+        return [json.loads(row[0]) for row in conn.execute(sql, args)]
+    except sqlite3.OperationalError:
+        return []
+    finally:
+        conn.close()
+
+
 class DetectionStore:
     def __init__(self, path: str | Path | None = None):
         self.conn = connect(path, _SCHEMA)
 
     def close(self) -> None:
         self.conn.close()
+
+    def lock_run(self) -> None:
+        """Serialize the read-modify-write cycle for shared baselines."""
+        self.conn.execute("UPDATE agent_detection_mutex SET id=1 WHERE id=1")
 
     # -- reads (baseline state before this run) ---------------------------------
     def unprocessed(self, event_ids: list[str]) -> set[str]:
@@ -106,6 +207,22 @@ class DetectionStore:
             q = f"SELECT event_id FROM agent_events_processed WHERE event_id IN ({marks})"  # nosec B608
             seen.update(r[0] for r in self.conn.execute(q, chunk))
         return set(event_ids) - seen
+
+    def unindexed(self, log_path: str, event_ids: list[str]) -> set[str]:
+        if not event_ids:
+            return set()
+        marks = ",".join("?" for _ in event_ids)
+        seen = self.conn.execute(
+            f"SELECT event_id FROM agent_verified_events WHERE log_path=? AND event_id IN ({marks})",  # nosec B608
+            (log_path, *event_ids),
+        )
+        return set(event_ids).difference(row[0] for row in seen)
+
+    def log_checkpoint(self, path: str) -> tuple | None:
+        return self.conn.execute(
+            "SELECT identity,event_count,rejected_count,checked_at,line_count,chain_head FROM agent_log_checkpoints WHERE file_path=?",
+            (path,),
+        ).fetchone()
 
     def tool_hashes(self) -> dict[tuple[str, str], str]:
         return {
@@ -119,6 +236,8 @@ class DetectionStore:
     _BUCKETS = {
         "calls": ("agent_rate_buckets", "calls"),
         "records": ("agent_read_buckets", "records"),
+        "bulk_calls": ("agent_bulk_call_buckets", "calls"),
+        "bulk_records": ("agent_bulk_record_buckets", "records"),
     }
 
     def bucket_history(
@@ -126,6 +245,13 @@ class DetectionStore:
     ):
         """(bucket_start, value) for the agent's past buckets, newest first (8 weeks of hours)."""
         table, col = self._BUCKETS[metric]
+        if metric in {"bulk_records", "bulk_calls"}:
+            return self.conn.execute(
+                f"SELECT r.bucket_start, COALESCE(b.{col},0) FROM agent_rate_buckets r "  # nosec B608
+                f"LEFT JOIN {table} b ON b.agent_id=r.agent_id AND b.bucket_start=r.bucket_start "
+                "WHERE r.agent_id=? AND r.bucket_start<>? ORDER BY r.bucket_start DESC LIMIT ?",
+                (agent_id, exclude_bucket, limit),
+            ).fetchall()
         rows = self.conn.execute(
             # SQL identifiers here are code constants; every value is a bound parameter.
             f"SELECT bucket_start, {col} FROM {table} WHERE agent_id=? AND bucket_start<>? "  # nosec B608
@@ -205,6 +331,8 @@ class DetectionStore:
     _BASELINE_TABLES = (
         "agent_rate_buckets",
         "agent_read_buckets",
+        "agent_bulk_call_buckets",
+        "agent_bulk_record_buckets",
         "agent_bigrams",
         "agent_executions",
     )
@@ -222,12 +350,11 @@ class DetectionStore:
         """Baselines count calls per bucket; buckets of another width are not comparable."""
         stored = self._meta("bucket_minutes")
         if stored is None:
-            with self.conn:
-                self.conn.execute(
-                    "INSERT INTO agent_baseline_meta VALUES('bucket_minutes', ?) "
-                    "ON CONFLICT(key) DO UPDATE SET value=excluded.value",
-                    (str(bucket_minutes),),
-                )
+            self.conn.execute(
+                "INSERT INTO agent_baseline_meta VALUES('bucket_minutes', ?) "
+                "ON CONFLICT(key) DO UPDATE SET value=excluded.value",
+                (str(bucket_minutes),),
+            )
         elif int(stored) != int(bucket_minutes):
             raise ValueError(
                 f"call_rate.bucket_minutes changed from {stored} to {bucket_minutes}; existing "
@@ -237,9 +364,10 @@ class DetectionStore:
     def reset_baselines(self, reason: str) -> str:
         """Forget learned behaviour (volumes, sequences, warm-up counts); keep findings,
         incidents and trusted tool hashes. Returns the new baseline version."""
-        version = str(int(self.baseline_version()) + 1)
         now = datetime.now(timezone.utc).isoformat()
         with self.conn:
+            self.lock_run()
+            version = str(int(self.baseline_version()) + 1)
             for table in self._BASELINE_TABLES:
                 # SQL identifiers here are code constants; every value is a bound parameter.
                 self.conn.execute(f"DELETE FROM {table}")  # nosec B608
@@ -297,12 +425,38 @@ class DetectionStore:
         tool_hashes: dict[tuple[str, str], tuple[str, str]],
         state: dict | None = None,
         audit: dict | None = None,
+        log_path: str | None = None,
+        indexed_events: Iterable[dict] = (),
+        log_checkpoints: Iterable[tuple] = (),
     ) -> None:
         """``state``: {"executions": [(agent, scope, ex, last_tool, last_time, reads_json)],
         "failures": [(event_id, agent, time, server, tool, scope, ex)], "expire_before": iso}."""
         state = state or {}
         now = datetime.now(timezone.utc).isoformat()
         with self.conn:  # one transaction: all of it or none of it
+            if log_path is not None:
+                self.conn.executemany(
+                    "INSERT INTO agent_verified_events VALUES(?,?,?,?,?,?) ON CONFLICT DO NOTHING",
+                    [
+                        (
+                            log_path,
+                            e["event_id"],
+                            e["actor"]["id"],
+                            parse_time(e["event_time"])
+                            .astimezone(timezone.utc)
+                            .isoformat(timespec="microseconds"),
+                            e["event_type"],
+                            json.dumps(e),
+                        )
+                        for e in indexed_events
+                    ],
+                )
+                self.conn.executemany(
+                    "INSERT INTO agent_log_checkpoints VALUES(?,?,?,?,?,?,?) ON CONFLICT(file_path) DO UPDATE SET "
+                    "identity=excluded.identity,event_count=excluded.event_count,rejected_count=excluded.rejected_count,"
+                    "checked_at=excluded.checked_at,line_count=excluded.line_count,chain_head=excluded.chain_head",
+                    list(log_checkpoints),
+                )
             for f in findings:
                 self._upsert_finding(f, now)
             for (server, tool), (digest, seen_at) in tool_hashes.items():
@@ -318,10 +472,12 @@ class DetectionStore:
                     "ON CONFLICT(agent_id, bucket_start) DO UPDATE SET calls=agent_rate_buckets.calls+excluded.calls",
                     (agent, bucket, n),
                 )
-            for (agent, bucket), n in (read_counts or {}).items():
+            for key, n in (read_counts or {}).items():
+                metric, agent, bucket = key if len(key) == 3 else ("records", *key)
+                table, col = self._BUCKETS[metric]
                 self.conn.execute(
-                    "INSERT INTO agent_read_buckets VALUES(?,?,?) "
-                    "ON CONFLICT(agent_id, bucket_start) DO UPDATE SET records=agent_read_buckets.records+excluded.records",
+                    f"INSERT INTO {table} VALUES(?,?,?) "  # nosec B608
+                    f"ON CONFLICT(agent_id, bucket_start) DO UPDATE SET {col}={table}.{col}+excluded.{col}",
                     (agent, bucket, n),
                 )
             for (agent, a, b), n in bigrams.items():
@@ -374,6 +530,11 @@ class DetectionStore:
             )
 
     def _upsert_finding(self, f, now: str) -> None:
+        self.conn.execute(
+            "INSERT INTO agent_finding_evidence_counts VALUES(?,?) "
+            "ON CONFLICT(finding_id) DO UPDATE SET evaluated_count=excluded.evaluated_count",
+            (f.finding_id, f.total_evidence_count),
+        )
         row = self.conn.execute(
             "SELECT execution_ids, evidence_event_ids, first_seen, last_seen FROM agent_findings WHERE finding_id=?",
             (f.finding_id,),
@@ -402,7 +563,7 @@ class DetectionStore:
                 f.reason,
                 f.blueprint_version,
                 json.dumps(executions),
-                json.dumps(evidence),
+                json.dumps(evidence[:MAX_EVIDENCE]),
                 first,
                 last,
                 now,

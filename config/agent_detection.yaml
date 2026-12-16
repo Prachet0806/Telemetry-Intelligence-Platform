@@ -7,9 +7,11 @@ call_rate:
   warmup_buckets: 3      # past buckets of the same hour and day type (weekday/weekend) before firing
   z_threshold: 3.0
   min_calls: 20          # ignore spikes smaller than this
-sensitive_reads:        # AGT-008: distinct sensitive records read per bucket (same seasonal baseline)
+sensitive_reads:        # AGT-008: separate seasonal baselines for point reads, bulk rows and bulk calls
   z_threshold: 3.0
   min_records: 10
+  min_bulk_records: 25
+  min_bulk_calls: 10
 novel_sequence:
   warmup_executions: 20  # executions of history before the detector fires
 incidents:

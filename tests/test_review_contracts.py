@@ -6,7 +6,12 @@ import math
 import pytest
 
 from detection.blueprints import load_blueprints
-from ingestion.agent_events import load_agent_events, validate_agent_event
+from ingestion.agent_events import (
+    _GENESIS,
+    _chain_link,
+    load_agent_events,
+    validate_agent_event,
+)
 from tests.test_detection import Env, call, listing
 
 
@@ -52,9 +57,14 @@ def test_invalid_events_never_reach_the_detectors(tmp_path):
     good = call("get_customer")
     bad = _invoked(event_time="2026-12-01T09:00:00")
     env.log.parent.mkdir(parents=True, exist_ok=True)
-    env.log.write_text(
-        "\n".join(json.dumps(e) for e in (good, bad)) + "\n", encoding="utf-8"
-    )
+    lines = [(json.dumps(e) + "\n").encode("utf-8") for e in (good, bad)]
+    env.log.write_bytes(b"".join(lines))
+    previous = _GENESIS
+    links = []
+    for line in lines:
+        previous = _chain_link(previous, line, "")
+        links.append(previous)
+    env.log.with_suffix(".chain").write_bytes(("\n".join(links) + "\n").encode("ascii"))
     valid, rejected = load_agent_events(env.log)
     assert len(valid) == 1 and "timezone" in rejected[0]["reason"]
     from detection.run import run_detection

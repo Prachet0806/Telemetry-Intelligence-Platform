@@ -379,7 +379,7 @@ def _validate_retention_and_roles() -> None:
     if retention_path.exists():
         cfg = _load_config("config/retention.yaml").get("retention")
         _require(isinstance(cfg, dict), "retention.yaml: retention must be a mapping")
-        for key in ("raw_days", "processed_days", "history_days"):
+        for key in ("raw_days", "processed_days", "history_days", "sent_alert_days"):
             value = cfg.get(key)
             _require(
                 isinstance(value, int) and not isinstance(value, bool) and value > 0,
@@ -474,6 +474,9 @@ def validate_configs() -> list[str]:
     Raises ValueError on the first problem found (with a clear message).
     Returns the list of validated config names.
     """
+    from detection.blueprints import load_tool_classes
+
+    load_tool_classes()
     _validate_severity_thresholds()
     _validate_impact_model()
     _validate_playbooks()
@@ -494,6 +497,7 @@ def validate_configs() -> list[str]:
         "playbooks.yaml",
         "alerts.yaml",
         "detection.yaml",
+        "tool_classes.yaml",
     ]
 
 

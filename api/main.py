@@ -29,18 +29,48 @@ _ALGORITHMS = ["RS256", "RS384", "RS512", "ES256", "ES384", "PS256"]
 def _jwks_client(issuer: str):
     """Signing keys published by the issuer (OIDC discovery, then its jwks_uri)."""
     import urllib.request
+    from urllib.parse import urlsplit
 
     import jwt
 
-    if not issuer.startswith("https://") and not is_development():
+    allowed = {"https", "http"} if is_development() else {"https"}
+
+    def valid_url(value):
+        if not isinstance(value, str) or any(ord(c) <= 32 for c in value):
+            return False
+        try:
+            url = urlsplit(value)
+            return (
+                url.scheme in allowed
+                and bool(url.hostname)
+                and url.username is None
+                and not url.fragment
+                and url.port != 0
+            )
+        except ValueError:
+            return False
+
+    if not valid_url(issuer) or urlsplit(issuer).query:
         raise RuntimeError("OIDC_ISSUER must be an https:// URL outside development")
     url = issuer.rstrip("/") + "/.well-known/openid-configuration"
-    # Scheme is checked just above: https only outside development.
-    with urllib.request.urlopen(url, timeout=10) as r:  # nosec B310
-        meta = json.load(r)
-    if meta.get("issuer", "").rstrip("/") != issuer.rstrip("/"):
+
+    class NoRedirect(urllib.request.HTTPRedirectHandler):
+        def redirect_request(self, *args, **kwargs):
+            return None
+
+    with urllib.request.build_opener(NoRedirect).open(url, timeout=10) as response:
+        try:
+            meta = json.load(response)
+        except (ValueError, UnicodeError) as exc:
+            raise RuntimeError("OIDC discovery document is malformed") from exc
+    if not isinstance(meta, dict) or not isinstance(meta.get("issuer"), str):
+        raise RuntimeError("OIDC discovery document is malformed")
+    if meta["issuer"].rstrip("/") != issuer.rstrip("/"):
         raise RuntimeError("OIDC discovery document is for a different issuer")
-    return jwt.PyJWKClient(meta["jwks_uri"], cache_keys=True)
+    jwks_uri = meta.get("jwks_uri")
+    if not valid_url(jwks_uri):
+        raise RuntimeError("OIDC discovery document has an invalid JWKS URL")
+    return jwt.PyJWKClient(jwks_uri, timeout=10)
 
 
 def _verify_jwt(token: str, scope: str) -> dict:

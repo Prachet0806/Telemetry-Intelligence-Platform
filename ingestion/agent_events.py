@@ -22,9 +22,12 @@ import sys
 import threading
 import uuid
 from contextlib import contextmanager
+from itertools import zip_longest
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any
+from typing import Any, Iterable, Iterator
+
+from common.env import is_development
 
 SCHEMA_VERSION = "agent-1.0"
 EVENT_TYPES = {
@@ -35,7 +38,14 @@ EVENT_TYPES = {
 }
 SOURCE_TYPES = {"mcp_proxy", "otel"}
 SPAN_CATEGORIES = {"model_call", "cloud_api", "tool_call", "other"}
-OUTCOME_STATUSES = {"success", "tool_error", "rpc_error", "no_response"}
+OUTCOME_STATUSES = {
+    "success",
+    "tool_error",
+    "rpc_error",
+    "no_response",
+    "timeout",
+    "unobserved",
+}
 
 # A folder of daily files (YYYY-MM-DD.jsonl, UTC write date), so retention can drop
 # whole days. A path ending in .jsonl is used as a single file instead.
@@ -50,6 +60,39 @@ def sha256_json(value: Any) -> str:
     """SHA-256 of canonical JSON (sorted keys, no whitespace)."""
     canonical = json.dumps(value, sort_keys=True, separators=(",", ":"), default=str)
     return hashlib.sha256(canonical.encode("utf-8")).hexdigest()
+
+
+def validate_evidence_config() -> None:
+    if not is_development():
+        for name in (
+            "TIP_LOG_KEY",
+            "TIP_EVIDENCE_KEY",
+            "TIP_EVIDENCE_KEY_ID",
+            "TIP_LOG_KEY_ID",
+        ):
+            if not os.getenv(name, "").strip():
+                raise ValueError(f"{name} is required in production")
+    for name in ("TIP_EVIDENCE_KEY_ID", "TIP_LOG_KEY_ID"):
+        value = os.getenv(name, "k1")
+        if not 1 <= len(value) <= 64 or not all(
+            c.isascii() and (c.isalnum() or c in "_-") for c in value
+        ):
+            raise ValueError(f"{name} must be a short alphanumeric key identifier")
+    _log_keys()
+
+
+def _log_keys() -> dict[str, str]:
+    old = json.loads(os.getenv("TIP_PREVIOUS_LOG_KEYS", "{}"))
+    if not isinstance(old, dict) or any(
+        not isinstance(key, str) or not key.strip() for key in old.values()
+    ):
+        raise ValueError("TIP_PREVIOUS_LOG_KEYS must map key IDs to nonempty keys")
+    active = os.getenv("TIP_LOG_KEY_ID", "k1")
+    if active in old:
+        raise ValueError(
+            "The active TIP_LOG_KEY_ID also appears in TIP_PREVIOUS_LOG_KEYS"
+        )
+    return {active: os.getenv("TIP_LOG_KEY", ""), **old}
 
 
 def evidence_digest(value: Any) -> tuple[str, str]:
@@ -272,6 +315,11 @@ def validate_agent_event(event: dict) -> dict:
         evidence = _obj(event, "evidence", "missing evidence")
         _hash(evidence.get("arguments_sha256"), "evidence.arguments_sha256")
         _hash(evidence.get("result_sha256"), "evidence.result_sha256")
+        volume = evidence.get("returned_records")
+        _require(
+            volume is None or (type(volume) is int and 0 <= volume <= 2**31 - 1),
+            "evidence.returned_records must be a nonnegative bounded integer",
+        )
         method = evidence.get("digest", "sha256")
         _require(
             method == "sha256"
@@ -334,17 +382,32 @@ class EventLog:
         return self.path / f"{datetime.now(timezone.utc):%Y-%m-%d}.jsonl"
 
     def append(self, event: dict) -> None:
-        line = json.dumps(validate_agent_event(event), separators=(",", ":")) + "\n"
+        self.append_many((event,))
+
+    def append_many(self, events: Iterable[dict]) -> None:
+        keys = _log_keys()
+        key = keys[os.getenv("TIP_LOG_KEY_ID", "k1")]
         target = self.target()
         chain = target.with_suffix(".chain")
-        data = line.encode("utf-8")
         with self._lock, _process_lock(target.with_suffix(".lock")):
-            link = _chain_link(_last_link(chain), data)
-            # Binary: text mode on Windows would write \r\n, and the file would no longer be the bytes hashed.
-            with open(target, "ab") as f:
-                f.write(data)
-            with open(chain, "ab") as f:
-                f.write(link.encode("ascii") + b"\n")
+            previous = _last_link(chain)
+            if target.exists() and target.stat().st_size:
+                with target.open("rb") as data_file, chain.open("rb") as chain_file:
+                    if _chain_link(
+                        _GENESIS, data_file.readline(), key
+                    ) != chain_file.readline().strip().decode("ascii"):
+                        raise ValueError(
+                            "Log uses a different key or is damaged; rotate to a new file"
+                        )
+            with target.open("ab") as data_file, chain.open("ab") as chain_file:
+                for event in events:
+                    line = (
+                        json.dumps(validate_agent_event(event), separators=(",", ":"))
+                        + "\n"
+                    ).encode("utf-8")
+                    previous = _chain_link(previous, line, key)
+                    data_file.write(line)
+                    chain_file.write(previous.encode("ascii") + b"\n")
 
 
 # -- tamper evidence ------------------------------------------------------------------
@@ -352,12 +415,11 @@ class EventLog:
 _GENESIS = "0" * 64
 
 
-def _chain_link(prev: str, line: bytes) -> str:
+def _chain_link(prev: str, line: bytes, key: str) -> str:
     """Hash over the previous link and this exact line; keyed when TIP_LOG_KEY is set,
     so whoever can edit the log cannot also recompute a valid chain."""
     import hmac
 
-    key = os.getenv("TIP_LOG_KEY", "")
     data = prev.encode("ascii") + line
     return (
         hmac.new(key.encode("utf-8"), data, hashlib.sha256).hexdigest()
@@ -378,34 +440,74 @@ def _last_link(chain: Path) -> str:
         return _GENESIS
 
 
-def verify_log(path: str | Path = DEFAULT_EVENTS_PATH) -> list[str]:
-    """Problems found by recomputing every file's hash chain; empty means intact.
+class LogIntegrityError(ValueError):
+    """The exact bytes read from the log could not be verified."""
 
-    Reports edited, inserted or removed lines (the first broken link), truncation of
-    either file, and log files with no chain at all.
-    """
+
+def verified_lines(
+    file: Path, trusted_head: tuple[int, str] | None = None
+) -> Iterator[tuple[int, bytes, str]]:
+    """Stream the bytes checked against the chain while excluding concurrent writers."""
+    keys = list(_log_keys().values())
+    chain = file.with_suffix(".chain")
+    with _process_lock(file.with_suffix(".lock")), file.open("rb") as data:
+        if not chain.exists():
+            if trusted_head or data.read(1):
+                raise LogIntegrityError(f"{file.name}: no hash chain")
+            return
+        with chain.open("rb") as links:
+            previous = _GENESIS
+            key = ""
+            n = 0
+            for n, (line, link) in enumerate(zip_longest(data, links), 1):
+                if line is None:
+                    raise LogIntegrityError(
+                        f"{file.name}: chain has extra links (log truncated)"
+                    )
+                expected = link.rstrip(b"\n") if link is not None else b""
+                if n == 1:
+                    key = next(
+                        (
+                            candidate
+                            for candidate in keys
+                            if _chain_link(previous, line, candidate).encode("ascii")
+                            == expected
+                        ),
+                        "",
+                    )
+                    if key not in keys:
+                        raise LogIntegrityError(
+                            f"{file.name}: line 1 does not match its hash chain or a configured key"
+                        )
+                previous = _chain_link(previous, line, key)
+                if previous.encode("ascii") != expected:
+                    raise LogIntegrityError(
+                        f"{file.name}: line {n} does not match its hash chain"
+                    )
+                if (
+                    trusted_head
+                    and n == trusted_head[0]
+                    and previous != trusted_head[1]
+                ):
+                    raise LogIntegrityError(
+                        f"{file.name}: verified history differs from the trusted checkpoint"
+                    )
+                yield n, line, previous
+            if trusted_head and n < trusted_head[0]:
+                raise LogIntegrityError(
+                    f"{file.name}: log truncated before the trusted checkpoint"
+                )
+
+
+def verify_log(path: str | Path = DEFAULT_EVENTS_PATH) -> list[str]:
+    """Report chain problems without loading the complete log into memory."""
     problems = []
     for file in log_files(path):
-        chain = file.with_suffix(".chain")
-        lines = file.read_bytes().splitlines(keepends=True)
-        if not chain.exists():
-            if lines:
-                problems.append(f"{file.name}: no hash chain")
-            continue
-        links = chain.read_text(encoding="ascii").split()
-        prev = _GENESIS
-        for n, line in enumerate(lines, 1):
-            prev = _chain_link(prev, line)
-            if n > len(links) or links[n - 1] != prev:
-                problems.append(
-                    f"{file.name}: line {n} does not match its hash chain (edited, inserted or removed)"
-                )
-                break
-        else:
-            if len(links) != len(lines):
-                problems.append(
-                    f"{file.name}: chain has {len(links)} links for {len(lines)} lines (truncated)"
-                )
+        try:
+            for _ in verified_lines(file):
+                pass
+        except (LogIntegrityError, OSError) as exc:
+            problems.append(str(exc))
     return problems
 
 

@@ -8,6 +8,7 @@ resolved by event time, so history is judged by the rules that applied then.
 from __future__ import annotations
 
 import re
+import os
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from pathlib import Path
@@ -182,15 +183,50 @@ def version_at(
 
 
 def load_tool_classes(
-    path: str | Path = TOOL_CLASSES_PATH,
+    path: str | Path | None = None,
 ) -> dict[tuple[str, str], frozenset]:
-    """(server_id, tool) -> classes. A missing file means no tool is classified."""
-    path = Path(path)
-    if not path.exists():
-        return {}
-    data = yaml.safe_load(path.read_text(encoding="utf-8")) or {}
+    """Load and validate classes keyed by upstream server and tool."""
+    path = Path(path or os.getenv("TIP_TOOL_CLASSES_PATH") or TOOL_CLASSES_PATH)
+
+    class UniqueKeysLoader(yaml.SafeLoader):
+        def construct_mapping(self, node, deep=False):
+            self.flatten_mapping(node)
+            keys: set[str] = set()
+            for key_node, _ in node.value:
+                key = self.construct_object(key_node, deep=deep)
+                if not isinstance(key, str) or key in keys:
+                    raise ValueError(
+                        f"{path}: invalid or duplicate classification key {key!r}"
+                    )
+                keys.add(key)
+            return super().construct_mapping(node, deep=deep)
+
+    data = yaml.load(path.read_text(encoding="utf-8"), Loader=UniqueKeysLoader)  # nosec B506
+    if not isinstance(data, dict) or not isinstance(data.get("tool_classes"), dict):
+        raise ValueError(f"{path}: tool_classes must be a mapping")
+    allowed = {"sensitive_read", "bulk_sensitive_read", "external_write"}
     out = {}
-    for server, tools in (data.get("tool_classes") or {}).items():
-        for tool, classes in (tools or {}).items():
-            out[(server, tool)] = frozenset(classes or [])
+    for server, tools in data["tool_classes"].items():
+        if (
+            not isinstance(server, str)
+            or not server.strip()
+            or not isinstance(tools, dict)
+        ):
+            raise ValueError(
+                f"{path}: expected a non-empty server name and a tool mapping"
+            )
+        for tool, classes in tools.items():
+            if not isinstance(tool, str) or not tool.strip():
+                raise ValueError(f"{path}: expected a non-empty tool name for {server}")
+            if not isinstance(classes, list) or not all(
+                isinstance(c, str) and c in allowed for c in classes
+            ):
+                raise ValueError(
+                    f"{path}: {server}/{tool} must list recognized classes"
+                )
+            if "bulk_sensitive_read" in classes and "sensitive_read" not in classes:
+                raise ValueError(
+                    f"{path}: {server}/{tool} bulk reads require sensitive_read"
+                )
+            out[(server, tool)] = frozenset(classes)
     return out

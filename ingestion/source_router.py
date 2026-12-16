@@ -206,9 +206,8 @@ def _fetch_and_normalize(cfg: dict[str, Any]) -> list[dict] | None:
 
     Incremental (#2): when a watermark exists in data/history.db (written by
     run_pipeline via set_watermark), it is passed as start_time so CloudWatch
-    fetch becomes incremental. Falls back to lookback_hours when no watermark
-    or on any watermark error. Returns None if CloudWatch is unavailable or
-    returns zero events.
+    fetch becomes incremental. Without a watermark, use the configured lookback.
+    Returns None if CloudWatch is unavailable.
     """
     log_group = cfg["log_group_name"]
     region = cfg["region"]
@@ -240,8 +239,7 @@ def _fetch_and_normalize(cfg: dict[str, Any]) -> list[dict] | None:
     messages = getattr(raw_events, "messages", len(raw_events))
     if not raw_events and not messages:
         logger.info("CloudWatch returned 0 events.")
-        cfg["_outcome"] = "empty"
-        return None
+        return NormalizedCloudWatchBatch([], raw_count=0, rejected=[])
 
     normalized, rejected = [], []
     for r in raw_events:
@@ -340,14 +338,23 @@ def load_telemetry_auto(
             cloudwatch_error = f"{type(exc).__name__}: {exc}"
         else:
             cloudwatch_outcome = (
-                "success"
-                if cw_events is not None
-                else fetch_cfg.get("_outcome", "unavailable")
+                fetch_cfg.get("_outcome", "unavailable")
+                if cw_events is None
+                else (
+                    "success"
+                    if cw_events or getattr(cw_events, "messages", 0)
+                    else "empty"
+                )
             )
 
     if cw_events is not None:
         cloudwatch_raw_count = getattr(cw_events, "raw_count", len(cw_events))
-        if cfg.get("cache_to_local", True) and persist_cache and not dry_run:
+        if (
+            cw_events
+            and cfg.get("cache_to_local", True)
+            and persist_cache
+            and not dry_run
+        ):
             try:
                 _cache_events(cw_events, raw_path)
             except OSError as exc:
@@ -360,12 +367,22 @@ def load_telemetry_auto(
             bool(cfg.get("cache_to_local", True)),
         )
         prior_duplicates = 0
+        malformed_count = len(getattr(cw_events, "malformed", []))
         if not dry_run:
             try:
-                from reporting.history_store import processed_event_ids
+                from reporting.history_store import (
+                    processed_event_ids,
+                    rejected_event_ids,
+                )
 
                 ids = [str(event.get("event_id")) for event in cw_events]
-                seen = processed_event_ids("cloudwatch", ids)
+                rejects = getattr(cw_events, "rejected", [])
+                malformed = getattr(cw_events, "malformed", [])
+                known_rejects = rejected_event_ids(
+                    "cloudwatch",
+                    ids + [str(item[0]) for item in rejects if item[0]] + malformed,
+                )
+                seen = processed_event_ids("cloudwatch", ids) | known_rejects
                 fresh_events = [
                     event
                     for event in cw_events
@@ -377,9 +394,11 @@ def load_telemetry_auto(
                 cw_events = NormalizedCloudWatchBatch(
                     fresh_events,
                     raw_count=raw_count,
-                    rejected=getattr(cw_events, "rejected", []),
+                    rejected=[
+                        item for item in rejects if str(item[0]) not in known_rejects
+                    ],
                     messages=getattr(cw_events, "messages", 0),
-                    malformed=getattr(cw_events, "malformed", []),
+                    malformed=[item for item in malformed if item not in known_rejects],
                     max_time=getattr(cw_events, "max_time", None),
                 )
                 cw_events.normalization_skipped = normalization_skipped
@@ -395,13 +414,20 @@ def load_telemetry_auto(
             if e.get("event_id") not in accepted
         ]
         # Every source record ends up accepted, rejected (with why), or a known duplicate.
+        malformed = getattr(cw_events, "malformed", [])
         stats["cloudwatch_rejected"] = (
             getattr(cw_events, "rejected", []) + schema_rejected
         )
+        stats["cloudwatch_malformed_rejected"] = [
+            (
+                event_id,
+                getattr(cw_events, "max_time", None),
+                "malformed_cloudwatch_message",
+            )
+            for event_id in malformed
+        ]
         stats["cloudwatch_messages"] = getattr(cw_events, "messages", 0)
-        stats["cloudwatch_malformed_messages"] = len(
-            getattr(cw_events, "malformed", [])
-        )
+        stats["cloudwatch_malformed_messages"] = malformed_count
         stats["cloudwatch_malformed_ids"] = getattr(cw_events, "malformed", [])[:100]
         stats["cloudwatch_max_event_time"] = getattr(cw_events, "max_time", None)
         stats["duplicates_from_prior_runs"] = prior_duplicates

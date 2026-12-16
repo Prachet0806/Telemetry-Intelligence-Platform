@@ -85,8 +85,7 @@ class Env:
 
     def run(self, events):
         log = EventLog(self.log)
-        for e in events:
-            log.append(e)
+        log.append_many(events)
         kwargs = {"blueprint_dir": self.bp_dir} if self.bp_dir else {}
         return run_detection(self.log, self.db, **kwargs)
 

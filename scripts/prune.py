@@ -28,6 +28,9 @@ _AGENT_TABLES = {
     "agent_events_processed": "processed_at",
     "agent_rate_buckets": "bucket_start",
     "agent_read_buckets": "bucket_start",
+    "agent_bulk_call_buckets": "bucket_start",
+    "agent_bulk_record_buckets": "bucket_start",
+    "agent_verified_events": "event_time",
     "agent_baseline_audit": "run_at",
     "agent_executions": "first_seen",
 }
@@ -129,16 +132,52 @@ def main() -> int:
                 print(f"[RETENTION] pruned history older than {cutoff}")
             if "source_events" in tables:
                 c.execute("DELETE FROM source_events WHERE event_time < ?", (cutoff,))
+            if "source_rejects" in tables:
+                c.execute(
+                    "DELETE FROM source_rejects WHERE first_seen_at < ?", (cutoff,)
+                )
             if "narrative_events" in tables:
                 c.execute(
                     "DELETE FROM narrative_events WHERE generated_at < ?", (cutoff,)
                 )
             if not cfg.get("watermark_keep", True) and "watermark" in tables:
                 c.execute("DELETE FROM watermark")
+            if "alert_outbox" in tables:
+                sent_days = _days(cfg.get("sent_alert_days", 90), 90)
+                sent_cutoff = (
+                    datetime.now(timezone.utc) - timedelta(days=sent_days)
+                ).isoformat()
+                c.execute(
+                    "DELETE FROM alert_outbox WHERE status='sent' AND updated_at < ?",
+                    (sent_cutoff,),
+                )
+            if "agent_incidents" in tables:
+                c.execute(
+                    "DELETE FROM agent_incidents WHERE status IN ('resolved','false_positive') "
+                    "AND last_seen < ? AND NOT EXISTS (SELECT 1 FROM agent_incident_history h "
+                    "WHERE h.incident_id=agent_incidents.incident_id AND h.changed_at >= ?)",
+                    (cutoff, cutoff),
+                )
+                for table in ("agent_incident_history", "agent_incident_findings"):
+                    c.execute(
+                        f"DELETE FROM {table} WHERE incident_id NOT IN (SELECT incident_id FROM agent_incidents)"  # nosec B608
+                    )
             for table, column in _AGENT_TABLES.items():
                 if table in tables:
                     # SQL identifiers here are code constants; every value is a bound parameter.
                     c.execute(f"DELETE FROM {table} WHERE {column} < ?", (cutoff,))  # nosec B608
+            if "agent_log_checkpoints" in tables:
+                c.execute(
+                    "DELETE FROM agent_log_checkpoints WHERE checked_at < ?", (cutoff,)
+                )
+            if "agent_finding_evidence_counts" in tables:
+                c.execute(
+                    "DELETE FROM agent_finding_evidence_counts WHERE finding_id NOT IN (SELECT finding_id FROM agent_findings)"
+                )
+            if "agent_incident_findings" in tables and "agent_findings" in tables:
+                c.execute(
+                    "DELETE FROM agent_incident_findings WHERE finding_id NOT IN (SELECT finding_id FROM agent_findings)"
+                )
         conn.close()
     prune_agent_logs(
         Path(os.getenv("TIP_AGENT_EVENTS", str(DEFAULT_EVENTS_PATH))), cutoff[:10]

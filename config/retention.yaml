@@ -3,4 +3,5 @@ retention:
   raw_days: 90
   processed_days: 60
   history_days: 365
+  sent_alert_days: 90
   watermark_keep: true

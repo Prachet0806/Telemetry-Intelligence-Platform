@@ -27,6 +27,7 @@ from pathlib import Path
 from ingestion.agent_events import (
     DEFAULT_EVENTS_PATH,
     EventLog,
+    validate_evidence_config,
     load_agent_events,
     make_event,
 )
@@ -102,6 +103,7 @@ def span_events(doc: dict, agent_id: str | None = None) -> list[dict]:
                     int(sp.get("endTimeUnixNano") or sp["startTimeUnixNano"]),
                 )
                 status = (sp.get("status") or {}).get("code")
+                category = _category(all_attrs)
                 event = make_event(
                     "trace.span",
                     event_time=_iso(start),
@@ -116,8 +118,8 @@ def span_events(doc: dict, agent_id: str | None = None) -> list[dict]:
                         "parent_span_id": str(sp["parentSpanId"]).lower()
                         if sp.get("parentSpanId")
                         else None,
-                        "name": str(sp.get("name") or "span"),
-                        "category": _category(all_attrs),
+                        "name": category,
+                        "category": category,
                         "status": "error"
                         if status in (2, "STATUS_CODE_ERROR")
                         else "ok",
@@ -153,6 +155,7 @@ def import_file(
     path, log=DEFAULT_EVENTS_PATH, agent_id: str | None = None
 ) -> tuple[int, int]:
     """Append new spans to the log. Returns (added, already present)."""
+    validate_evidence_config()
     known = {e["event_id"] for e in load_agent_events(log)[0]}
     writer, added, skipped = EventLog(log), 0, 0
     for doc in read_otlp(path):

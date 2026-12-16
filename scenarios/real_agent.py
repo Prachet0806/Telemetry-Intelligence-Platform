@@ -27,6 +27,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 from detection.run import run_detection
+from ingestion.agent_events import EventLog
 from detection.store import read_findings
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -202,7 +203,7 @@ def detect(events: list[dict]) -> list[dict]:
     """Findings from a fresh detection run over just these events."""
     with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp:
         log, db = Path(tmp) / "events.jsonl", Path(tmp) / "det.db"
-        log.write_text("".join(json.dumps(e) + "\n" for e in events), encoding="utf-8")
+        EventLog(log).append_many(events)
         run_detection(log, db, alerts=False)
         return read_findings(db, limit=100000)
 

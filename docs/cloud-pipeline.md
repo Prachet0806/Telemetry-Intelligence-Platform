@@ -141,6 +141,8 @@ through it. Each run is an immutable directory, `runs/<run_id>/`:
 | `supervised_model.joblib` | Risk classifier, when the labels have enough variety |
 | `unsupervised_model.joblib` | Isolation Forest |
 
+The exposure point estimate and upper end of its sensitivity range obey the same severity cap.
+
 Schema-invalid events go to `data/processed/rejected_events.json`.
 
 **Executive narrative.** With `GOOGLE_API_KEY` set, Gemini writes it; otherwise a template

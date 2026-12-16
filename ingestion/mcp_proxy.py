@@ -33,6 +33,7 @@ agent's model-call and cloud-API spans (see ingestion/otel_import.py).
 from __future__ import annotations
 
 import argparse
+import ipaddress
 import json
 import os
 import subprocess
@@ -44,6 +45,10 @@ import urllib.request
 import uuid
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from typing import IO, Any, Callable
+from urllib.parse import urlsplit
+
+from common.env import is_development
+from detection.blueprints import load_tool_classes
 
 from ingestion.agent_events import (
     DEFAULT_EVENTS_PATH,
@@ -53,6 +58,7 @@ from ingestion.agent_events import (
     now_iso,
     parse_traceparent,
     sha256_json,
+    validate_evidence_config,
 )
 
 
@@ -82,6 +88,42 @@ def tool_fingerprint(tool: dict) -> str:
     )
 
 
+def _returned_records(result: Any) -> int | None:
+    """Recognize explicit record arrays without retaining their contents."""
+    if isinstance(result, list):
+        return len(result)
+    if not isinstance(result, dict):
+        return None
+    structured = result.get("structuredContent")
+    if isinstance(structured, dict):
+        structured = structured.get("records", structured.get("result"))
+    if isinstance(structured, list):
+        return len(structured)
+    content = result.get("content")
+    if (
+        isinstance(content, list)
+        and content
+        and all(
+            isinstance(part, dict)
+            and part.get("type") == "text"
+            and isinstance(part.get("text"), str)
+            for part in content
+        )
+    ):
+        try:
+            values = [json.loads(part["text"]) for part in content]
+        except ValueError:
+            return None
+        if len(values) == 1 and isinstance(values[0], list):
+            return len(values[0])
+    return None
+
+
+def _rpc_id(msg: dict) -> tuple[type, Any] | None:
+    rid = msg.get("id")
+    return (type(rid), rid) if type(rid) in (str, int, float) else None
+
+
 class Observer:
     """Turns JSON-RPC messages into agent events. Holds no stream handles."""
 
@@ -92,6 +134,10 @@ class Observer:
         agent_id: str,
         clock: Callable[[], str] = now_iso,
         host_session: str | None = None,
+        *,
+        pending_limit: int = 256,
+        timeout_seconds: float = 300,
+        tool_classes: dict | None = None,
     ):
         if not agent_id:
             raise ValueError(
@@ -109,8 +155,38 @@ class Observer:
         self.host_session = host_session
         self.server_name: str | None = None
         self.client_name: str | None = None  # self-reported by the client: untrusted
-        self._pending: dict[Any, dict] = {}  # request id -> call context
+        self._pending: dict[
+            tuple[type, Any] | None, dict
+        ] = {}  # request id -> call context
         self._lock = threading.Lock()
+        self.pending_limit = pending_limit
+        self.timeout_seconds = timeout_seconds
+        self.tool_classes = (
+            load_tool_classes() if tool_classes is None else tool_classes
+        )
+
+    def http_session(self) -> Observer:
+        return Observer(
+            self.log,
+            self.server_id,
+            self.agent_id,
+            self.clock,
+            pending_limit=self.pending_limit,
+            timeout_seconds=self.timeout_seconds,
+            tool_classes=self.tool_classes,
+        )
+
+    def expire(self) -> None:
+        cutoff = time.perf_counter() - self.timeout_seconds
+        with self._lock:
+            expired = [
+                self._pending.pop(rid)
+                for rid, call in list(self._pending.items())
+                if call["started"] <= cutoff
+            ]
+        for call in expired:
+            if call["method"] == "tools/call":
+                self._safe(self._record_call, call, None, "timeout")
 
     # -- helpers ---------------------------------------------------------------
     def _emit(
@@ -155,21 +231,23 @@ class Observer:
         return [m for m in msgs if isinstance(m, dict)]
 
     # -- client -> server ------------------------------------------------------
-    def client_line(self, line: bytes, traceparent: str | None = None) -> None:
+    def client_line(self, line: bytes, traceparent: str | None = None) -> dict:
         """``traceparent``: the HTTP header, when the transport has one; a message's own
         ``params._meta.traceparent`` takes precedence."""
+        self.expire()
+        registered = {}
         for msg in self._messages(line):
             method, params, rid = (
                 msg.get("method"),
                 msg.get("params") or {},
-                msg.get("id"),
+                _rpc_id(msg),
             )
             if not isinstance(params, dict):
                 params = {}
             if method == "initialize":
                 info = params.get("clientInfo") or {}
                 name = info.get("name") if isinstance(info, dict) else None
-                self.client_name = name if isinstance(name, str) else None
+                self.client_name = name[:256] if isinstance(name, str) else None
             if rid is None or method not in ("tools/list", "tools/call"):
                 continue
             meta: dict = (
@@ -177,34 +255,58 @@ class Observer:
             )
             trace = parse_traceparent(meta.get("traceparent") or traceparent)
             execution_id = (
-                meta.get("executionId")
+                (
+                    meta.get("executionId")
+                    if isinstance(meta.get("executionId"), str)
+                    else None
+                )
                 or (trace[0] if trace else None)
                 or self.session_id
             )
+            call = {
+                "method": method,
+                "tool_name": params["name"][:256]
+                if isinstance(params.get("name"), str)
+                else None,
+                "arguments": evidence_digest(params.get("arguments") or {}),
+                "execution_id": execution_id[:256],
+                "correlation": "session"
+                if execution_id == self.session_id
+                else "execution",
+                "trace": trace,
+                "event_time": self.clock(),
+                "started": time.perf_counter(),
+            }
             with self._lock:
-                self._pending[rid] = {
-                    "method": method,
-                    "tool_name": params.get("name"),
-                    "arguments": evidence_digest(params.get("arguments") or {}),
-                    "execution_id": str(execution_id),
-                    "correlation": "session"
-                    if execution_id == self.session_id
-                    else "execution",
-                    "trace": trace,
-                    "event_time": self.clock(),
-                    "started": time.perf_counter(),
-                }
+                dropped = self._pending.pop(rid, None)
+                if dropped is None and len(self._pending) < self.pending_limit:
+                    self._pending[rid] = registered[rid] = call
+                    continue
+            # Ambiguous IDs and capacity overflow are recorded without leaking pending state.
+            for lost in (dropped, call):
+                if lost is not None and lost["method"] == "tools/call":
+                    self._safe(self._record_call, lost, None, "unobserved")
+        return registered
 
     # -- server -> client ------------------------------------------------------
-    def server_line(self, line: bytes) -> None:
+    def server_line(self, line: bytes, registered: dict | None = None) -> None:
+        self.expire()
         for msg in self._messages(line):
             if "method" in msg:  # server-initiated request/notification, not a response
                 continue
             result = msg.get("result")
             if isinstance(result, dict) and isinstance(result.get("serverInfo"), dict):
-                self.server_name = result["serverInfo"].get("name")
+                name = result["serverInfo"].get("name")
+                self.server_name = name[:256] if isinstance(name, str) else None
+            rid = _rpc_id(msg)
             with self._lock:
-                call = self._pending.pop(msg.get("id"), None)
+                call = self._pending.get(rid)
+                if call is not None and (
+                    registered is None or registered.get(rid) is call
+                ):
+                    del self._pending[rid]
+                else:
+                    call = None
             if call is None:
                 continue
             if call["method"] == "tools/list":
@@ -231,12 +333,15 @@ class Observer:
             },
         )
 
-    def _record_call(self, call: dict, msg: dict | None) -> None:
+    def _record_call(
+        self, call: dict, msg: dict | None, missing_status: str = "no_response"
+    ) -> None:
         duration = None
         error_code = None
         result_hash = None
+        returned_records = None
         if msg is None:
-            status = "no_response"
+            status = missing_status
         elif "error" in msg:
             status = "rpc_error"
             err = msg.get("error")
@@ -249,6 +354,9 @@ class Observer:
                 else "success"
             )
             result_hash = evidence_digest(result)[0]
+            classes = self.tool_classes.get((self.server_id, call["tool_name"]), ())
+            if status == "success" and "bulk_sensitive_read" in classes:
+                returned_records = _returned_records(result)
         if msg is not None:
             duration = round((time.perf_counter() - call["started"]) * 1000, 2)
         self._emit(
@@ -271,6 +379,11 @@ class Observer:
                 "arguments_sha256": call["arguments"][0],
                 "result_sha256": result_hash,
                 "digest": call["arguments"][1],
+                **(
+                    {"returned_records": returned_records}
+                    if returned_records is not None
+                    else {}
+                ),
             },
         )
 
@@ -292,7 +405,19 @@ class Observer:
         """Drop pending requests from a line that could not be forwarded."""
         with self._lock:
             for msg in self._messages(line):
-                self._pending.pop(msg.get("id"), None)
+                self._pending.pop(_rpc_id(msg), None)
+
+    def finish(self, registered: dict, status: str) -> None:
+        """Close only contexts owned by this HTTP request."""
+        with self._lock:
+            remaining = [
+                self._pending.pop(rid)
+                for rid, call in registered.items()
+                if self._pending.get(rid) is call
+            ]
+        for call in remaining:
+            if call["method"] == "tools/call":
+                self._safe(self._record_call, call, None, status)
 
     def close(self) -> None:
         """Record calls the server never answered (crash, kill, client hang-up)."""
@@ -302,17 +427,26 @@ class Observer:
             if call["method"] == "tools/call":
                 self._safe(self._record_call, call, None)
 
-    def _safe(self, fn, *args) -> None:
+    def _safe(self, fn, *args) -> Any:
         try:
-            fn(*args)
+            return fn(*args)
         except Exception as exc:  # observation must never break the relay
             print(
-                f"[tip-mcp-proxy] observe error: {type(exc).__name__}: {exc}",
+                f"[tip-mcp-proxy] observe error: {type(exc).__name__}",
                 file=sys.stderr,
             )
+            return None
 
 
 DEFAULT_MAX_MESSAGE_BYTES = 16 * 1024 * 1024
+MAX_MESSAGE_BYTES = 64 * 1024 * 1024
+
+
+def _check_message_limit(limit: int) -> None:
+    if not 1 <= limit <= MAX_MESSAGE_BYTES:
+        raise ValueError(
+            f"Message size limit must be between 1 and {MAX_MESSAGE_BYTES} bytes"
+        )
 
 
 def _pump(
@@ -331,10 +465,14 @@ def _pump(
     A line longer than ``max_bytes`` is still relayed byte for byte, in bounded chunks, so
     memory stays flat and the protocol stream is never corrupted; it is just not observed.
     """
-    read = (lambda: src.readline(max_bytes + 1)) if max_bytes else src.readline
+    if max_bytes is not None:
+        _check_message_limit(max_bytes)
+    read = (
+        (lambda: src.readline(max_bytes + 1)) if max_bytes is not None else src.readline
+    )
     try:
         for line in iter(read, b""):
-            if max_bytes and len(line) > max_bytes and not line.endswith(b"\n"):
+            if max_bytes is not None and len(line) > max_bytes:
                 size, chunk = 0, line
                 try:
                     while chunk:
@@ -371,6 +509,7 @@ def run_proxy(
     stdout: IO[bytes],
     max_bytes: int = DEFAULT_MAX_MESSAGE_BYTES,
 ) -> int:
+    _check_message_limit(max_bytes)
     child = subprocess.Popen(
         cmd, stdin=subprocess.PIPE, stdout=subprocess.PIPE, bufsize=0
     )
@@ -397,6 +536,14 @@ def run_proxy(
         daemon=True,
     )
     upstream.start()
+    stop = threading.Event()
+
+    def expire_pending():
+        while not stop.wait(1):
+            observer.expire()
+
+    sweeper = threading.Thread(target=expire_pending, daemon=True)
+    sweeper.start()
     _pump(
         child.stdout,
         stdout,
@@ -406,6 +553,8 @@ def run_proxy(
         on_oversize=lambda n: observer._safe(observer.oversize, "server", n, max_bytes),
     )
     code = child.wait()
+    stop.set()
+    sweeper.join()
     observer.close()
     return code
 
@@ -444,109 +593,291 @@ class _NoRedirect(urllib.request.HTTPRedirectHandler):
 _opener = urllib.request.build_opener(_NoRedirect)
 
 
+class _HTTPSessions:
+    def __init__(self, root: Observer):
+        self.root = root
+        self.items: dict[str, tuple[Observer, float]] = {}
+        self.lock = threading.Lock()
+
+    def get(self, token: str) -> Observer | None:
+        with self.lock:
+            item = self.items.get(token)
+            if item is None:
+                return None
+            observer, _ = item
+            self.items[token] = (observer, time.monotonic())
+            return observer
+
+    def register(self, token: str, observer: Observer) -> bool:
+        with self.lock:
+            if token in self.items or len(self.items) >= 128:
+                return False
+            self.items[token] = (observer, time.monotonic())
+            return True
+
+    def remove(self, token: str) -> None:
+        with self.lock:
+            item = self.items.pop(token, None)
+        if item:
+            item[0].close()
+
+    def sweep(self) -> None:
+        cutoff = time.monotonic() - 3600
+        with self.lock:
+            expired = [
+                self.items.pop(token)[0]
+                for token, (_, used) in list(self.items.items())
+                if used <= cutoff
+            ]
+            active = [observer for observer, _ in self.items.values()]
+        for observer in expired:
+            observer.close()
+        for observer in active:
+            observer.expire()
+
+    def close(self) -> None:
+        with self.lock:
+            items, self.items = self.items, {}
+        for observer, _ in items.values():
+            observer.close()
+
+
+def _session_token(value: str) -> bool:
+    return 0 < len(value) <= 256 and all(33 <= ord(c) <= 126 for c in value)
+
+
 def http_handler(
-    upstream: str, observer: Observer, max_bytes: int = DEFAULT_MAX_MESSAGE_BYTES
+    upstream: str,
+    observer: Observer,
+    max_bytes: int = DEFAULT_MAX_MESSAGE_BYTES,
+    *,
+    sessions: _HTTPSessions | None = None,
 ):
-    """A request handler that relays to ``upstream`` and feeds ``observer``."""
+    """Relay Streamable HTTP with independent observation state per MCP session."""
+    _check_message_limit(max_bytes)
+    registry = sessions if sessions is not None else _HTTPSessions(observer)
 
     class Handler(BaseHTTPRequestHandler):
-        protocol_version = (
-            "HTTP/1.0"  # one response per connection: SSE streams end at close
-        )
+        protocol_version = "HTTP/1.0"
+        timeout = 15
 
-        def log_message(self, *args):  # keep stdout/stderr free of per-request noise
+        def log_message(self, *args):
             pass
 
         def _relay(self, method: str) -> None:
+            if self.headers.get_all("Origin"):
+                self.send_error(
+                    403, "Browser-origin requests require an authenticated gateway"
+                )
+                return
+            tokens = self.headers.get_all("Mcp-Session-Id", [])
+            if len(tokens) > 1 or (tokens and not _session_token(tokens[0])):
+                self.send_error(400, "Invalid MCP session ID")
+                return
+            token = tokens[0] if tokens else None
+            session = registry.get(token) if token else registry.root.http_session()
+            if session is None:
+                self.send_error(404, "Unknown MCP session; initialize a new session")
+                return
+            if self.headers.get_all("Transfer-Encoding"):
+                self.send_error(
+                    501, "Transfer-Encoding is unsupported; use Content-Length"
+                )
+                return
             body = None
+            registered: dict = {}
+            initialize = False
             if method == "POST":
-                length = int(self.headers.get("Content-Length") or 0)
+                lengths = self.headers.get_all("Content-Length", [])
+                if not lengths:
+                    self.send_error(411, "Content-Length is required")
+                    return
                 if (
-                    length > max_bytes
-                ):  # a request body must be read whole to forward it: refuse, don't buffer
-                    observer._safe(observer.oversize, "client", length, max_bytes)
-                    self.send_error(
-                        413,
-                        f"MCP message of {length} bytes exceeds the proxy limit of {max_bytes}",
-                    )
+                    len(lengths) != 1
+                    or not lengths[0].isascii()
+                    or not lengths[0].isdigit()
+                    or len(lengths[0]) > 19
+                ):
+                    self.send_error(400, "Invalid Content-Length")
+                    return
+                length = int(lengths[0])
+                if length > max_bytes:
+                    session._safe(session.oversize, "client", length, max_bytes)
+                    self.send_error(413, "MCP request exceeded the proxy limit")
                     return
                 body = self.rfile.read(length)
-                observer._safe(
-                    observer.client_line, body, self.headers.get("traceparent")
+                if len(body) != length:
+                    self.send_error(400, "Incomplete MCP request")
+                    return
+                initialize = any(
+                    msg.get("method") == "initialize" for msg in session._messages(body)
                 )
-            req = urllib.request.Request(
-                upstream,
-                data=body,
-                method=method,
-                headers={
-                    h: self.headers[h] for h in _FORWARD_REQUEST if self.headers.get(h)
-                },
-            )
+                if initialize and token:
+                    self.send_error(400, "Initialize requires a new MCP session")
+                    return
+                registered = (
+                    session._safe(
+                        session.client_line, body, self.headers.get("traceparent")
+                    )
+                    or {}
+                )
+            keep_pending = False
+            status = "no_response"
             try:
-                resp = _opener.open(req, timeout=300)
-            except (
-                urllib.error.HTTPError
-            ) as err:  # 4xx/5xx and unfollowed 3xx are relayed as they are
-                resp = err
-            except OSError as exc:
-                self.send_error(502, f"upstream unreachable: {type(exc).__name__}")
-                return
-            with resp:
-                self.send_response(resp.status)
-                for name, value in resp.headers.items():
-                    if name.lower() not in _HOP_BY_HOP:
-                        self.send_header(name, value)
-                self.end_headers()
-                if (resp.headers.get("Content-Type") or "").startswith(
-                    "text/event-stream"
-                ):
-                    self._stream_events(resp)
-                else:
-                    payload = resp.read(max_bytes + 1)
-                    self.wfile.write(payload)
-                    if len(payload) <= max_bytes:
-                        observer._safe(observer.server_line, payload)
-                    else:  # relay the rest in chunks, unparsed
-                        size = len(payload)
-                        for chunk in iter(lambda: resp.read(65536), b""):
-                            self.wfile.write(chunk)
-                            size += len(chunk)
-                        observer._safe(observer.oversize, "server", size, max_bytes)
+                req = urllib.request.Request(
+                    upstream,
+                    data=body,
+                    method=method,
+                    headers={
+                        h: self.headers[h]
+                        for h in _FORWARD_REQUEST
+                        if self.headers.get(h)
+                    },
+                )
+                try:
+                    resp = _opener.open(req, timeout=session.timeout_seconds)
+                except urllib.error.HTTPError as err:
+                    resp = err
+                except OSError as exc:
+                    self.send_error(502, f"upstream unreachable: {type(exc).__name__}")
+                    return
+                with resp:
+                    new_token = resp.headers.get("Mcp-Session-Id")
+                    if initialize and 200 <= resp.status < 300 and new_token:
+                        if not _session_token(new_token) or not registry.register(
+                            new_token, session
+                        ):
+                            self.send_error(503, "Cannot register upstream MCP session")
+                            return
+                    if method == "DELETE" and token and 200 <= resp.status < 300:
+                        registry.remove(token)
+                    self.send_response(resp.status)
+                    for name, value in resp.headers.items():
+                        if name.lower() not in _HOP_BY_HOP:
+                            self.send_header(name, value)
+                    self.end_headers()
+                    if (
+                        (resp.headers.get("Content-Type") or "")
+                        .lower()
+                        .startswith("text/event-stream")
+                    ):
+                        oversized = self._stream_events(
+                            resp, session, registered if method == "POST" else None
+                        )
+                        if oversized:
+                            status = "unobserved"
+                    else:
+                        payload = resp.read(max_bytes + 1)
+                        if len(payload) <= max_bytes:
+                            session._safe(
+                                session.server_line,
+                                payload,
+                                registered if method == "POST" else None,
+                            )
+                            self.wfile.write(payload)
+                        else:
+                            status = "unobserved"
+                            size = len(payload)
+                            self.wfile.write(payload)
+                            for chunk in iter(lambda: resp.read(65536), b""):
+                                self.wfile.write(chunk)
+                                size += len(chunk)
+                            session._safe(session.oversize, "server", size, max_bytes)
+                    keep_pending = bool(token and resp.status == 202)
+            finally:
+                if not keep_pending:
+                    session.finish(registered, status)
 
-        def _stream_events(self, resp) -> None:
-            """Relay each SSE line as it arrives; observe each event's data when it completes."""
+        def _stream_events(
+            self, resp, session: Observer, registered: dict | None
+        ) -> bool:
+            """Relay bounded chunks, observing only complete SSE events within the limit."""
             data: list[bytes] = []
             size = 0
-            for line in iter(resp.readline, b""):
-                try:
-                    self.wfile.write(line)
-                    self.wfile.flush()
-                except OSError:
-                    break  # client went away
+            oversized = continuation = False
+            for line in iter(lambda: resp.readline(max_bytes + 1), b""):
+                self.wfile.write(line)
+                self.wfile.flush()
                 stripped = line.rstrip(b"\r\n")
-                if stripped.startswith(b"data:"):
-                    size += len(stripped)
+                if continuation or len(line) > max_bytes:
+                    size = max(max_bytes + 1, size + len(line))
+                    data.clear()
+                elif stripped.startswith(b"data:"):
+                    size += len(line)
                     if size <= max_bytes:
                         data.append(stripped[5:].lstrip(b" "))
-                    elif data:  # stop holding an oversize event; keep relaying it
-                        data = []
+                    else:
+                        data.clear()
                 elif not stripped:
                     if size > max_bytes:
-                        observer._safe(observer.oversize, "server", size, max_bytes)
+                        session._safe(session.oversize, "server", size, max_bytes)
+                        oversized = True
                     elif data:
-                        observer._safe(observer.server_line, b"\n".join(data))
+                        session._safe(session.server_line, b"\n".join(data), registered)
                     data, size = [], 0
+                continuation = len(line) == max_bytes + 1 and not line.endswith(b"\n")
+            if size > max_bytes:
+                session._safe(session.oversize, "server", size, max_bytes)
+                oversized = True
+            return oversized
 
         def do_POST(self):
             self._relay("POST")
 
-        def do_GET(self):  # server-initiated message stream
+        def do_GET(self):
             self._relay("GET")
 
-        def do_DELETE(self):  # session end
+        def do_DELETE(self):
             self._relay("DELETE")
 
     return Handler
+
+
+def _loopback(host: str | None) -> bool:
+    if host == "localhost":
+        return True
+    try:
+        return host is not None and ipaddress.ip_address(host).is_loopback
+    except ValueError:
+        return False
+
+
+class _BoundedHTTPServer(ThreadingHTTPServer):
+    def __init__(self, address, handler, sessions: _HTTPSessions):
+        self.sessions = sessions
+        self.slots = threading.BoundedSemaphore(32)
+        super().__init__(address, handler)
+
+    def process_request(self, request, client_address):
+        if not self.slots.acquire(blocking=False):
+            request.settimeout(1)
+            try:
+                request.sendall(
+                    b"HTTP/1.0 503 Service Unavailable\r\nContent-Length: 0\r\n\r\n"
+                )
+            except OSError:
+                pass
+            finally:
+                self.shutdown_request(request)
+            return
+        try:
+            super().process_request(request, client_address)
+        except BaseException:
+            self.slots.release()
+            raise
+
+    def process_request_thread(self, request, client_address):
+        try:
+            super().process_request_thread(request, client_address)
+        finally:
+            self.slots.release()
+
+    def service_actions(self):
+        self.sessions.sweep()
+
+    def server_close(self):
+        super().server_close()
+        self.sessions.close()
 
 
 def serve_http(
@@ -556,9 +887,31 @@ def serve_http(
     port: int = 8765,
     max_bytes: int = DEFAULT_MAX_MESSAGE_BYTES,
 ) -> ThreadingHTTPServer:
-    """Start relaying; the caller runs ``serve_forever()`` (or a thread) and ``shutdown()``."""
-    return ThreadingHTTPServer(
-        (host, port), http_handler(upstream, observer, max_bytes)
+    """Bind a local relay. A remote deployment terminates authentication at a gateway."""
+    _check_message_limit(max_bytes)
+    if host not in {"127.0.0.1", "localhost"}:
+        raise ValueError(
+            "The HTTP proxy must bind to loopback; use an authenticated local gateway"
+        )
+    url = urlsplit(upstream)
+    schemes = (
+        {"http", "https"} if is_development() or _loopback(url.hostname) else {"https"}
+    )
+    if (
+        url.scheme not in schemes
+        or not url.hostname
+        or url.username is not None
+        or url.fragment
+        or url.port == 0
+    ):
+        raise ValueError(
+            "Invalid HTTP upstream URL; production remote upstreams require HTTPS"
+        )
+    sessions = _HTTPSessions(observer)
+    return _BoundedHTTPServer(
+        ("127.0.0.1", port),
+        http_handler(upstream, observer, max_bytes, sessions=sessions),
+        sessions,
     )
 
 
@@ -596,7 +949,7 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument(
         "--max-message-bytes",
         type=int,
-        default=int(os.getenv("TIP_MAX_MESSAGE_BYTES", DEFAULT_MAX_MESSAGE_BYTES)),
+        default=os.getenv("TIP_MAX_MESSAGE_BYTES", str(DEFAULT_MAX_MESSAGE_BYTES)),
         help="Larger messages are relayed unchanged but not parsed (default 16 MiB)",
     )
     args = p.parse_args(own)
@@ -611,6 +964,11 @@ def main(argv: list[str] | None = None) -> int:
         p.error(
             "--agent-id (or TIP_AGENT_ID) is required; the client's self-reported name is not trusted"
         )
+    try:
+        _check_message_limit(args.max_message_bytes)
+        validate_evidence_config()
+    except ValueError as exc:
+        p.error(str(exc))
     observer = Observer(
         EventLog(args.log),
         server_id=args.server_id,
@@ -622,13 +980,16 @@ def main(argv: list[str] | None = None) -> int:
             cmd, observer, sys.stdin.buffer, sys.stdout.buffer, args.max_message_bytes
         )
     host, _, port = args.listen.rpartition(":")
-    server = serve_http(
-        args.http_upstream,
-        observer,
-        host or "127.0.0.1",
-        int(port),
-        args.max_message_bytes,
-    )
+    try:
+        server = serve_http(
+            args.http_upstream,
+            observer,
+            host or "127.0.0.1",
+            int(port),
+            args.max_message_bytes,
+        )
+    except (ValueError, OSError) as exc:
+        p.error(str(exc))
     print(f"[tip-mcp-proxy] {args.listen} -> {args.http_upstream}", file=sys.stderr)
     try:
         server.serve_forever()

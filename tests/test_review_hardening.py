@@ -47,7 +47,7 @@ def test_oversize_line_is_relayed_unchanged_and_the_stream_stays_in_sync(tmp_pat
     assert out.getvalue() == big + small  # byte for byte
     assert sizes == [len(big)]
     assert list(obs._pending) == [
-        2
+        (int, 2)
     ]  # the message after the oversize one is still observed
 
 

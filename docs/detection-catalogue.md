@@ -15,7 +15,7 @@ Measured results: [eval-results.md](eval-results.md).
 | AGT-005 | Sensitive read followed by external write | deterministic | high | A successful `sensitive_read`, then a **successful** `external_write`: in the same execution (high confidence), or in another execution of the same session within `correlation.window_minutes` (medium: a task split to evade correlation). A failed write is a separate medium "attempted" finding. Session-level correlation (no task context from the client) lowers confidence and says so |
 | AGT-006 | Unusual call volume | behavioral | medium | Calls in an hour ≥ `min_calls` and above mean + z·max(sd, √(mean·calls per execution), 1) of the agent's past buckets at the same hour and day type, after `warmup_buckets` such buckets |
 | AGT-007 | Never-seen tool sequence | behavioral | low | An execution contains a tool transition the agent never made before, after `warmup_executions` |
-| AGT-008 | Unusual volume of sensitive records read | behavioral | medium | Distinct sensitive records read in an hour (tool + argument hash, successful reads) ≥ `min_records` and above mean + z·max(sd, √mean, 1) of the same-hour baseline, even when every tool used is approved |
+| AGT-008 | Unusual volume of sensitive records read | behavioral | medium | Successful point reads (deduplicated by tool and argument digest), or returned-record counts from classified bulk tools ≥ `min_records` and above mean + z·max(sd, √mean, 1) of the same-hour baseline, even when every tool used is approved |
 
 ## Threats covered
 
@@ -84,3 +84,11 @@ check them against the latest releases before quoting externally.
   is first seen is caught only if that tool is pinned.
 - A resolved incident reopens when one of its findings recurs; a false positive
   stays closed even if the same behaviour returns.
+
+Bulk result counts measure rows returned, including repeated rows across calls. The incident confidence is the lowest confidence among findings at its current severity. A bulk
+response with unknown cardinality contributes to a separate bulk-call baseline. The defaults
+require at least 25 measured bulk rows or 10 unmeasured bulk calls in a bucket.
+The proxy recognizes direct arrays, structured result arrays and the demo's
+single JSON-encoded text array. Tool classifications accept `sensitive_read`,
+`bulk_sensitive_read` (with `sensitive_read`), and `external_write`. For other
+upstreams, check configured names against the deployed server's `tools/list`.

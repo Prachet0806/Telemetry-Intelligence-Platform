@@ -2,7 +2,7 @@
 
 import os
 import sys
-from datetime import datetime, timezone
+from datetime import datetime, time, timedelta, timezone
 from pathlib import Path
 
 import altair as alt
@@ -15,9 +15,20 @@ if str(PROJECT_ROOT) not in sys.path:
 
 from dashboard.auth import require_page
 from detection.blueprints import load_blueprints, version_at
-from detection.incidents import TRANSITIONS, incident_detail, list_incidents, set_status
-from detection.store import read_findings
-from ingestion.agent_events import DEFAULT_EVENTS_PATH, load_agent_events
+from detection.incidents import (
+    TRANSITIONS,
+    incident_detail,
+    list_incidents,
+    open_incidents_by_agent,
+    set_status,
+)
+from detection.store import (
+    event_page,
+    evidence_events,
+    integrity_incidents,
+    read_findings,
+)
+from ingestion.agent_events import DEFAULT_EVENTS_PATH
 
 require_page(st, "Agent Activity")
 st.title("Agent Security")
@@ -29,18 +40,38 @@ st.caption(
 )
 if st.button("Refresh"):
     st.rerun()
+integrity = integrity_incidents(log_path)
+if integrity:
+    with st.expander("Log integrity incidents"):
+        st.dataframe(integrity, hide_index=True)
 
-events, rejected = load_agent_events(log_path)
-if rejected:
-    st.warning(f"{len(rejected)} malformed line(s) in the event log were rejected.")
-by_id = {e["event_id"]: e for e in events}
-calls = [e for e in events if e["event_type"] == "agent.tool.invoked"]
+today = datetime.now(timezone.utc).date()
+left, middle, right = st.columns(3)
+days = left.date_input("Activity dates (UTC)", (today - timedelta(days=7), today))
+agent_filter = middle.text_input("Filter by agent ID").strip() or None
+page = int(right.number_input("Activity page", min_value=1, step=1))
+if len(days) != 2:
+    st.stop()
+start = datetime.combine(days[0], time.min, tzinfo=timezone.utc).isoformat(
+    timespec="microseconds"
+)
+end = datetime.combine(
+    days[1] + timedelta(days=1), time.min, tzinfo=timezone.utc
+).isoformat(timespec="microseconds")
+calls = event_page(
+    log_path,
+    start=start,
+    end=end,
+    agent=agent_filter,
+    event_type="agent.tool.invoked",
+    page=page - 1,
+)
 if not calls:
     st.info(
-        "No tool calls recorded yet. Run `python demo/run_demo.py` for a demo, "
-        "or put an agent behind the proxy."
+        "No verified tool calls on this page. Change the activity filters or run detection to index new events."
     )
-    st.stop()
+    if not agent_filter and not open_incidents_by_agent():
+        st.stop()
 
 df = pd.DataFrame(
     {
@@ -63,14 +94,7 @@ except ValueError as exc:
     st.warning(f"Blueprints could not be loaded: {exc}")
     blueprints = {}
 now = datetime.now(timezone.utc)
-open_by_agent = pd.Series(
-    [
-        i["agent_id"]
-        for i in list_incidents()
-        if i["status"] in ("open", "investigating")
-    ],
-    dtype=object,
-).value_counts()
+open_by_agent = open_incidents_by_agent()
 overview = (
     df.groupby("agent")
     .agg(
@@ -90,16 +114,20 @@ overview["blueprint"] = [
     )
     for a in overview["agent"]
 ]
-st.subheader("Agents")
+st.subheader("Agents on this activity page")
 st.dataframe(
     overview.sort_values(["open incidents", "calls"], ascending=False),
     use_container_width=True,
     hide_index=True,
 )
 
-agent = st.selectbox("Agent", sorted(df["agent"].unique()))
+agents = (
+    {agent_filter} if agent_filter else set(df["agent"].unique()) | open_by_agent.keys()
+)
+agent = st.selectbox("Agent", sorted(agents))
 view = df[df["agent"] == agent]
-incidents = list_incidents(agent_id=agent)
+incident_page = int(st.number_input("Incident page", min_value=1, step=1))
+incidents = list_incidents(agent_id=agent, page=incident_page - 1, size=100)
 findings = read_findings(
     agent_id=agent
 )  # filtered in SQL so busy agents cannot crowd this one out
@@ -107,9 +135,7 @@ findings = read_findings(
 c1, c2, c3, c4 = st.columns(4)
 c1.metric("Tool calls", len(view))
 c2.metric("Executions", view["execution"].nunique())
-c3.metric(
-    "Open incidents", sum(i["status"] in ("open", "investigating") for i in incidents)
-)
+c3.metric("Open incidents", open_by_agent.get(agent, 0))
 c4.metric("Findings", len(findings))
 
 # -- incidents and evidence chain -----------------------------------------------------
@@ -134,9 +160,12 @@ else:
         ),
     )
     detail = incident_detail(chosen)
+    if detail is None:
+        st.warning("This incident is no longer available. Refresh the activity page.")
+        st.stop()
     st.markdown(
         f"**{detail['title']}** — severity **{detail['severity']}**, status **{detail['status']}**, "
-        f"activity {detail['first_seen'][:19]} → {detail['last_seen'][:19]} UTC"
+        f"confidence **{detail['confidence']}**, activity {detail['first_seen'][:19]} → {detail['last_seen'][:19]} UTC"
     )
 
     st.markdown(
@@ -154,9 +183,16 @@ else:
         ):
             st.write(f"{f['reason']} · {bp} · confidence {f['confidence']}")
             st.caption(f"First response: {f['response']}")
+            events_by_id = {
+                event["event_id"]: event
+                for event in evidence_events(log_path, f["evidence_event_ids"])
+            }
+            count = f.get("total_evidence_count")
+            if count is not None:
+                st.caption(f"Latest evaluation included {count} evidence events.")
             rows, missing = [], 0
             for eid in f["evidence_event_ids"]:
-                e = by_id.get(eid)
+                e = events_by_id.get(eid)
                 if e is None:
                     missing += 1
                 elif e["event_type"] == "mcp.tools.listed":
@@ -280,6 +316,9 @@ if traced:
         "`python -m ingestion.otel_import` (model calls, cloud API calls)."
     )
     tid = st.selectbox("Trace", traced)
+    events = event_page(
+        log_path, start=start, end=end, agent=agent, event_type="trace.span"
+    )
     rows = [
         {
             "time": e["event_time"][:23],
@@ -289,7 +328,7 @@ if traced:
             "status": e["outcome"]["status"],
         }
         for e in calls
-        if e["execution"].get("trace_id") == tid
+        if e["actor"]["id"] == agent and e["execution"].get("trace_id") == tid
     ]
     rows += [
         {
@@ -314,9 +353,11 @@ if traced:
         hide_index=True,
     )
 
-listings = [e for e in events if e["event_type"] == "mcp.tools.listed"]
+listings = event_page(
+    log_path, start=start, end=end, agent=agent, event_type="mcp.tools.listed"
+)
 if listings:
-    st.subheader("Tool catalogue (latest listing per server)")
+    st.subheader("Tool catalogue in the selected interval")
     latest = {}
     for e in sorted(listings, key=lambda e: e["event_time"]):
         latest[e["resource"]["server_id"]] = e

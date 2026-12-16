@@ -95,4 +95,4 @@ def select_best_model(X, y, cv: int = 3, time_values=None) -> tuple[str, Any, di
             "No candidate produced valid chronological cross-validation scores"
         )
     best = max(scores, key=lambda k: scores[k])
-    return best, cands[best], scores
+    return best, cands[best].fit(Xa, ya), scores

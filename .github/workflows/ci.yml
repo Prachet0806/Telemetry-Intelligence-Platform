@@ -7,6 +7,8 @@ on:
 
 jobs:
   test:
+    env:
+      APP_ENV: development
     runs-on: ubuntu-latest
     services:
       postgres:  # the PostgreSQL profile is tested on every push (tests/test_postgres.py)
@@ -40,7 +42,7 @@ jobs:
 
       - name: Lint and format
         run: |
-          ruff check --select F,E9 .
+          ruff check --select F,E9,W6 .
           ruff format --check .
 
       - name: Type check (agent-security modules)
@@ -61,9 +63,16 @@ jobs:
       - name: Test suite (with agent-pipeline coverage)
         run: >-
           pytest -q --cov=ingestion --cov=detection --cov=common
-          --cov-report=term-missing:skip-covered --cov-fail-under=85
+          --cov=api --cov=reporting --cov=ml --cov=dashboard
+          --cov-report=term-missing:skip-covered
         env:
           TIP_TEST_DB_URL: postgresql://tip:tip@localhost:5432/tip
+
+      - name: Agent-pipeline coverage gate
+        run: coverage report --include="ingestion/*,detection/*,common/*" --fail-under=85
+
+      - name: API, reporting, and ML coverage gate
+        run: coverage report --include="api/*,reporting/*,ml/*" --fail-under=73
 
       - name: Agent detection evaluation (regression gate)
         run: |
@@ -88,3 +97,14 @@ jobs:
 
       - name: Docker build
         run: docker build -t decision-intelligence:ci .
+
+  windows-agent:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+          cache: pip
+      - run: python -m pip install -r requirements-dev.txt
+      - run: python -m pytest -q tests/test_mcp_proxy.py tests/test_review_hardening.py tests/test_detection.py tests/test_incidents.py tests/test_audit_remediation.py

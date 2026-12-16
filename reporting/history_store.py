@@ -190,7 +190,16 @@ def set_watermark(source: str, last_event_time: str, db_path=None) -> None:
 
 
 def processed_event_ids(source: str, event_ids: list[str], db_path=None) -> set[str]:
-    """Return known source IDs in bounded SQL batches."""
+    """Return known accepted source IDs in bounded SQL batches."""
+    return _source_ids(source, event_ids, "source_events", db_path)
+
+
+def rejected_event_ids(source: str, event_ids: list[str], db_path=None) -> set[str]:
+    """Return IDs already recorded as rejected."""
+    return _source_ids(source, event_ids, "source_rejects", db_path)
+
+
+def _source_ids(source: str, event_ids: list[str], table: str, db_path) -> set[str]:
     if not event_ids:
         return set()
     found: set[str] = set()
@@ -203,7 +212,7 @@ def processed_event_ids(source: str, event_ids: list[str], db_path=None) -> set[
             marks = ",".join("?" for _ in batch)
             rows = c.execute(
                 # SQL identifiers here are code constants; every value is a bound parameter.
-                f"SELECT event_id FROM source_events WHERE source=? AND event_id IN ({marks})",  # nosec B608
+                f"SELECT event_id FROM {table} WHERE source=? AND event_id IN ({marks})",  # nosec B608
                 [source, *batch],
             ).fetchall()
             found.update(row[0] for row in rows)

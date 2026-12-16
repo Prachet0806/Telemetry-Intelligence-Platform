@@ -50,6 +50,16 @@ class Finding:
     last_seen: str
     blueprint_version: str | None = None
 
+    excluded_event_ids: frozenset[str] | None = None
+
+    @property
+    def all_evidence_ids(self) -> frozenset[str]:
+        return self.excluded_event_ids or frozenset(self.evidence_event_ids)
+
+    @property
+    def total_evidence_count(self) -> int:
+        return len(self.all_evidence_ids)
+
     @property
     def finding_id(self) -> str:
         return hashlib.sha256(f"{self.rule_id}|{self.key}".encode()).hexdigest()[:24]
@@ -92,6 +102,7 @@ def _finding(
     evs,
     bp: BlueprintVersion | None = None,
 ):
+    ids = list(dict.fromkeys(e["event_id"] for e in evs))
     return Finding(
         rule_id=rule,
         rule_version=version,
@@ -101,7 +112,8 @@ def _finding(
         agent_id=evs[0]["actor"]["id"],
         key=key,
         reason=reason,
-        evidence_event_ids=[e["event_id"] for e in evs][:MAX_EVIDENCE],
+        evidence_event_ids=ids[:MAX_EVIDENCE],
+        excluded_event_ids=frozenset(ids),
         execution_ids=sorted({e["execution"]["execution_id"] for e in evs}),
         first_seen=min(e["event_time"] for e in evs),
         last_seen=max(e["event_time"] for e in evs),
@@ -503,7 +515,7 @@ def _seasonal_spike(
         for b, v in ctx.store.bucket_history(metric, agent, bucket)
         if time_slot(b) == slot
     ]
-    if len(history) < warmup:
+    if len(history) < max(1, warmup):
         return None
     total = ctx.store.bucket_value(metric, agent, bucket) + current
     mu, sd = mean(history), pstdev(history)
@@ -511,8 +523,11 @@ def _seasonal_spike(
     if total < minimum or total <= limit:
         return None
     day = "weekend" if slot[1] else "weekday"
+    units = {"bulk_records": "returned records", "bulk_calls": "bulk calls"}.get(
+        metric, metric
+    )
     return (
-        f"{total} {metric} in the bucket from {bucket}; usual for {day} {slot[0]:02d}:00 UTC: "
+        f"{total} {units} in the bucket from {bucket}; usual for {day} {slot[0]:02d}:00 UTC: "
         f"mean {mu:.1f}, sd {sd:.1f} over {len(history)} buckets (threshold {limit:.1f})"
     )
 
@@ -555,46 +570,74 @@ def call_rate_deviation(events, ctx: Context) -> list[Finding]:
     return out
 
 
+@dataclass
+class SensitiveReads:
+    events: list[dict] = field(default_factory=list)
+    point_reads: set[tuple] = field(default_factory=set)
+    returned_records: int = 0
+
+    @property
+    def volume(self) -> int:
+        return self.returned_records + len(self.point_reads)
+
+
 def sensitive_reads(events, tool_classes: dict, minutes: int) -> dict:
-    """(agent, bucket) -> {distinct record: first event}: successful sensitive reads, keyed by
-    tool and argument hash, so re-reading one record counts once."""
-    out: dict = defaultdict(dict)
+    """Keep point-read, bulk-record, and unmeasured bulk-call baselines independent."""
+    out: dict = defaultdict(SensitiveReads)
     for e in invoked(events):
-        if e["outcome"]["status"] == "success" and "sensitive_read" in tool_classes.get(
-            tool_of(e), ()
-        ):
-            record = (*tool_of(e), e["evidence"]["arguments_sha256"])
-            out[(e["actor"]["id"], bucket_start(when(e), minutes))].setdefault(
-                record, e
-            )
+        classes = tool_classes.get(tool_of(e), ())
+        if e["outcome"]["status"] != "success" or "sensitive_read" not in classes:
+            continue
+        evidence = e["evidence"]
+        volume = evidence.get("returned_records")
+        bulk = "bulk_sensitive_read" in classes
+        metric = (
+            ("bulk_calls" if volume is None else "bulk_records") if bulk else "records"
+        )
+        reads = out[(metric, e["actor"]["id"], bucket_start(when(e), minutes))]
+        reads.events.append(e)
+        if bulk:
+            reads.returned_records += 1 if volume is None else volume
+        else:
+            reads.point_reads.add((*tool_of(e), evidence["arguments_sha256"]))
     return out
 
 
 def sensitive_read_volume(events, ctx: Context) -> list[Finding]:
-    """AGT-008: an agent reads far more distinct sensitive records in an hour than it
-    usually does at that hour, even when every tool it uses is approved."""
+    """AGT-008: detect spikes in measured sensitive records or unknown-volume bulk calls."""
     minutes = int(ctx.cfg("call_rate", "bucket_minutes", 60))
     warmup = int(ctx.cfg("call_rate", "warmup_buckets", 3))
     z = float(ctx.cfg("sensitive_reads", "z_threshold", 3.0))
-    min_records = int(ctx.cfg("sensitive_reads", "min_records", 10))
+    minimums = {
+        "records": int(ctx.cfg("sensitive_reads", "min_records", 10)),
+        "bulk_records": int(ctx.cfg("sensitive_reads", "min_bulk_records", 25)),
+        "bulk_calls": int(ctx.cfg("sensitive_reads", "min_bulk_calls", 10)),
+    }
     out = []
-    for (agent, bucket), records in sensitive_reads(
+    for (metric, agent, bucket), reads in sensitive_reads(
         events, ctx.tool_classes, minutes
     ).items():
         reason = _seasonal_spike(
-            ctx, "records", agent, bucket, len(records), warmup, z, min_records
+            ctx, metric, agent, bucket, reads.volume, warmup, z, minimums[metric]
         )
         if reason:
+            measured = metric != "bulk_calls"
             out.append(
                 _finding(
                     "AGT-008",
-                    "1",
-                    "Unusual volume of sensitive records read",
+                    "2",
+                    "Unusual volume of sensitive records read"
+                    if measured
+                    else "Unusual number of sensitive bulk calls",
                     "medium",
                     "medium",
-                    f"{agent}|{bucket}",
-                    reason,
-                    list(records.values()),
+                    f"{agent}|{bucket}"
+                    if metric == "records"
+                    else f"{agent}|{bucket}|{metric}",
+                    reason
+                    if measured
+                    else f"{reason} Record cardinality was unavailable for these bulk calls.",
+                    reads.events,
                 )
             )
     return out
@@ -665,23 +708,24 @@ def baseline_updates(
     sensitive reads, recent failures) is kept for every execution regardless.
     """
     tool_classes = tool_classes or {}
-    flagged = {i for f in findings if f.severity != "low" for i in f.evidence_event_ids}
+    flagged = {i for f in findings if f.severity != "low" for i in f.all_evidence_ids}
     rate: Counter = Counter()
     for e in invoked(events):
         if e["event_id"] not in flagged:
             rate[(e["actor"]["id"], bucket_start(when(e), minutes))] += 1
     reads: Counter = Counter()
-    for key, records in sensitive_reads(events, tool_classes, minutes).items():
-        reads[key] = sum(1 for e in records.values() if e["event_id"] not in flagged)
+    clean = (e for e in events if e["event_id"] not in flagged)
+    for key, volume in sensitive_reads(clean, tool_classes, minutes).items():
+        reads[key] = volume.volume
     bigrams: Counter = Counter()
     execs: set = set()
     exec_rows: list = []
     for (agent, scope, ex), calls in executions(events).items():
         st = store.exec_state(agent, scope, ex) if store else None
-        execs.add((agent, f"{scope}|{ex}", calls[0]["event_time"]))
-        if not session_level(calls[0]) and not any(
-            c["event_id"] in flagged for c in calls
-        ):
+        clean_execution = not any(c["event_id"] in flagged for c in calls)
+        if clean_execution:
+            execs.add((agent, f"{scope}|{ex}", calls[0]["event_time"]))
+        if not session_level(calls[0]) and clean_execution:
             for a, b in sequence_bigrams(calls, (st or {}).get("last_tool") or "^"):
                 bigrams[(agent, a, b)] += 1
         kept = (st or {}).get("reads", []) + [
@@ -696,7 +740,7 @@ def baseline_updates(
                 agent,
                 scope,
                 ex,
-                "{}:{}".format(*tool_of(last)),
+                "{}:{}".format(*tool_of(last)) if clean_execution else "",
                 last["event_time"],
                 json.dumps(kept[-50:]),
             )

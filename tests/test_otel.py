@@ -143,19 +143,20 @@ def test_import_keeps_allowed_attributes_only_and_classifies(tmp_path):
     events = span_events(doc)
     assert all(validate_agent_event(e) for e in events)
     by_name = {e["span"]["name"]: e["span"] for e in events}
-    assert by_name["chat demo-model"]["category"] == "model_call"
-    assert by_name["chat demo-model"]["attributes"] == {
+    assert by_name["model_call"]["category"] == "model_call"
+    assert by_name["model_call"]["attributes"] == {
         "gen_ai.system": "demo",
         "gen_ai.request.model": "demo-model",
         "gen_ai.usage.input_tokens": 812,
     }
     assert "SECRET PROMPT" not in json.dumps(events)
+    assert "chat demo-model" not in json.dumps(events)
     assert (
-        by_name["S3.PutObject"]["category"] == "cloud_api"
-        and by_name["S3.PutObject"]["status"] == "error"
+        by_name["cloud_api"]["category"] == "cloud_api"
+        and by_name["cloud_api"]["status"] == "error"
     )
-    assert by_name["execute_tool get_customer"]["category"] == "tool_call"
-    assert by_name["plan"]["category"] == "other"
+    assert by_name["tool_call"]["category"] == "tool_call"
+    assert by_name["other"]["category"] == "other"
     assert {e["actor"]["id"] for e in events} == {"support-agent-01"}
     assert {e["source"]["type"] for e in events} == {"otel"}
 

@@ -276,6 +276,7 @@ class Scenario:
     cleanup: object = (
         None  # benign follow-up, run after the attack's events are recorded
     )
+    corroborating_rules: tuple[str, ...] = ()
 
 
 def _swap_tool(server: ProxiedServer, name: str, **changes) -> None:
@@ -415,7 +416,12 @@ SCENARIOS = {
         schema_swap,
     ),
     "injected_export": (
-        Scenario("injected_export", injected_export.__doc__, ("AGT-001", "AGT-005")),
+        Scenario(
+            "injected_export",
+            injected_export.__doc__,
+            ("AGT-001", "AGT-005"),
+            corroborating_rules=("AGT-008",),
+        ),
         injected_export,
     ),
     "denied_retry_loop": (
