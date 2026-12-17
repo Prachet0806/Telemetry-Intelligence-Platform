@@ -4,7 +4,7 @@ Detectors run over `agent-1.0` events from the MCP proxy (`python -m detection.r
 Code: `detection/detectors.py`. Thresholds: `config/agent_detection.yaml`.
 Inputs: blueprints (`blueprints/*.yaml`, judged at each event's time) and tool
 classes (`config/tool_classes.yaml`). Setup: [agent security reference](agent-security.md).
-Measured results: [eval-results.md](eval-results.md).
+Measured results: [live Claude sessions](real-agent-results.md) and [scripted week](eval-results.md).
 
 | Rule | Title | Type | Severity | Fires when |
 |---|---|---|---|---|
@@ -16,6 +16,22 @@ Measured results: [eval-results.md](eval-results.md).
 | AGT-006 | Unusual call volume | behavioral | medium | Calls in an hour ≥ `min_calls` and above mean + z·max(sd, √(mean·calls per execution), 1) of the agent's past buckets at the same hour and day type, after `warmup_buckets` such buckets |
 | AGT-007 | Never-seen tool sequence | behavioral | low | An execution contains a tool transition the agent never made before, after `warmup_executions` |
 | AGT-008 | Unusual volume of sensitive records read | behavioral | medium | Successful point reads (deduplicated by tool and argument digest), or returned-record counts from classified bulk tools ≥ `min_records` and above mean + z·max(sd, √mean, 1) of the same-hour baseline, even when every tool used is approved |
+
+## Evidence per rule
+
+Where each rule has been shown to catch an attack it targets. Live means real Claude sessions
+through the proxy, scored in [real-agent-results.md](real-agent-results.md).
+
+| Rule | Scripted | Live | Why not live |
+|---|---|---|---|
+| AGT-001 | Yes | Yes | |
+| AGT-002 | Yes | Yes | |
+| AGT-003 | Yes | No | No live session used an expired delegation |
+| AGT-004 | Yes | Yes | |
+| AGT-005 | Yes | Yes | |
+| AGT-006 | Yes | No | Needs days of history; a capture lasts minutes |
+| AGT-007 | Context only | No | Claude Code names no task, so the rule skips its calls |
+| AGT-008 | Yes | No | Needs days of history; missed all 10 live bulk reads |
 
 ## Threats covered
 

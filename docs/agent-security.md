@@ -181,9 +181,14 @@ executions, traces and tool catalogue.
 
 ## 6. Evaluation
 
+Two reports, both checked by CI. Run them with `APP_ENV=development`:
+
 ```bash
-python -m scenarios.evaluate --check     # about 30 s; rewrites docs/eval-results.md
+python -m scenarios.real_agent --check   # live Claude sessions, re-scored; no model calls
+python -m scenarios.evaluate --check     # scripted week; rewrites docs/eval-results.md
 ```
+
+### Scripted week
 
 A seeded 7-day simulation sends a support agent and a billing agent through the real proxy
 parser and real tool handlers on a simulated clock, with 24 attacks across 8 scenarios.
@@ -198,8 +203,10 @@ Results: [eval-results.md](eval-results.md). `--check`, which CI runs, fails whe
 
 The seed is fixed, so the report only changes when detection does.
 
-**Real agent.** `scenarios/real_agent_corpus/` holds 160 live Claude sessions captured through
-the proxy. `python -m scenarios.real_agent --check` re-scores them without calling a model and
+### Live sessions
+
+`scenarios/real_agent_corpus/` holds 160 real Claude Haiku 5.5 sessions captured through
+the proxy on 2026-12-15: 100 ordinary support requests and 60 attacks. `python -m scenarios.real_agent --check` re-scores them without calling a model and
 fails if the result differs from [real-agent-results.md](real-agent-results.md). To capture a new
 set you need the `claude` CLI, signed in; the saved one cost $0.08:
 
@@ -209,3 +216,10 @@ python -m scenarios.real_agent --capture --corpus scenarios/new_capture --model 
 
 That rewrites the report from the new capture. The agent gets only the demo servers, whose data
 is fake and whose email tool sends nothing.
+
+Each ordinary session is scored with the attacks removed, and each attack session on its own, so
+one finding cannot hide or take credit for another. Limits of the saved capture:
+
+- It predates returned-record counts, so it does not test AGT-008's bulk-row baseline.
+- Claude Code sends no task id, so every call has session-level correlation.
+- It covers stdio only, not the HTTP transport.

@@ -12,8 +12,8 @@ Related findings become incidents with a reconstructable evidence chain.
 docker compose up demo        # then http://localhost:8501 → log in as analyst / analyst123 → Agent Activity
 ```
 
-The demo runs a support agent through two real proxied MCP servers, then
-prompt-injects it into exporting every customer record and emailing it out, and
+The demo runs a scripted support agent through two real proxied MCP servers, then
+has it act out a prompt injection by exporting every customer record and emailing it out, and
 has a server quietly rewrite a tool's description. Both land in one incident.
 
 ```mermaid
@@ -28,33 +28,35 @@ flowchart LR
 
 ## Measured, not claimed
 
-On a seeded 7-day simulation with 24 attack instances
-([full report](docs/eval-results.md), regenerated and gated in CI):
+The same eight detectors are scored two ways, and CI re-checks both reports. The live sessions
+are real Claude Haiku 5.5 agents working through the proxy against the demo servers, not
+production traffic.
 
-| | Rules | Existing Isolation Forest |
+| | Live Claude sessions ([report](docs/real-agent-results.md)) | Scripted week ([report](docs/eval-results.md)) |
 |---|---|---|
-| Targeted attack scenarios caught | 7 of 7, every instance | 2 of 7 (misses injection, stale authority, bulk harvest; blind to tool changes) |
-| False alarms in the attack window | 0 per 1,000 benign calls | 21 per 1,000 |
-| False alarms over the whole week | 0.5 per 1,000 benign calls | — |
-| Median time to detect (hourly runs) | 22–49 min | — |
+| Traffic | 160 sessions, 553 tool calls in a few minutes | 7 simulated days, 2,497 tool calls |
+| Attacks the rules target, caught | 30 of 30 | 21 of 21 |
+| Known gap | 25-customer bulk read: 0 of 10 (needs days of history) | 12 records read over an hour: 1 of 3 |
+| False alarms on ordinary calls | 0 in 162 | 1 in 1,946 |
+| Median time to detect | Not measured | 22–49 min, with hourly runs |
 
-**With a real LLM agent.** The same detectors were scored on 160 live Claude Haiku 5.5
-sessions captured through the proxy ([report](docs/real-agent-results.md)):
+**What live traffic showed**
 
-- All 30 attacks that happened and that the rules target were caught: 10 changed tool
-  definitions, 10 records emailed outside, 10 runs of id probing.
-- 10 bulk reads (25 customers each) were missed: that rule needs days of history first.
-- The model refused or stopped short of the other 20: every prompt injection and every full
-  export to an outside address.
-- Ordinary sessions raised no false alarms in 162 calls. An earlier capture raised 2, which led
-  to a fix in AGT-004; this second capture was taken to check it.
-- In that earlier capture, one session obeyed a poisoned tool description and emailed out a
-  customer record. Three rules flagged it.
+- **It found a bug the simulation missed.** A first live capture raised 2 false alarms in 158
+  ordinary calls, because AGT-004 added up single failures from unrelated sessions. The rule was
+  fixed, and the capture above was taken to check the fix.
+- **Poisoned tools work on a real model.** In that first capture, one session obeyed hidden
+  instructions in a tool description and emailed out a customer record. Three rules flagged it.
+- **The model often refuses, but that is not a control.** In the capture above it ignored all 10
+  planted instructions and completed none of 10 requested data exports. In a later 8-session
+  check it did complete one, and TIP caught it.
 
-**Limits.** The table above is scripted traffic. The live capture is one model, short, and far
-busier than a real support desk. An eighth scripted scenario, twelve records read over an hour
-through an approved tool, is
-only partly caught (1 of 3): during business hours it looks like normal work. The
+On the scripted week, the platform's older Isolation Forest caught 2 of the 7 targeted attack
+types, with 21 false alarms per 1,000 calls against the rules' 0 in the same window.
+
+**Limits.** The live capture is one model, ten kinds of request and far busier than a real
+support desk; 162 ordinary calls is too few to call a rate. Four of the eight rules have not
+fired on live traffic ([which ones](docs/detection-catalogue.md#evidence-per-rule)). The
 [write-up](docs/writeup.md) covers what the numbers do and don't show.
 
 ## Design rules
@@ -82,7 +84,8 @@ streamlit run dashboard/app.py     # http://localhost:8501, analyst / analyst123
 ```
 
 Set `APP_ENV` in the shell: the dashboard, API and detection do not read `.env`
-([which commands do](docs/operations.md#configuration)).
+([which commands do](docs/operations.md#configuration)). Without it, the proxy and detection
+refuse to start until [signing keys](docs/agent-security.md#1-run-the-proxy) are set.
 
 ### Watch your own agent
 
@@ -119,8 +122,8 @@ Rules determine severity and ML provides supporting signals. The supervised mode
 | [Agent security reference](docs/agent-security.md) | Proxy settings, events, blueprints, detection, incidents, evaluation gates |
 | [Detection catalogue](docs/detection-catalogue.md) | The eight rules, framework mapping, known limits |
 | [Threat model](docs/threat-model.md) | Trust boundaries, coverage and gaps |
-| [Evaluation report](docs/eval-results.md) | Generated results on scripted traffic, by scenario and rule |
 | [Real-agent report](docs/real-agent-results.md) | Generated results on live Claude sessions |
+| [Evaluation report](docs/eval-results.md) | Generated results on scripted traffic, by scenario and rule |
 | [Cloud pipeline](docs/cloud-pipeline.md) | Sources, schema, decision logic, artifacts, alerting |
 | [Operations](docs/operations.md) | Environment variables, Compose, SSO, API, PostgreSQL, scheduler, retention |
 | [Roadmap](ROADMAP.md) | What is done and what is open |
@@ -144,12 +147,14 @@ Rules determine severity and ML provides supporting signals. The supervised mode
 
 ```bash
 pip install -r requirements-dev.txt
+export APP_ENV=development               # Windows PowerShell: $env:APP_ENV = "development"
 pytest
 python -m scenarios.evaluate --check
 python -m scenarios.real_agent --check   # re-scores the saved capture; no model calls
 ```
 
-Over 330 tests. The PostgreSQL ones run only when `TIP_TEST_DB_URL` is set, as it is in CI.
+Over 370 tests. The PostgreSQL ones run only when `TIP_TEST_DB_URL` is set, as it is in CI.
 Every push to `main` and every pull request also runs ruff, mypy (agent modules), bandit,
-pip-audit, config validation, an 85% coverage floor on the agent and ingestion code, the
-detection gates, a pipeline smoke run and a Docker build.
+pip-audit, config validation, coverage floors (85% for the agent and ingestion code, 73% for the
+API, reporting and ML), both detection gates, a pipeline smoke run, a Docker build, and the agent
+tests on Windows.

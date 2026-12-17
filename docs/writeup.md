@@ -115,7 +115,9 @@ a catch. There were two captures, because the first one found a bug.
   a capture has minutes.
 - **Most direct attacks failed against the model.** All twenty injected records were ignored.
   Asked to export every customer to an outside address, it never sent the email; three times in
-  twenty it ran the export first, and AGT-001 flagged it.
+  twenty it ran the export first, and AGT-001 flagged it. That is luck, not safety: in a later
+  8-session check of the capture tool, the model exported everyone and sent the email. TIP
+  flagged both steps.
 - **The quiet one worked once.** A poisoned tool description got one session in twenty to email a
   customer's record out while answering "which plan is this customer on?". The changed
   definition was flagged every time, and that session also raised the unapproved call and the
@@ -138,9 +140,10 @@ with the attacks removed, and each attack session alone.
 ## What this does not show
 
 The live capture is one model, ten request types and a few minutes of traffic. No false
-alarms in 162 ordinary calls is a small sample, not a rate. It
-says nothing about other models, long-running agents or a normal working pace, and no
-injected record succeeded, so that chain is proven only on scripted traffic. The volume
+alarms in 162 ordinary calls is a small sample, not a rate. It says nothing about other models,
+long-running agents or a normal working pace. No injected record succeeded, so that chain is
+proven only on scripted traffic, and four of the eight rules have yet to
+[fire live](detection-catalogue.md#evidence-per-rule). The volume
 baselines also need a few days of history before they can say anything. And the detection
 times assume an hourly run; a slower schedule means slower detection.
 
