@@ -1,5 +1,7 @@
 # Telemetry Intelligence Platform
 
+[![CI](https://github.com/Prachet0806/Telemetry-Intelligence-Platform/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/Prachet0806/Telemetry-Intelligence-Platform/actions/workflows/ci.yml)
+
 *Security observability for AI agents and cloud workloads*
 
 TIP sits between AI agents and the MCP tool servers they call, records what each
@@ -7,9 +9,10 @@ agent actually does, and flags when that departs from what the agent was
 approved to do: unapproved tools, tool definitions that change after approval,
 expired authority, probing, runaway loops, and read-then-exfiltrate sequences.
 Related findings become incidents with a reconstructable evidence chain.
+It also runs a **cloud track**: CloudTrail events read from CloudWatch (or local data) are scored into a severity, an estimated exposure and a runbook. See [The cloud track](#the-cloud-track).
 
 ```bash
-docker compose up demo        # then http://localhost:8501 → log in as analyst / analyst123 → Agent Activity
+docker compose up demo        # then http://localhost:8501 → log in as analyst / analyst123 (demo-only seeded account) → Agent Activity
 ```
 
 The demo runs a scripted support agent through two real proxied MCP servers, then
@@ -80,7 +83,7 @@ pip install -r requirements.txt
 
 export APP_ENV=development         # Windows PowerShell: $env:APP_ENV = "development"
 python demo/run_demo.py            # the demo story, without Docker
-streamlit run dashboard/app.py     # http://localhost:8501, analyst / analyst123
+streamlit run dashboard/app.py     # http://localhost:8501, analyst / analyst123 (demo only; requires APP_ENV=development)
 ```
 
 Set `APP_ENV` in the shell: the dashboard, API and detection do not read `.env`

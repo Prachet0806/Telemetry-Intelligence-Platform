@@ -19,3 +19,4 @@ data/*.db-*
 *.parquet
 *.tmp
 *.log
+tests/
