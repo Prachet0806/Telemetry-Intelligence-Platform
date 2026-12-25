@@ -24,7 +24,7 @@ python -m ingestion.mcp_proxy --server-id crm --agent-id support-agent-01 \
 |---|---|
 | `--server-id` | Required. Stable name of the server, as used in blueprints and tool classes |
 | `--agent-id` / `TIP_AGENT_ID` | Required. Identity comes from whoever deploys the proxy, never from the client, so a rogue agent cannot claim an approved agent's blueprint. The client's own name is kept only as `actor.client_name` |
-| `--host-session` / `TIP_HOST_SESSION` | For stdio, one ID shared by all of an agent session's proxies, set by whatever launches them (never the model). Lets a task that spans servers correlate, and stops an execution id reused in another session from merging with this one |
+| `--host-session` / `TIP_HOST_SESSION` | For stdio, one ID shared by all of an agent session's proxies, set by whatever launches them (never the model). Lets a task that spans servers correlate, and stops an execution id reused in another session from merging with this one. 2 to 64 letters, digits or `_+=,.@-`, so AWS accepts the same value; the proxy won't start otherwise. An HTTP proxy stamps it on every client session, so leave it unset on one shared between launches |
 | `--log` / `TIP_AGENT_EVENTS` | Where events go. Default `data/agent_events/`, one file per day. Several proxies can share it |
 | `--max-message-bytes` / `TIP_MAX_MESSAGE_BYTES` | Default 16 MiB, with a valid range of 1 byte to 64 MiB. Larger messages are relayed in chunks but not parsed, and logged as `proxy.message.oversize`. Oversized HTTP requests get a 413 |
 | `TIP_EVIDENCE_KEY`, `TIP_EVIDENCE_KEY_ID` | Required in production. The key protects argument and result digests with HMAC-SHA256 and the ID identifies the version |
@@ -61,9 +61,15 @@ until their final shards expire. When rotating the evidence key and ID, put the 
 ID in the comma-separated `TIP_PREVIOUS_EVIDENCE_KEY_IDS` while its logs are retained.
 
 Use `python -m ingestion.agent_events verify <path>` to verify a restored
-log-and-chain pair. When detection reports an integrity incident, it exits with
-failure and writes a row to the detector database's `agent_integrity_incidents`
-table. Restore the pair from a trusted backup or isolate it before resuming.
+log-and-chain pair. When a file fails verification, detection skips that file, analyses the
+others, queues one high alert, writes a row to `agent_integrity_incidents` and exits with
+failure on every run until the file is dealt with. Restore the pair from a trusted backup, or
+keep it elsewhere as evidence and record that with
+`python -m detection.run --acknowledge-missing FILE REASON`.
+
+If a proxy is killed while writing, its unfinished lines are moved to `<file>.torn-<time>` before
+the next write or detection run, and the log carries on. That is a warning, not an incident.
+Those lines are never analysed. Delete the file once you have looked at it.
 Historical chains need their original log key. Keep unkeyed development logs
 separate from production logs.
 

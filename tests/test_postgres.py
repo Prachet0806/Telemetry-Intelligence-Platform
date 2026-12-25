@@ -20,12 +20,9 @@ pytestmark = pytest.mark.skipif(
 def pg(monkeypatch):
     import psycopg
 
-    import reporting.db as db
-
     with psycopg.connect(URL, autocommit=True) as c:
         c.execute("DROP SCHEMA public CASCADE")
         c.execute("CREATE SCHEMA public")
-    db._PG_SCHEMA_DONE.clear()
     monkeypatch.setenv("AI_TELEMETRY_DB_URL", URL)
 
 
@@ -178,6 +175,53 @@ def test_prune_on_postgres(tmp_path, monkeypatch):
     record_run("new", {"Generated At": "2999-01-01T00:00:00+00:00"}, {})
     assert prune.main() == 0
     assert [r["run_id"] for r in list_runs()] == ["new"]
+
+
+def test_killed_prune_and_active_incidents_on_postgres(tmp_path, monkeypatch):
+    """The same retention flow as tests/test_prune.py, on PostgreSQL."""
+    from datetime import datetime, timedelta, timezone
+    from pathlib import Path
+
+    from detection.run import run_detection
+    from ingestion.agent_events import EventLog
+    from reporting.db import connect
+    from scripts import prune
+    from tests.test_detection import call
+
+    folder = tmp_path / "events"
+    monkeypatch.setattr(prune, "ROOT", tmp_path)
+    monkeypatch.setenv("TIP_AGENT_EVENTS", str(folder))
+    EventLog(folder / "2020-01-01.jsonl").append(call("export_all_customers"))
+    EventLog(folder / "2020-02-01.jsonl").append(
+        call("get_customer", ex="s", t=31 * 86400)
+    )
+    run_detection(folder, alerts=False)
+    old = (datetime.now(timezone.utc) - timedelta(days=400)).isoformat()
+    conn = connect()
+    with conn as c:
+        for change in (
+            "agent_events_processed SET processed_at",
+            "agent_verified_events SET event_time",
+            "agent_findings SET last_seen",
+            "agent_incidents SET last_seen",
+        ):
+            c.execute(f"UPDATE {change}=?", (old,))  # nosec B608
+    conn.close()
+    real = Path.unlink
+
+    def killed(self, missing_ok=False):
+        if self.suffix == ".chain":
+            raise KeyboardInterrupt
+        real(self, missing_ok=missing_ok)
+
+    monkeypatch.setattr(Path, "unlink", killed)
+    with pytest.raises(KeyboardInterrupt):
+        prune.main()
+    monkeypatch.setattr(Path, "unlink", real)
+    assert prune.main() == 0
+    assert [p.name for p in folder.glob("*.jsonl")] == ["2020-01-01.jsonl"]
+    s = run_detection(folder, alerts=False, full_verify=True)
+    assert s["integrity_problems"] == [] and s["events_new"] == 0
 
 
 def test_missing_table_surfaces_as_operational_error():

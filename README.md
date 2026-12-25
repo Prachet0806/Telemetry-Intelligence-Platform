@@ -129,6 +129,7 @@ Rules determine severity and ML provides supporting signals. The supervised mode
 | [Evaluation report](docs/eval-results.md) | Generated results on scripted traffic, by scenario and rule |
 | [Cloud pipeline](docs/cloud-pipeline.md) | Sources, schema, decision logic, artifacts, alerting |
 | [Operations](docs/operations.md) | Environment variables, Compose, SSO, API, PostgreSQL, scheduler, retention |
+| [Contracts](docs/contracts.md), [AWS deployer guide](docs/aws-deployer-guide.md) | Linking agent sessions to AWS activity: agreed rules, mostly not built yet |
 | [Roadmap](ROADMAP.md) | What is done and what is open |
 
 ## Repository layout
@@ -156,7 +157,7 @@ python -m scenarios.evaluate --check
 python -m scenarios.real_agent --check   # re-scores the saved capture; no model calls
 ```
 
-Over 370 tests. The PostgreSQL ones run only when `TIP_TEST_DB_URL` is set, as it is in CI.
+Over 450 tests. About 20 are expected failures: the acceptance tests for work not built yet. The PostgreSQL ones run only when `TIP_TEST_DB_URL` is set, as it is in CI.
 Every push to `main` and every pull request also runs ruff, mypy (agent modules), bandit,
 pip-audit, config validation, coverage floors (85% for the agent and ingestion code, 73% for the
 API, reporting and ML), both detection gates, a pipeline smoke run, a Docker build, and the agent

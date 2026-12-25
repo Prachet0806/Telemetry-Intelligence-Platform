@@ -21,9 +21,6 @@ from pathlib import Path
 from typing import Any
 
 DEFAULT_DB = Path(__file__).resolve().parents[1] / "data" / "history.db"
-_PG_SCHEMA_DONE: set = (
-    set()
-)  # schema runs once per process per database, not on every connection
 
 
 def db_path(path: str | Path | None = None) -> Path:
@@ -38,20 +35,28 @@ def _postgres_url(path) -> str | None:
     return target if target.startswith(("postgresql://", "postgres://")) else None
 
 
-def connect(path: str | Path | None = None, schema: str = "") -> Any:
-    """Writable connection; creates the database/tables as needed (CREATE IF NOT EXISTS)."""
+def connect(path: str | Path | None = None) -> Any:
+    """Writable connection to a database at this code's schema version.
+
+    An empty database is created. One that is behind or ahead raises SchemaVersionError on
+    every connection, so a process still running old code can never write to a newer schema.
+    """
+    from reporting.migrations import check_version
+
+    conn = open_database(path)
+    try:
+        check_version(conn)
+    except BaseException:
+        conn.close()
+        raise
+    return conn
+
+
+def open_database(path: str | Path | None = None) -> Any:
+    """Writable connection without the schema check. Only the migration command needs this."""
     url = _postgres_url(path)
-    conn: Any
     if url:
-        conn = _PgConnection(url)
-        if schema and (url, schema) not in _PG_SCHEMA_DONE:
-            try:
-                conn.executescript(schema)
-                conn.commit()
-            except conn._psycopg.errors.UniqueViolation:
-                conn.rollback()  # another instance created the same table at the same moment
-            _PG_SCHEMA_DONE.add((url, schema))
-        return conn
+        return _PgConnection(url)
     p = db_path(path)
     p.parent.mkdir(parents=True, exist_ok=True)
     conn = sqlite3.connect(str(p), timeout=30.0, check_same_thread=False)
@@ -59,9 +64,22 @@ def connect(path: str | Path | None = None, schema: str = "") -> Any:
     conn.execute("PRAGMA journal_mode=WAL;")
     conn.execute("PRAGMA busy_timeout=5000;")
     conn.execute("PRAGMA synchronous=NORMAL;")
-    if schema:
-        conn.executescript(schema)
     return conn
+
+
+def begin_exclusive(conn) -> None:
+    """Start a transaction that only one migration can hold at a time."""
+    conn.commit()
+    if isinstance(conn, _PgConnection):
+        conn.execute("SELECT pg_advisory_xact_lock(7461001)")
+    else:
+        conn.execute("BEGIN IMMEDIATE")
+
+
+def run_ddl(conn, statement: str) -> None:
+    conn.execute(
+        _pg_schema(statement) if isinstance(conn, _PgConnection) else statement
+    )
 
 
 def connect_readonly(path: str | Path | None = None):
@@ -139,9 +157,6 @@ class _PgConnection:
             _pg_sql(sql),
             [tuple(p) for p in seq],
         )
-
-    def executescript(self, script: str):
-        return self._run(lambda cur, q: cur.execute(q), _pg_schema(script))
 
     def commit(self):
         self.raw.commit()

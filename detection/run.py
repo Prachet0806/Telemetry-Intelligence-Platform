@@ -31,7 +31,9 @@ from common.env import is_development
 from ingestion.agent_events import (
     DEFAULT_EVENTS_PATH,
     LogIntegrityError,
+    log_file_key,
     log_files,
+    torn_tails,
     validate_agent_event,
     _log_keys,
     validate_evidence_config,
@@ -104,22 +106,9 @@ def run_detection(
     store = DetectionStore(db)
     try:
         store.lock_run()
-        try:
-            new, total, rejected, indexed, checkpoints = _verified_fresh(
-                log_path, store, full_verify
-            )
-        except (LogIntegrityError, OSError) as exc:
-            _record_integrity_incident(store, log_path, str(exc))
-            return {
-                "events_total": 0,
-                "events_new": 0,
-                "rejected_lines": 0,
-                "integrity_problems": [str(exc)],
-                "findings": 0,
-                "by_rule": {},
-                "incidents_escalated": 0,
-                "alerts_queued": 0,
-            }
+        new, total, rejected, indexed, checkpoints, problems = _verified_fresh(
+            log_path, store, full_verify
+        )
         # Stable: coarse clocks tie, and log order is the true order for ties.
         new.sort(key=lambda e: e["event_time"])
         minutes = int((thresholds.get("call_rate") or {}).get("bucket_minutes", 60))
@@ -144,8 +133,12 @@ def run_detection(
             indexed_events=indexed,
             log_checkpoints=checkpoints,
         )
+        incidents = [
+            (_record_integrity_incident(store, log_path, p), p) for p in problems
+        ]
     finally:
         store.close()
+    integrity_alerts = _alert_integrity(incidents, db) if alerts else 0
     window = int((thresholds.get("incidents") or {}).get("window_minutes", 60))
     escalated = correlate(db, window)
     queued = _alert(escalated, db) if alerts else 0
@@ -153,11 +146,12 @@ def run_detection(
         "events_total": total,
         "events_new": len(new),
         "rejected_lines": rejected,
-        "integrity_problems": [],
+        "integrity_problems": problems,
+        "torn_tails": [f.name for f in torn_tails(log_path)],
         "findings": len(findings),
         "by_rule": dict(Counter(f.rule_id for f in findings)),
         "incidents_escalated": len(escalated),
-        "alerts_queued": queued,
+        "alerts_queued": queued + integrity_alerts,
     }
 
 
@@ -176,11 +170,14 @@ def _log_identity(file: Path, trust: str) -> str:
 
 
 def _verified_fresh(log_path, store: DetectionStore, full_verify: bool):
+    """New verified events. A file that fails verification contributes nothing and is reported
+    in the last item; the other files are still processed."""
     new: dict[str, dict] = {}
     indexed: dict[str, dict] = {}
     batch: dict[str, dict] = {}
     total = rejected = 0
     checkpoints = []
+    problems: list[str] = []
     production = not is_development()
     approved_ids = {os.getenv("TIP_EVIDENCE_KEY_ID", "k1")}
     approved_ids.update(os.getenv("TIP_PREVIOUS_EVIDENCE_KEY_IDS", "").split(","))
@@ -200,13 +197,15 @@ def _verified_fresh(log_path, store: DetectionStore, full_verify: bool):
         missing = store.unindexed(log_key, list(batch))
         for event_id, event in batch.items():
             if event_id in fresh:
-                new.setdefault(event_id, event)
+                file_new.setdefault(event_id, event)
             if event_id in missing:
-                indexed.setdefault(event_id, event)
+                file_indexed.setdefault(event_id, event)
         batch.clear()
 
     for file in log_files(log_path):
-        file_key = json.dumps([log_key, str(file.resolve())])
+        file_new: dict[str, dict] = {}
+        file_indexed: dict[str, dict] = {}
+        file_key = log_file_key(log_path, file)
         identity = _log_identity(file, trust)
         checkpoint = store.log_checkpoint(file_key)
         # Reverify the active shard every run. Closed, unchanged daily shards get
@@ -231,25 +230,37 @@ def _verified_fresh(log_path, store: DetectionStore, full_verify: bool):
         if checkpoint and not full_verify and checkpoint[0].split("|", 1)[0] == trust:
             skip_lines = checkpoint[4]
             file_total, file_rejected = checkpoint[1:3]
-        for line_number, line, last_link in verified_lines(file, head):
-            if line_number <= skip_lines:
-                continue
-            try:
-                event = validate_agent_event(json.loads(line))
-            except (ValueError, TypeError):
-                file_rejected += 1
-                continue
-            if production and event["event_type"] == "agent.tool.invoked":
-                if event["evidence"].get("digest") not in approved_digests:
-                    raise LogIntegrityError(
-                        f"{file.name}: line {line_number} has an unapproved evidence key ID"
-                    )
-            if event["event_type"] == "trace.span":
-                event["span"]["name"] = event["span"]["category"]
-            file_total += 1
-            batch.setdefault(event["event_id"], event)
-            if len(batch) == 500:
-                flush()
+        try:
+            for line_number, line, last_link in verified_lines(
+                file, head, recover=True
+            ):
+                if line_number <= skip_lines:
+                    continue
+                try:
+                    event = validate_agent_event(json.loads(line))
+                except (ValueError, TypeError):
+                    file_rejected += 1
+                    continue
+                if production and event["event_type"] == "agent.tool.invoked":
+                    if event["evidence"].get("digest") not in approved_digests:
+                        raise LogIntegrityError(
+                            f"{file.name}: line {line_number} has an unapproved evidence key ID"
+                        )
+                if event["event_type"] == "trace.span":
+                    event["span"]["name"] = event["span"]["category"]
+                file_total += 1
+                batch.setdefault(event["event_id"], event)
+                if len(batch) == 500:
+                    flush()
+        except (LogIntegrityError, OSError) as exc:
+            batch.clear()
+            problems.append(str(exc))
+            continue
+        flush()
+        for event_id, event in file_new.items():
+            new.setdefault(event_id, event)
+        for event_id, event in file_indexed.items():
+            indexed.setdefault(event_id, event)
         total += file_total
         rejected += file_rejected
         if identity == _log_identity(file, trust):
@@ -264,12 +275,24 @@ def _verified_fresh(log_path, store: DetectionStore, full_verify: bool):
                     last_link,
                 )
             )
-    flush()
-    return list(new.values()), total, rejected, indexed.values(), checkpoints
+    for event in store.indexed_unprocessed(log_key):
+        new.setdefault(event["event_id"], event)
+    problems += [
+        f"{Path(name).name}: log file is missing and was not removed by retention"
+        for name in store.missing_logs(log_key)
+    ]
+    return (
+        list(new.values()),
+        total,
+        rejected,
+        indexed.values(),
+        checkpoints,
+        problems,
+    )
 
 
-def _record_integrity_incident(store: DetectionStore, log_path, problem: str) -> None:
-    """Record only detector-generated details in the trusted database."""
+def _record_integrity_incident(store: DetectionStore, log_path, problem: str) -> str:
+    """Record only detector-generated details in the trusted database. Returns the incident ID."""
     key = hashlib.sha256(f"{Path(log_path).resolve()}|{problem}".encode()).hexdigest()
     now = datetime.now(timezone.utc).isoformat()
     with store.conn:
@@ -278,6 +301,32 @@ def _record_integrity_incident(store: DetectionStore, log_path, problem: str) ->
             "ON CONFLICT(incident_id) DO UPDATE SET last_seen=excluded.last_seen",
             (key, str(Path(log_path).resolve()), problem, now, now),
         )
+    return key
+
+
+def _alert_integrity(incidents: list[tuple[str, str]], db) -> int:
+    """One alert per integrity incident: its agents are unmonitored until someone looks."""
+    from reporting.alert_outbox import enqueue_alert
+
+    queued = 0
+    for key, problem in incidents:
+        queued += enqueue_alert(
+            f"INTEGRITY-{key[:16]}",
+            {
+                "Severity": "High",
+                "Executive Summary": f"Agent log integrity problem: {problem}. "
+                "Events in this file are not being analysed.",
+                "Recommended Actions": [
+                    "Preserve the file, find out who or what changed it, then move it aside and "
+                    "acknowledge it with python -m detection.run --acknowledge-missing."
+                ],
+                "Confidence Level": "High",
+                "Estimated Financial Exposure": "N/A (agent security incident)",
+                "Signal Summary": {"integrity_incident": key[:16]},
+            },
+            db_path=db,
+        )
+    return queued
 
 
 def _audit(new: list[dict], findings, minutes: int) -> dict:
@@ -345,7 +394,24 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument(
         "--full-verify", action="store_true", help="Reverify all retained log shards"
     )
+    p.add_argument(
+        "--acknowledge-missing",
+        nargs=2,
+        metavar=("FILE", "REASON"),
+        help="Record why a log file is gone, so it stops being reported as missing",
+    )
     args = p.parse_args(argv)
+    if args.acknowledge_missing:
+        store = DetectionStore(args.db)
+        try:
+            store.acknowledge_missing(args.log, *args.acknowledge_missing)
+        except ValueError as exc:
+            print(f"[DETECT] {exc}", file=sys.stderr)
+            return 1
+        finally:
+            store.close()
+        print(f"[DETECT] {args.acknowledge_missing[0]} acknowledged as missing")
+        return 0
     if args.reset_baselines:
         store = DetectionStore(args.db)
         try:
@@ -367,6 +433,11 @@ def main(argv: list[str] | None = None) -> int:
     )
     for problem in s["integrity_problems"]:
         print(f"[INTEGRITY] {problem}")
+    if s["torn_tails"]:
+        print(
+            f"[WARN] unfinished append(s) set aside after a crash, not used as evidence: "
+            f"{', '.join(s['torn_tails'])}"
+        )
     if s["rejected_lines"]:
         print(
             f"[WARN] {s['rejected_lines']} malformed log line(s) rejected; see load_agent_events"

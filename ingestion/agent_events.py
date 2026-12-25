@@ -18,6 +18,7 @@ from __future__ import annotations
 import hashlib
 import json
 import os
+import re
 import sys
 import threading
 import uuid
@@ -50,6 +51,14 @@ OUTCOME_STATUSES = {
 # A folder of daily files (YYYY-MM-DD.jsonl, UTC write date), so retention can drop
 # whole days. A path ending in .jsonl is used as a single file instead.
 DEFAULT_EVENTS_PATH = Path(__file__).resolve().parents[1] / "data" / "agent_events"
+
+
+# What AWS accepts as both RoleSessionName and SourceIdentity.
+_HOST_SESSION = re.compile(r"[\w+=,.@-]{2,64}", re.ASCII)
+
+
+def is_host_session(value: str) -> bool:
+    return _HOST_SESSION.fullmatch(value) is not None
 
 
 def now_iso() -> str:
@@ -390,6 +399,9 @@ class EventLog:
         target = self.target()
         chain = target.with_suffix(".chain")
         with self._lock, _process_lock(target.with_suffix(".lock")):
+            if not target.exists() or not target.stat().st_size:
+                chain.touch()  # before any data, so data without a chain is never a crash
+            _recover_tail(target, [key])
             previous = _last_link(chain)
             if target.exists() and target.stat().st_size:
                 with target.open("rb") as data_file, chain.open("rb") as chain_file:
@@ -399,20 +411,32 @@ class EventLog:
                         raise ValueError(
                             "Log uses a different key or is damaged; rotate to a new file"
                         )
-            with target.open("ab") as data_file, chain.open("ab") as chain_file:
-                for event in events:
-                    line = (
-                        json.dumps(validate_agent_event(event), separators=(",", ":"))
-                        + "\n"
-                    ).encode("utf-8")
-                    previous = _chain_link(previous, line, key)
-                    data_file.write(line)
-                    chain_file.write(previous.encode("ascii") + b"\n")
+            lines, links = [], []
+            for event in events:
+                line = (
+                    json.dumps(validate_agent_event(event), separators=(",", ":"))
+                    + "\n"
+                ).encode("utf-8")
+                previous = _chain_link(previous, line, key)
+                lines.append(line)
+                links.append(previous.encode("ascii") + b"\n")
+            # Data reaches the disk before its links: a crash can leave data without a link,
+            # never a link without data, so extra links always mean the log was cut.
+            _append_durably(target, lines)
+            _append_durably(chain, links)
 
 
 # -- tamper evidence ------------------------------------------------------------------
 
 _GENESIS = "0" * 64
+_LINK_BYTES = 65  # 64 hex characters and a newline
+
+
+def _append_durably(path: Path, chunks: list[bytes]) -> None:
+    with path.open("ab") as f:
+        f.write(b"".join(chunks))
+        f.flush()
+        os.fsync(f.fileno())
 
 
 def _chain_link(prev: str, line: bytes, key: str) -> str:
@@ -432,12 +456,83 @@ def _last_link(chain: Path) -> str:
     try:
         with open(chain, "rb") as f:
             f.seek(0, os.SEEK_END)
-            if f.tell() < 65:
+            if f.tell() < _LINK_BYTES:
                 return _GENESIS
-            f.seek(-65, os.SEEK_END)  # every link is 64 hex characters and a newline
+            f.seek(-_LINK_BYTES, os.SEEK_END)
             return f.read(64).decode("ascii")
     except FileNotFoundError:
         return _GENESIS
+
+
+def _tail_is_linked(file: Path, chain: Path, keys: list[str]) -> bool:
+    """Cheap check, reading only the end of both files: does the last link cover the last line?"""
+    size = file.stat().st_size
+    with file.open("rb") as data, chain.open("rb") as links:
+        tail, start = b"", size
+        while start and b"\n" not in tail[:-1]:
+            step = min(start, 65536)
+            start -= step
+            data.seek(start)
+            tail = data.read(step) + tail
+        line = tail[tail.rfind(b"\n", 0, -1) + 1 :]
+        links.seek(max(0, chain.stat().st_size - 2 * _LINK_BYTES))
+        last = links.read().decode("ascii", "replace").splitlines()
+    if not line or not last:
+        return not line and not last
+    previous = last[-2] if len(last) > 1 else _GENESIS
+    return any(_chain_link(previous, line, key) == last[-1] for key in keys)
+
+
+def _recover_tail(file: Path, keys: list[str]) -> Path | None:
+    """Undo an append that a crash cut short. The caller holds the file's lock.
+
+    Bytes after the last linked line move to ``<file>.torn-<time>`` and are never evidence.
+    Linked lines are never removed, and anything a crash cannot explain (an edited line, extra
+    links, no chain) is left alone for verification to report.
+    """
+    chain = file.with_suffix(".chain")
+    if not file.exists() or not chain.exists():
+        return None
+    partial_link = chain.stat().st_size % _LINK_BYTES
+    if not partial_link and _tail_is_linked(file, chain, keys):
+        return None
+    previous, key, end, count = _GENESIS, None, 0, 0
+    with file.open("rb") as data, chain.open("rb") as links:
+        for line in data:
+            link = links.read(_LINK_BYTES)
+            if len(link) < _LINK_BYTES:
+                break
+            if key is None:
+                key = next(
+                    (
+                        k
+                        for k in keys
+                        if _chain_link(previous, line, k)
+                        == link[:64].decode("ascii", "replace")
+                    ),
+                    None,
+                )
+                if key is None:
+                    return None
+            previous = _chain_link(previous, line, key)
+            if link != previous.encode("ascii") + b"\n":
+                return None
+            end += len(line)
+            count += 1
+        else:
+            if len(links.read(_LINK_BYTES)) == _LINK_BYTES:
+                return None
+        data.seek(end)
+        remnant = data.read()
+    torn = None
+    if remnant:
+        torn = file.with_name(
+            f"{file.name}.torn-{datetime.now(timezone.utc):%Y%m%dT%H%M%S%fZ}"
+        )
+        _append_durably(torn, [remnant])
+        os.truncate(file, end)
+    os.truncate(chain, count * _LINK_BYTES)
+    return torn
 
 
 class LogIntegrityError(ValueError):
@@ -445,12 +540,24 @@ class LogIntegrityError(ValueError):
 
 
 def verified_lines(
-    file: Path, trusted_head: tuple[int, str] | None = None
+    file: Path, trusted_head: tuple[int, str] | None = None, *, recover: bool = False
 ) -> Iterator[tuple[int, bytes, str]]:
-    """Stream the bytes checked against the chain while excluding concurrent writers."""
+    """Stream the bytes checked against the chain while excluding concurrent writers.
+
+    ``recover`` first sets aside an append that a crash cut short.
+    """
     keys = list(_log_keys().values())
     chain = file.with_suffix(".chain")
-    with _process_lock(file.with_suffix(".lock")), file.open("rb") as data:
+    with _process_lock(file.with_suffix(".lock")):
+        if recover:
+            _recover_tail(file, keys)
+        yield from _verified_lines(file, chain, keys, trusted_head)
+
+
+def _verified_lines(
+    file: Path, chain: Path, keys: list[str], trusted_head: tuple[int, str] | None
+) -> Iterator[tuple[int, bytes, str]]:
+    with file.open("rb") as data:
         if not chain.exists():
             if trusted_head or data.read(1):
                 raise LogIntegrityError(f"{file.name}: no hash chain")
@@ -464,7 +571,11 @@ def verified_lines(
                     raise LogIntegrityError(
                         f"{file.name}: chain has extra links (log truncated)"
                     )
-                expected = link.rstrip(b"\n") if link is not None else b""
+                if link is None:
+                    raise LogIntegrityError(
+                        f"{file.name}: line {n} onwards has no hash chain (an append was cut short)"
+                    )
+                expected = link.rstrip(b"\n")
                 if n == 1:
                     key = next(
                         (
@@ -495,7 +606,7 @@ def verified_lines(
                 yield n, line, previous
             if trusted_head and n < trusted_head[0]:
                 raise LogIntegrityError(
-                    f"{file.name}: log truncated before the trusted checkpoint"
+                    f"{file.name}: verified history differs from the trusted checkpoint"
                 )
 
 
@@ -517,6 +628,20 @@ def log_files(path: str | Path = DEFAULT_EVENTS_PATH) -> list[Path]:
     if _is_single_file(path):
         return [path] if path.is_file() else []
     return sorted(path.glob("*.jsonl")) if path.is_dir() else []
+
+
+def torn_tails(path: str | Path = DEFAULT_EVENTS_PATH) -> list[Path]:
+    """Unfinished appends set aside by ``_recover_tail``."""
+    path = Path(path)
+    folder, name = (
+        (path.parent, path.name) if _is_single_file(path) else (path, "*.jsonl")
+    )
+    return sorted(folder.glob(f"{name}.torn-*")) if folder.is_dir() else []
+
+
+def log_file_key(path: str | Path, file: Path) -> str:
+    """How the database names one file of a log."""
+    return json.dumps([str(Path(path).resolve()), str(file.resolve())])
 
 
 def load_agent_events(

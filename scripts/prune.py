@@ -18,19 +18,23 @@ ROOT = Path(__file__).resolve().parents[1]
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
-from ingestion.agent_events import DEFAULT_EVENTS_PATH, log_files  # noqa: E402
+from detection.store import MANIFEST_UPSERT  # noqa: E402
+from ingestion.agent_events import (  # noqa: E402
+    DEFAULT_EVENTS_PATH,
+    _last_link,
+    log_file_key,
+    log_files,
+)
 from reporting.db import connect, connect_readonly, table_names  # noqa: E402
 
 # Agent tables pruned by their own time column. Bigrams and trusted tool hashes are
-# kept: they are the learned baseline, not history.
+# kept: they are the learned baseline, not history. Events and processed marks follow
+# their log file (prune_agent_logs).
 _AGENT_TABLES = {
-    "agent_findings": "last_seen",
-    "agent_events_processed": "processed_at",
     "agent_rate_buckets": "bucket_start",
     "agent_read_buckets": "bucket_start",
     "agent_bulk_call_buckets": "bucket_start",
     "agent_bulk_record_buckets": "bucket_start",
-    "agent_verified_events": "event_time",
     "agent_baseline_audit": "run_at",
     "agent_executions": "first_seen",
 }
@@ -77,44 +81,179 @@ def prune_raw(raw_dir: Path, days: int, now: float | None = None) -> int:
     return removed
 
 
-def prune_agent_logs(path: Path, cutoff_day: str) -> int:
-    """Delete daily agent-event files older than the cutoff day (YYYY-MM-DD).
+_ACTIVE_FINDINGS = (
+    "SELECT f.finding_id FROM agent_incident_findings f "
+    "JOIN agent_incidents i ON i.incident_id=f.incident_id "
+    "WHERE i.status IN ('open','investigating')"
+)
 
-    Safe with detection: a file's events were all processed after its write date,
-    so their processed marks (pruned by processed_at) outlive the file.
-    A single-file log (.jsonl) is left alone: proxies may be appending to it.
+
+def _event_ids(file: Path) -> tuple[set[str], int]:
+    """The event IDs in a log file, and its number of lines."""
+    ids, lines = set(), 0
+    with file.open("rb") as f:
+        for lines, line in enumerate(f, 1):
+            try:
+                ids.add(json.loads(line)["event_id"])
+            except (ValueError, TypeError, KeyError):
+                continue
+    return ids, lines
+
+
+def _remove_log(file: Path) -> None:
+    """The data file goes first, so a half-removed log is never mistaken for a whole one."""
+    for path in (file, file.with_suffix(".chain"), file.with_suffix(".lock")):
+        path.unlink(missing_ok=True)
+
+
+def prune_agent_logs(path: Path, cutoff: str, conn=None) -> int:
+    """Delete daily agent-event files from before the cutoff, then the index rows and processed
+    marks of events that no remaining file holds.
+
+    A file that an active incident uses as evidence is kept whole. Each removal is recorded as
+    pending, done, then marked complete, so a killed run is finished by the next one and any
+    other missing file is an integrity incident. A single-file log is left alone: proxies may be
+    appending to it.
     """
+    old = [
+        f
+        for f in log_files(path)
+        if f.parent == path
+        and re.fullmatch(r"\d{4}-\d{2}-\d{2}", f.stem)
+        and f.stem < cutoff[:10]
+    ]
+    if conn is None:  # no database, so nothing was ever indexed or can be recorded
+        for file in old:
+            _remove_log(file)
+        return len(old)
+
+    now = datetime.now(timezone.utc).isoformat()
+    log = str(path.resolve())
+    with conn:
+        conn.execute("UPDATE agent_detection_mutex SET id=1 WHERE id=1")
+        # shortcut: a finding stores at most MAX_EVIDENCE event IDs, so a file holding only
+        # evidence past that cap is not kept; store every ID if investigations need it.
+        evidence = {
+            event_id
+            for (ids,) in conn.execute(
+                f"SELECT evidence_event_ids FROM agent_findings WHERE finding_id IN ({_ACTIVE_FINDINGS})"  # nosec B608
+            ).fetchall()
+            for event_id in json.loads(ids)
+        }
+        due = {}
+        for file in old:
+            ids, lines = _event_ids(file)
+            if ids.isdisjoint(evidence):
+                key = log_file_key(path, file)
+                due[key] = file
+                conn.execute(
+                    MANIFEST_UPSERT,
+                    (
+                        key,
+                        lines,
+                        _last_link(file.with_suffix(".chain")),
+                        f"older than {cutoff[:10]}",
+                        "pending",
+                        now,
+                    ),
+                )
+        for (key,) in conn.execute(
+            "SELECT file_key FROM log_retention_manifest WHERE status='pending'"
+        ).fetchall():
+            owner, name = json.loads(key)
+            if owner != log or key in due:
+                continue
+            if Path(
+                name
+            ).exists():  # an incident needs it since the run that was killed
+                conn.execute(
+                    "DELETE FROM log_retention_manifest WHERE file_key=?", (key,)
+                )
+            else:
+                due[key] = Path(name)
+
     removed = 0
-    for f in log_files(path):
-        if (
-            f.parent == path
-            and re.fullmatch(r"\d{4}-\d{2}-\d{2}", f.stem)
-            and f.stem < cutoff_day
-        ):
-            f.unlink(missing_ok=True)
-            f.with_suffix(".lock").unlink(missing_ok=True)
-            f.with_suffix(".chain").unlink(missing_ok=True)
-            removed += 1
+    for key, file in due.items():
+        try:
+            _remove_log(file)
+        except (
+            OSError
+        ) as exc:  # in use on Windows; still pending, so the next run retries
+            print(f"[RETENTION] could not remove {file.name}: {exc}")
+            continue
+        with conn:
+            conn.execute(
+                "UPDATE log_retention_manifest SET status='complete',updated_at=? WHERE file_key=?",
+                (now, key),
+            )
+            conn.execute("DELETE FROM agent_log_checkpoints WHERE file_path=?", (key,))
+        removed += 1
     if removed:
-        print(f"[RETENTION] removed {removed} agent event file(s) before {cutoff_day}")
+        print(f"[RETENTION] removed {removed} agent event file(s) before {cutoff[:10]}")
+    _prune_event_rows(path, cutoff, conn)
     return removed
 
 
-def main() -> int:
-    cfg = {}
+def _prune_event_rows(path: Path, cutoff: str, conn) -> None:
+    """Dropping a mark while its event can still be read would make that event look new."""
+    with conn:
+        conn.execute("UPDATE agent_detection_mutex SET id=1 WHERE id=1")
+        rows = conn.execute(
+            "SELECT log_path,event_id FROM agent_verified_events WHERE event_time < ?",
+            (cutoff,),
+        ).fetchall()
+        marks = conn.execute(
+            "SELECT event_id FROM agent_events_processed WHERE processed_at < ?",
+            (cutoff,),
+        ).fetchall()
+        if not rows and not marks:
+            return
+        files = {f.resolve() for f in log_files(path)}
+        files |= {
+            Path(json.loads(key)[1])
+            for (key,) in conn.execute(
+                "SELECT file_path FROM agent_log_checkpoints"
+            ).fetchall()
+        }
+        # shortcut: reads every retained log into a set of IDs, about 100 MB per million events;
+        # use a per-row file column once the index has one (G3).
+        kept = set().union(*(_event_ids(f)[0] for f in files if f.exists()))
+        conn.executemany(
+            "DELETE FROM agent_verified_events WHERE log_path=? AND event_id=?",
+            [row for row in rows if row[1] not in kept],
+        )
+        conn.executemany(
+            "DELETE FROM agent_events_processed WHERE event_id=? AND NOT EXISTS "
+            "(SELECT 1 FROM agent_verified_events v WHERE v.event_id=agent_events_processed.event_id)",
+            [mark for mark in marks if mark[0] not in kept],
+        )
+
+
+def _config() -> dict:
     try:
-        cfg = (
+        return (
             yaml.safe_load(
                 (ROOT / "config" / "retention.yaml").read_text(encoding="utf-8")
             )
             or {}
         ).get("retention", {})
     except Exception:
-        pass
-    hist_days = _days(cfg.get("history_days", 365), 365)
+        return {}
+
+
+def history_days() -> int:
+    return _days(_config().get("history_days", 365), 365)
+
+
+def main() -> int:
+    cfg = _config()
+    hist_days = history_days()
     cutoff = (datetime.now(timezone.utc) - timedelta(days=hist_days)).isoformat()
+    agent_log = Path(os.getenv("TIP_AGENT_EVENTS", str(DEFAULT_EVENTS_PATH)))
     probe = connect_readonly()  # never create the database just to prune it
-    if probe is not None:
+    if probe is None:
+        prune_agent_logs(agent_log, cutoff)
+    else:
         probe.close()
         conn = connect()
         with conn as c:
@@ -166,10 +305,11 @@ def main() -> int:
                 if table in tables:
                     # SQL identifiers here are code constants; every value is a bound parameter.
                     c.execute(f"DELETE FROM {table} WHERE {column} < ?", (cutoff,))  # nosec B608
-            if "agent_log_checkpoints" in tables:
-                c.execute(
-                    "DELETE FROM agent_log_checkpoints WHERE checked_at < ?", (cutoff,)
-                )
+            c.execute(
+                "DELETE FROM agent_findings WHERE last_seen < ? "
+                f"AND finding_id NOT IN ({_ACTIVE_FINDINGS})",  # nosec B608
+                (cutoff,),
+            )
             if "agent_finding_evidence_counts" in tables:
                 c.execute(
                     "DELETE FROM agent_finding_evidence_counts WHERE finding_id NOT IN (SELECT finding_id FROM agent_findings)"
@@ -178,10 +318,8 @@ def main() -> int:
                 c.execute(
                     "DELETE FROM agent_incident_findings WHERE finding_id NOT IN (SELECT finding_id FROM agent_findings)"
                 )
+        prune_agent_logs(agent_log, cutoff, conn)
         conn.close()
-    prune_agent_logs(
-        Path(os.getenv("TIP_AGENT_EVENTS", str(DEFAULT_EVENTS_PATH))), cutoff[:10]
-    )
     # Keep the latest immutable snapshot; expire old snapshots and abandoned staging dirs.
     prune_raw(ROOT / "data" / "raw", _days(cfg.get("raw_days", 90), 90))
     proc_days = _days(cfg.get("processed_days", 60), 60)

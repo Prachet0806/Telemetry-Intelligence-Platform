@@ -41,9 +41,14 @@ In order of value:
    expired delegation (AGT-003); and a planted instruction the model follows, which none has.
 3. **README demo GIF.**
 4. **Baseline rollback.** Baselines can be reset, not restored to an earlier version.
-5. **Cloud track leftovers.** Resuming a CloudWatch fetch partway through its pages, testing
+5. **Agent-to-cloud correlation.** Tie an agent's MCP session to what it does in AWS, so one incident
+   shows both ([plan](docs/unification-plan.md), [contracts](docs/contracts.md)). The AWS
+   assumptions are [confirmed on a real account](docs/g0-results.md) (G0), and the groundwork (G1) is built:
+   migrations, crash-safe logs, whole-file retention, a critical severity. Next is durable cloud evidence
+   (G2). It doesn't displace items 1, 2 and 4.
+6. **Cloud track leftovers.** Resuming a CloudWatch fetch partway through its pages, testing
    catch-up against live AWS, and wiring the CSV and S3 adapters into the pipeline.
-6. **LegacyLock secret-access events** as another source.
+7. **LegacyLock secret-access events** as another source.
 
 ## Boundaries
 

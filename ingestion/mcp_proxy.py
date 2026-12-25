@@ -54,6 +54,7 @@ from ingestion.agent_events import (
     DEFAULT_EVENTS_PATH,
     EventLog,
     evidence_digest,
+    is_host_session,
     make_event,
     now_iso,
     parse_traceparent,
@@ -171,6 +172,7 @@ class Observer:
             self.server_id,
             self.agent_id,
             self.clock,
+            host_session=self.host_session,
             pending_limit=self.pending_limit,
             timeout_seconds=self.timeout_seconds,
             tool_classes=self.tool_classes,
@@ -963,6 +965,11 @@ def main(argv: list[str] | None = None) -> int:
     if not args.agent_id:
         p.error(
             "--agent-id (or TIP_AGENT_ID) is required; the client's self-reported name is not trusted"
+        )
+    if args.host_session and not is_host_session(args.host_session):
+        p.error(
+            "--host-session (or TIP_HOST_SESSION) must be 2-64 characters from A-Z a-z 0-9 _ + = , . @ - "
+            "so AWS accepts it as RoleSessionName and SourceIdentity"
         )
     try:
         _check_message_limit(args.max_message_bytes)

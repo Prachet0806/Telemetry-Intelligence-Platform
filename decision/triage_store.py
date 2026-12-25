@@ -9,20 +9,9 @@ from pathlib import Path
 
 from reporting.db import connect, connect_readonly, rows_as_dicts
 
-_SCHEMA = """
-CREATE TABLE IF NOT EXISTS triage(
-    run_id TEXT, action_id TEXT, title TEXT, owner TEXT, priority TEXT,
-    status TEXT DEFAULT 'open', updated_at TEXT,
-    PRIMARY KEY (run_id, action_id));
-CREATE TABLE IF NOT EXISTS triage_events(
-    event_id INTEGER PRIMARY KEY AUTOINCREMENT, run_id TEXT NOT NULL,
-    action_id TEXT NOT NULL, old_status TEXT NOT NULL, new_status TEXT NOT NULL,
-    actor TEXT NOT NULL, reason TEXT NOT NULL, changed_at TEXT NOT NULL);
-"""
-
 
 def _conn(db_path: Path | str | None = None):
-    return connect(db_path, _SCHEMA)
+    return connect(db_path)
 
 
 _read_conn = connect_readonly

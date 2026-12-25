@@ -287,7 +287,7 @@ def test_concurrent_http_sessions_and_explicit_chunked_rejection(tmp_path):
     upstream = ThreadingHTTPServer(("127.0.0.1", 0), Upstream)
     proxy = serve_http(
         f"http://127.0.0.1:{upstream.server_address[1]}",
-        Observer(log, "s", "a"),
+        Observer(log, "s", "a", host_session="launch-7"),
         port=0,
         max_bytes=512,
     )
@@ -331,6 +331,7 @@ def test_concurrent_http_sessions_and_explicit_chunked_rejection(tmp_path):
         for e in load_agent_events(log.path)[0]
         if e["event_type"] == "agent.tool.invoked"
     }
+    assert {c["execution"]["host_session"] for c in calls.values()} == {"launch-7"}
     assert calls["first"]["resource"]["tool_name"] == "lookup_first"
     assert calls["first"]["outcome"]["status"] == "success"
     assert calls["second"]["resource"]["tool_name"] == "lookup_second"

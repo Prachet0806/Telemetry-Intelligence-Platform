@@ -50,7 +50,7 @@ services:
       APP_ENV: development  # demo only: allows generated mock data and the documented local passwords
     volumes:
       - demo-data:/app/data
-    command: python demo/run_demo.py
+    command: sh -c "python -m reporting.migrations && python demo/run_demo.py"
   demo:
     profiles: [demo]
     build: .

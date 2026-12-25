@@ -77,3 +77,105 @@ def test_raw_retention_keeps_the_live_cache(tmp_path):
         "telemetry_logs.meta.json",
     ]
     assert prune.prune_raw(tmp_path / "missing", 90) == 0
+
+
+# -- G1: the log file is the unit of retention ------------------------------------------
+
+
+def _aged_log(tmp_path, monkeypatch):
+    """Two expired days and today; the first day's export opens an incident."""
+    from datetime import datetime, timedelta, timezone
+
+    from detection.run import run_detection
+    from ingestion.agent_events import EventLog
+    from tests.test_detection import call
+
+    folder, db = tmp_path / "events", tmp_path / "d.db"
+    monkeypatch.setenv("AI_TELEMETRY_DB_PATH", str(db))
+    monkeypatch.setenv("TIP_AGENT_EVENTS", str(folder))
+    monkeypatch.setattr(prune, "ROOT", tmp_path)
+    days = {
+        "2020-01-01": [call("get_customer", ex="r"), call("export_all_customers")],
+        "2020-02-01": [call("get_customer", ex="s", t=31 * 86400)],
+        datetime.now(timezone.utc).date().isoformat(): [
+            call("get_customer", ex="n", t=62 * 86400)
+        ],
+    }
+    for day, events in days.items():
+        EventLog(folder / f"{day}.jsonl").append_many(events)
+    run_detection(folder, db, alerts=False)
+    old = (datetime.now(timezone.utc) - timedelta(days=400)).isoformat()
+    with sqlite3.connect(db) as c:
+        c.execute("UPDATE agent_events_processed SET processed_at=?", (old,))
+        c.execute("UPDATE agent_verified_events SET event_time=?", (old,))
+        c.execute("UPDATE agent_findings SET last_seen=?", (old,))
+        c.execute("UPDATE agent_incidents SET last_seen=?", (old,))
+    return folder, db
+
+
+def _rows(db, sql):
+    with sqlite3.connect(db) as c:
+        return c.execute(sql).fetchall()
+
+
+def test_active_incident_keeps_its_whole_file(tmp_path, monkeypatch):
+    from detection.run import run_detection
+
+    folder, db = _aged_log(tmp_path, monkeypatch)
+    findings = _rows(db, "SELECT COUNT(*) FROM agent_findings")
+    assert _rows(db, "SELECT status FROM agent_incidents") == [("open",)]
+    assert prune.main() == 0
+    names = sorted(p.name for p in folder.glob("*.jsonl"))
+    assert "2020-01-01.jsonl" in names and "2020-02-01.jsonl" not in names
+    # both events of the kept file, and today's, which is still on disk
+    assert _rows(db, "SELECT COUNT(*) FROM agent_verified_events") == [(3,)]
+    assert _rows(db, "SELECT COUNT(*) FROM agent_events_processed") == [(3,)]
+    s = run_detection(folder, db, alerts=False, full_verify=True)
+    assert s["events_new"] == 0 and s["integrity_problems"] == []
+    assert _rows(db, "SELECT COUNT(*) FROM agent_findings") == findings
+
+    with sqlite3.connect(db) as c:
+        c.execute("UPDATE agent_incidents SET status='resolved'")
+    assert prune.main() == 0
+    assert not (folder / "2020-01-01.jsonl").exists()
+    s = run_detection(folder, db, alerts=False, full_verify=True)
+    assert s["events_new"] == 0 and s["integrity_problems"] == []
+
+
+def test_killed_prune_is_finished_by_the_next_one(tmp_path, monkeypatch):
+    from pathlib import Path
+
+    from detection.run import run_detection
+
+    real = Path.unlink
+    for kill_at in range(4):  # before any unlink, after data, after chain, after lock
+        root = tmp_path / str(kill_at)
+        root.mkdir()
+        folder, db = _aged_log(root, monkeypatch)
+        calls = []
+
+        def unlink(self, missing_ok=False):
+            if self.stem == "2020-02-01":
+                if len(calls) == kill_at:
+                    raise KeyboardInterrupt
+                calls.append(self)
+            real(self, missing_ok=missing_ok)
+            if len(calls) == kill_at == 3:
+                raise KeyboardInterrupt
+
+        monkeypatch.setattr(Path, "unlink", unlink)
+        try:
+            prune.main()
+            raise AssertionError("the prune was not interrupted")
+        except KeyboardInterrupt:
+            pass
+        monkeypatch.setattr(Path, "unlink", real)
+        # a detection run in between does not mistake the half-removed file for a missing one
+        assert run_detection(folder, db, alerts=False)["integrity_problems"] == []
+        assert prune.main() == 0
+        assert not list(folder.glob("2020-02-01.*"))
+        (row,) = _rows(db, "SELECT status,line_count FROM log_retention_manifest")
+        assert row == ("complete", 1)
+        assert len(_rows(db, "SELECT 1 FROM agent_log_checkpoints")) == 2
+        s = run_detection(folder, db, alerts=False, full_verify=True)
+        assert s["integrity_problems"] == [] and s["events_new"] == 0

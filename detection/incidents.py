@@ -19,21 +19,8 @@ from datetime import datetime, timedelta, timezone
 from detection.blueprints import parse_time
 from reporting.db import connect, connect_readonly, table_names
 
-SCHEMA = """
-CREATE TABLE IF NOT EXISTS agent_incident_mutex(id INTEGER PRIMARY KEY);
-INSERT INTO agent_incident_mutex VALUES(1) ON CONFLICT DO NOTHING;
-CREATE TABLE IF NOT EXISTS agent_incidents(
-    incident_id TEXT PRIMARY KEY, agent_id TEXT NOT NULL, status TEXT NOT NULL,
-    severity TEXT NOT NULL, title TEXT NOT NULL, opened_at TEXT NOT NULL,
-    first_seen TEXT NOT NULL, last_seen TEXT NOT NULL, alerted_severity TEXT);
-CREATE TABLE IF NOT EXISTS agent_incident_findings(
-    finding_id TEXT PRIMARY KEY, incident_id TEXT NOT NULL);
-CREATE TABLE IF NOT EXISTS agent_incident_history(
-    id INTEGER PRIMARY KEY AUTOINCREMENT, incident_id TEXT NOT NULL, old_status TEXT,
-    new_status TEXT NOT NULL, actor TEXT NOT NULL, reason TEXT NOT NULL, changed_at TEXT NOT NULL);
-"""
 
-RANK = {"low": 1, "medium": 2, "high": 3}
+RANK = {"low": 1, "medium": 2, "high": 3, "critical": 4}
 ACTIVE = ("open", "investigating")
 TRANSITIONS = {
     "open": {"investigating", "resolved", "false_positive"},
@@ -41,7 +28,12 @@ TRANSITIONS = {
     "resolved": {"open"},
     "false_positive": {"open"},
 }
-ALERT_TIER = {"high": "High", "medium": "Moderate", "low": "Low"}  # notification tiers
+ALERT_TIER = {  # notification tiers
+    "critical": "Critical",
+    "high": "High",
+    "medium": "Moderate",
+    "low": "Low",
+}
 
 # First response per rule, shown on the incident and sent with its alert.
 RESPONSE = {
@@ -75,7 +67,7 @@ def correlate(db=None, window_minutes: int = 60) -> list[dict]:
     so the caller can alert once per incident per severity level.
     """
     window = timedelta(minutes=window_minutes)
-    c = connect(db, SCHEMA)
+    c = connect(db)
     try:
         with c:
             c.execute("UPDATE agent_incident_mutex SET id=1 WHERE id=1")
@@ -210,15 +202,19 @@ def _refresh(c, incident_id: str) -> None:
 
 
 def mark_alerted(incident_id: str, severity: str, db=None) -> None:
-    c = connect(db, SCHEMA)
+    c = connect(db)
     try:
         with c:
-            c.execute(
-                "UPDATE agent_incidents SET alerted_severity=? WHERE incident_id=? "
-                "AND (alerted_severity IS NULL OR alerted_severity=? OR "
-                "(?='high' AND alerted_severity='medium'))",
-                (severity, incident_id, severity, severity),
-            )
+            c.execute("UPDATE agent_incident_mutex SET id=1 WHERE id=1")
+            row = c.execute(
+                "SELECT alerted_severity FROM agent_incidents WHERE incident_id=?",
+                (incident_id,),
+            ).fetchone()
+            if row and RANK[severity] > RANK.get(row[0] or "", 0):
+                c.execute(
+                    "UPDATE agent_incidents SET alerted_severity=? WHERE incident_id=?",
+                    (severity, incident_id),
+                )
     finally:
         c.close()
 
@@ -244,7 +240,7 @@ def set_status(
     """Move an incident through triage. Closing requires a reason; stale edits are refused."""
     if status in ("resolved", "false_positive") and not reason.strip():
         raise ValueError("a reason is required to close an incident")
-    c = connect(db, SCHEMA)
+    c = connect(db)
     try:
         with c:
             row = c.execute(

@@ -10,22 +10,6 @@ from pathlib import Path
 
 from reporting.db import connect, connect_readonly, rows_as_dicts
 
-_SCHEMA = """
-CREATE TABLE IF NOT EXISTS runs(
-    run_id TEXT PRIMARY KEY, timestamp TEXT, severity TEXT,
-    exposure REAL, anomaly_rate REAL, high_risk_pct REAL,
-    total_events INTEGER, brief_json TEXT);
-CREATE TABLE IF NOT EXISTS watermark(
-    source TEXT PRIMARY KEY, last_event_time TEXT);
-CREATE TABLE IF NOT EXISTS source_events(
-    source TEXT NOT NULL, event_id TEXT NOT NULL, event_time TEXT,
-    first_seen_at TEXT NOT NULL, PRIMARY KEY(source,event_id));
-CREATE TABLE IF NOT EXISTS source_rejects(
-    source TEXT NOT NULL, event_id TEXT NOT NULL, event_time TEXT, reason TEXT NOT NULL,
-    first_seen_at TEXT NOT NULL, PRIMARY KEY(source,event_id));
-CREATE TABLE IF NOT EXISTS run_lease(
-    name TEXT PRIMARY KEY, holder TEXT NOT NULL, expires_at TEXT NOT NULL);
-"""
 _UNHELD = "1970-01-01T00:00:00+00:00"
 
 
@@ -73,7 +57,7 @@ def lease_expiry(name: str, db_path=None) -> str | None:
 
 
 def _conn(db_path: Path | str | None = None):
-    return connect(db_path, _SCHEMA)
+    return connect(db_path)
 
 
 _read_conn = connect_readonly

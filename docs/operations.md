@@ -107,9 +107,24 @@ SQLite suits one host. To run the scheduler, API and dashboards as separate inst
 AI_TELEMETRY_DB_URL=postgresql://tip:<password>@db:5432/tip
 ```
 
-Tables are created on first use. Existing SQLite data is not migrated. The run lease,
+An empty database is built on first use. Existing SQLite data is not copied to PostgreSQL. The run lease,
 checkpoints and triage are single-statement updates, so instances cannot overwrite each
 other. Run artifacts and agent logs are still files, so instances also need a shared `data/`.
+
+## Upgrading the database
+
+After an update that changes the schema, TIP refuses to write until you upgrade, and says so. It also
+refuses when the database is newer than the code.
+
+1. Stop every TIP process: dashboard, API, scheduler, pipeline and detection. Proxies can keep running.
+2. Back up the database: the `history.db` file with its `-wal` and `-shm` files, or `pg_dump`.
+3. Upgrade the database that `AI_TELEMETRY_DB_URL` or `AI_TELEMETRY_DB_PATH` points to:
+
+```bash
+python -m reporting.migrations
+```
+
+An interrupted upgrade changes nothing; run it again. To go back to older code, restore the backup.
 
 ## Scheduler
 
@@ -136,8 +151,18 @@ when no incident changes. A delivery can be retried after an interrupted attempt
 Webhook receivers should honor its idempotency key.
 
 Closed incidents and their status history expire after `history_days`. Active
-incidents, learned tool hashes, and tool sequences are retained. Verified event
-rows follow `history_days`. The activity page shows pages from the detector's
+incidents and their findings, learned tool hashes, and tool sequences are retained.
+
+A daily agent log is kept or removed as a whole, together with its indexed events. It stays while an
+open or investigating incident uses any of its events. Removals are recorded, so detection reports any
+other log file that disappears. If you moved or lost one yourself, for example after restoring a backup,
+record why:
+
+```bash
+python -m detection.run --acknowledge-missing 2026-12-01.jsonl "moved to cold storage"
+```
+
+The activity page shows pages from the detector's
 indexed events for the selected agent and UTC interval. Run detection to index
 new activity. Current shards are reverified each run, and the detector resumes parsing after the trusted checkpoint. Closed shards with unchanged
 file metadata are reverified daily, or immediately with `python -m detection.run --full-verify`.
@@ -152,6 +177,7 @@ hosted ruleset.
 |---|---|
 | Config is valid | `python -m decision.config_validation` |
 | Pipeline works, nothing written | `python scripts/run_pipeline.py --offline --dry-run --skip-alerts` (development, with a local file) |
+| Database is up to date | `python -m reporting.migrations` (does nothing if it is) |
 | Agent log is intact | `python -m ingestion.agent_events verify` |
 | API is ready | `curl http://localhost:8000/health` |
 

@@ -14,17 +14,11 @@ from reporting.notifications import (
 )
 
 _MAX_ATTEMPTS = 5
-_SCHEMA = """
-CREATE TABLE IF NOT EXISTS alert_outbox(
-    run_id TEXT PRIMARY KEY, brief_json TEXT NOT NULL, status TEXT NOT NULL,
-    attempts INTEGER NOT NULL DEFAULT 0, created_at TEXT NOT NULL,
-    updated_at TEXT NOT NULL, last_error TEXT);
-"""
 
 
 @contextmanager
 def _connection(db_path=None):
-    with closing(connect(db_path, _SCHEMA)) as conn, conn:
+    with closing(connect(db_path)) as conn, conn:
         yield conn
 
 

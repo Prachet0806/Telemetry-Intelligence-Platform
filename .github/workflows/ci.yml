@@ -48,7 +48,7 @@ jobs:
       - name: Type check (agent-security modules)
         run: >-
           mypy --ignore-missing-imports --follow-imports=silent --explicit-package-bases
-          common/env.py reporting/db.py ingestion/agent_events.py ingestion/mcp_proxy.py
+          common/env.py reporting/db.py reporting/migrations.py ingestion/agent_events.py ingestion/mcp_proxy.py
           ingestion/otel_import.py detection/
 
       - name: Static security analysis

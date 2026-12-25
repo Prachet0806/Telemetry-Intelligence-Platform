@@ -21,6 +21,7 @@ data/processed/reference_stats.json
 data/processed/*.tmp
 data/*.tmp
 data/agent_events/
+data/g0/
 data/agent_events.jsonl
 
 # Model artifacts

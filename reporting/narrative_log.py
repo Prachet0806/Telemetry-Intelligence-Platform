@@ -15,16 +15,9 @@ from datetime import datetime, timezone
 
 from reporting.db import connect, connect_readonly
 
-_SCHEMA = """
-CREATE TABLE IF NOT EXISTS narrative_events(
-    event_id INTEGER PRIMARY KEY AUTOINCREMENT, run_id TEXT, generated_at TEXT NOT NULL,
-    source TEXT NOT NULL, fallback_reason TEXT, model TEXT, latency_ms INTEGER,
-    severity_ok INTEGER NOT NULL, exposure_ok INTEGER NOT NULL);
-"""
-
 
 def _conn(db_path=None):
-    return connect(db_path, _SCHEMA)
+    return connect(db_path)
 
 
 def record_narrative(result, run_id: str | None = None, db_path=None) -> None:

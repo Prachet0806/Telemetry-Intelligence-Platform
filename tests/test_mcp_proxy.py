@@ -280,6 +280,46 @@ def test_proxy_requires_server_command_and_agent_id(monkeypatch):
     assert exc.value.code == 2
 
 
+@pytest.mark.parametrize(
+    "value, ok",
+    [
+        ("ab", True),
+        ("run-7_a+b=c,d.e@f", True),
+        ("x" * 64, True),
+        ("x", False),
+        ("x" * 65, False),
+        ("has space", False),
+        ("slash/no", False),
+        ("caf\u00e9", False),
+        ("line\n", False),
+    ],
+)
+@pytest.mark.parametrize("source", ["flag", "env"])
+def test_host_session_must_be_a_valid_aws_session_name(
+    tmp_path, monkeypatch, capsys, value, ok, source
+):
+    """Acceptance 13."""
+    import ingestion.mcp_proxy as proxy
+
+    started = []
+    monkeypatch.setattr(
+        proxy, "run_proxy", lambda cmd, observer, *a: started.append(observer) or 0
+    )
+    args = ["--server-id", "x", "--agent-id", "a", "--log", str(tmp_path / "e.jsonl")]
+    if source == "env":
+        monkeypatch.setenv("TIP_HOST_SESSION", value)
+    else:
+        args += ["--host-session", value]
+    args += ["--", "server"]
+    if ok:
+        assert proxy.main(args) == 0 and started[0].host_session == value
+    else:
+        with pytest.raises(SystemExit) as exc:
+            proxy.main(args)
+        assert exc.value.code == 2 and not started
+        assert "--host-session" in capsys.readouterr().err
+
+
 _WRITER = """
 import sys
 sys.path.insert(0, sys.argv[3])

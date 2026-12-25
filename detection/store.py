@@ -19,68 +19,12 @@ from detection.blueprints import parse_time
 from detection.detectors import MAX_EVIDENCE
 from reporting.db import connect, connect_readonly
 
-_SCHEMA = """
-CREATE TABLE IF NOT EXISTS agent_verified_events(
-    log_path TEXT NOT NULL, event_id TEXT NOT NULL, agent_id TEXT NOT NULL, event_time TEXT NOT NULL,
-    event_type TEXT NOT NULL, payload TEXT NOT NULL, PRIMARY KEY(log_path, event_id));
-CREATE INDEX IF NOT EXISTS agent_verified_events_by_agent
-    ON agent_verified_events(log_path, agent_id, event_time, event_id);
-CREATE INDEX IF NOT EXISTS agent_verified_events_by_time
-    ON agent_verified_events(log_path, event_time, event_id);
-CREATE TABLE IF NOT EXISTS agent_log_checkpoints(
-    file_path TEXT PRIMARY KEY, identity TEXT NOT NULL, event_count INTEGER NOT NULL,
-    rejected_count INTEGER NOT NULL, checked_at TEXT NOT NULL,
-    line_count INTEGER NOT NULL, chain_head TEXT NOT NULL);
-CREATE TABLE IF NOT EXISTS agent_integrity_incidents(
-    incident_id TEXT PRIMARY KEY, log_path TEXT NOT NULL, problem TEXT NOT NULL,
-    first_seen TEXT NOT NULL, last_seen TEXT NOT NULL);
-CREATE TABLE IF NOT EXISTS agent_detection_mutex(id INTEGER PRIMARY KEY);
-INSERT INTO agent_detection_mutex VALUES(1) ON CONFLICT DO NOTHING;
-CREATE TABLE IF NOT EXISTS agent_events_processed(
-    event_id TEXT PRIMARY KEY, processed_at TEXT NOT NULL);
-CREATE TABLE IF NOT EXISTS agent_findings(
-    finding_id TEXT PRIMARY KEY, rule_id TEXT NOT NULL, rule_version TEXT NOT NULL,
-    title TEXT NOT NULL, severity TEXT NOT NULL, confidence TEXT NOT NULL,
-    agent_id TEXT NOT NULL, reason TEXT NOT NULL, blueprint_version TEXT,
-    execution_ids TEXT NOT NULL, evidence_event_ids TEXT NOT NULL,
-    first_seen TEXT NOT NULL, last_seen TEXT NOT NULL, detected_at TEXT NOT NULL);
-CREATE TABLE IF NOT EXISTS agent_tool_definitions(
-    server_id TEXT NOT NULL, tool TEXT NOT NULL, sha256 TEXT NOT NULL,
-    first_seen TEXT NOT NULL, last_seen TEXT NOT NULL, PRIMARY KEY(server_id, tool));
-CREATE TABLE IF NOT EXISTS agent_rate_buckets(
-    agent_id TEXT NOT NULL, bucket_start TEXT NOT NULL, calls INTEGER NOT NULL,
-    PRIMARY KEY(agent_id, bucket_start));
-CREATE TABLE IF NOT EXISTS agent_read_buckets(
-    agent_id TEXT NOT NULL, bucket_start TEXT NOT NULL, records INTEGER NOT NULL,
-    PRIMARY KEY(agent_id, bucket_start));
-CREATE TABLE IF NOT EXISTS agent_bulk_record_buckets(
-    agent_id TEXT NOT NULL, bucket_start TEXT NOT NULL, records INTEGER NOT NULL,
-    PRIMARY KEY(agent_id, bucket_start));
-CREATE TABLE IF NOT EXISTS agent_bulk_call_buckets(
-    agent_id TEXT NOT NULL, bucket_start TEXT NOT NULL, calls INTEGER NOT NULL,
-    PRIMARY KEY(agent_id, bucket_start));
-CREATE TABLE IF NOT EXISTS agent_finding_evidence_counts(
-    finding_id TEXT PRIMARY KEY, evaluated_count INTEGER NOT NULL);
-CREATE TABLE IF NOT EXISTS agent_exec_state(
-    agent_id TEXT NOT NULL, scope TEXT NOT NULL, execution_id TEXT NOT NULL,
-    last_tool TEXT NOT NULL, last_time TEXT NOT NULL, reads TEXT NOT NULL,
-    PRIMARY KEY(agent_id, scope, execution_id));
-CREATE TABLE IF NOT EXISTS agent_failure_state(
-    event_id TEXT PRIMARY KEY, agent_id TEXT NOT NULL, event_time TEXT NOT NULL,
-    server_id TEXT NOT NULL, tool TEXT NOT NULL, scope TEXT NOT NULL, execution_id TEXT NOT NULL);
-CREATE TABLE IF NOT EXISTS agent_baseline_meta(
-    key TEXT PRIMARY KEY, value TEXT NOT NULL);
-CREATE TABLE IF NOT EXISTS agent_baseline_audit(
-    id INTEGER PRIMARY KEY AUTOINCREMENT, run_at TEXT NOT NULL, baseline_version TEXT NOT NULL,
-    bucket_minutes TEXT NOT NULL, events_learned INTEGER NOT NULL, events_excluded INTEGER NOT NULL,
-    exclusions TEXT NOT NULL, note TEXT NOT NULL);
-CREATE TABLE IF NOT EXISTS agent_bigrams(
-    agent_id TEXT NOT NULL, a TEXT NOT NULL, b TEXT NOT NULL, count INTEGER NOT NULL,
-    PRIMARY KEY(agent_id, a, b));
-CREATE TABLE IF NOT EXISTS agent_executions(
-    agent_id TEXT NOT NULL, execution_id TEXT NOT NULL, first_seen TEXT NOT NULL,
-    PRIMARY KEY(agent_id, execution_id));
-"""
+
+MANIFEST_UPSERT = (
+    "INSERT INTO log_retention_manifest VALUES(?,?,?,?,?,?) ON CONFLICT(file_key) DO UPDATE "
+    "SET line_count=excluded.line_count,last_link=excluded.last_link,reason=excluded.reason,"
+    "status=excluded.status,updated_at=excluded.updated_at"
+)
 
 
 def _findings(
@@ -188,7 +132,7 @@ def _query_events(sql: str, args: tuple, db=None) -> list[dict]:
 
 class DetectionStore:
     def __init__(self, path: str | Path | None = None):
-        self.conn = connect(path, _SCHEMA)
+        self.conn = connect(path)
 
     def close(self) -> None:
         self.conn.close()
@@ -223,6 +167,52 @@ class DetectionStore:
             "SELECT identity,event_count,rejected_count,checked_at,line_count,chain_head FROM agent_log_checkpoints WHERE file_path=?",
             (path,),
         ).fetchone()
+
+    def missing_logs(self, log_path: str) -> list[str]:
+        """Files of this log that were indexed and are gone. Retention drops the checkpoint of a
+        file it removed, and marks one it is still removing as pending."""
+        rows = self.conn.execute(
+            "SELECT file_path FROM agent_log_checkpoints c WHERE NOT EXISTS "
+            "(SELECT 1 FROM log_retention_manifest m WHERE m.file_key=c.file_path "
+            "AND m.status='pending')"
+        ).fetchall()
+        files = [json.loads(row[0]) for row in rows]
+        return sorted(f for log, f in files if log == log_path and not Path(f).exists())
+
+    def acknowledge_missing(self, log_path, name: str, reason: str) -> None:
+        log = str(Path(log_path).resolve())
+        missing = [f for f in self.missing_logs(log) if Path(f).name == name]
+        if not missing or not reason.strip():
+            raise ValueError(
+                f"{name} is not reported as missing"
+                if not missing
+                else "a reason is required"
+            )
+        now = datetime.now(timezone.utc).isoformat()
+        with self.conn:
+            for f in missing:
+                key = json.dumps([log, f])
+                checkpoint = self.log_checkpoint(key)
+                lines, link = checkpoint[4:] if checkpoint else (0, "")
+                self.conn.execute(
+                    MANIFEST_UPSERT,
+                    (key, lines, link, f"acknowledged: {reason}", "complete", now),
+                )
+                self.conn.execute(
+                    "DELETE FROM agent_log_checkpoints WHERE file_path=?", (key,)
+                )
+
+    def indexed_unprocessed(self, log_path: str) -> list[dict]:
+        """Verified events no detector has seen. Lines before a checkpoint are not read again,
+        so the log scan alone would never return them."""
+        return [
+            json.loads(row[0])
+            for row in self.conn.execute(
+                "SELECT payload FROM agent_verified_events v WHERE log_path=? AND NOT EXISTS "
+                "(SELECT 1 FROM agent_events_processed p WHERE p.event_id=v.event_id)",
+                (log_path,),
+            )
+        ]
 
     def tool_hashes(self) -> dict[tuple[str, str], str]:
         return {
