@@ -1,0 +1,188 @@
+[
+  {
+    "eventVersion": "1.11",
+    "eventTime": "2026-12-24T05:25:34Z",
+    "eventSource": "uxc.amazonaws.com",
+    "eventName": "GetAccountColor",
+    "awsRegion": "us-east-1",
+    "eventID": "09e59b39-1ad0-46b9-b118-c5867f108e05",
+    "eventType": "AwsApiCall",
+    "eventCategory": "Management",
+    "recipientAccountId": "111122223333",
+    "readOnly": true,
+    "managementEvent": true,
+    "errorCode": "AccessDenied",
+    "sourceIPAddress": "192.0.2.1",
+    "sessionCredentialFromConsole": "true",
+    "userIdentity": {
+      "type": "AssumedRole",
+      "principalId": "AROAEXAMPLE000000004:tip-g0-39fc4b4e-d10a-4b4e-99cd-f11edd2cc747",
+      "arn": "arn:aws:sts::111122223333:assumed-role/tip-g0-initial/tip-g0-39fc4b4e-d10a-4b4e-99cd-f11edd2cc747",
+      "accountId": "111122223333",
+      "accessKeyId": "ASIAEXAMPLE000000011",
+      "sessionContext": {
+        "attributes": {
+          "creationDate": "2026-12-24T05:12:20Z",
+          "mfaAuthenticated": "false"
+        },
+        "sessionIssuer": {
+          "type": "Role",
+          "principalId": "AROAEXAMPLE000000004",
+          "arn": "arn:aws:iam::111122223333:role/tip-g0/tip-g0-initial",
+          "accountId": "111122223333",
+          "userName": "tip-g0-initial"
+        },
+        "sourceIdentity": "tip-g0-39fc4b4e-d10a-4b4e-99cd-f11edd2cc747"
+      }
+    }
+  },
+  {
+    "eventVersion": "1.11",
+    "eventTime": "2026-12-24T05:25:34Z",
+    "eventSource": "account.amazonaws.com",
+    "eventName": "GetAccountInformation",
+    "awsRegion": "us-east-1",
+    "eventID": "5e8a57a9-02d8-4e7e-abf2-956218bede0f",
+    "eventType": "AwsApiCall",
+    "eventCategory": "Management",
+    "recipientAccountId": "111122223333",
+    "readOnly": true,
+    "managementEvent": true,
+    "errorCode": "AccessDenied",
+    "sourceIPAddress": "192.0.2.1",
+    "sessionCredentialFromConsole": "true",
+    "userIdentity": {
+      "type": "AssumedRole",
+      "principalId": "AROAEXAMPLE000000004:tip-g0-39fc4b4e-d10a-4b4e-99cd-f11edd2cc747",
+      "arn": "arn:aws:sts::111122223333:assumed-role/tip-g0-initial/tip-g0-39fc4b4e-d10a-4b4e-99cd-f11edd2cc747",
+      "accountId": "111122223333",
+      "accessKeyId": "ASIAEXAMPLE000000011",
+      "sessionContext": {
+        "attributes": {
+          "creationDate": "2026-12-24T05:12:20Z",
+          "mfaAuthenticated": "false"
+        },
+        "sessionIssuer": {
+          "type": "Role",
+          "principalId": "AROAEXAMPLE000000004",
+          "arn": "arn:aws:iam::111122223333:role/tip-g0/tip-g0-initial",
+          "accountId": "111122223333",
+          "userName": "tip-g0-initial"
+        },
+        "sourceIdentity": "tip-g0-39fc4b4e-d10a-4b4e-99cd-f11edd2cc747"
+      }
+    }
+  },
+  {
+    "eventVersion": "1.11",
+    "eventTime": "2026-12-24T05:25:37Z",
+    "eventSource": "notifications.amazonaws.com",
+    "eventName": "ListManagedNotificationEvents",
+    "awsRegion": "us-east-1",
+    "eventID": "5bfc5f2e-2de7-4be7-a695-ff2bf54cb653",
+    "eventType": "AwsApiCall",
+    "eventCategory": "Management",
+    "recipientAccountId": "111122223333",
+    "readOnly": true,
+    "managementEvent": true,
+    "errorCode": "AccessDenied",
+    "sourceIPAddress": "192.0.2.1",
+    "sessionCredentialFromConsole": "true",
+    "userIdentity": {
+      "type": "AssumedRole",
+      "principalId": "AROAEXAMPLE000000004:tip-g0-39fc4b4e-d10a-4b4e-99cd-f11edd2cc747",
+      "arn": "arn:aws:sts::111122223333:assumed-role/tip-g0-initial/tip-g0-39fc4b4e-d10a-4b4e-99cd-f11edd2cc747",
+      "accountId": "111122223333",
+      "accessKeyId": "ASIAEXAMPLE000000012",
+      "sessionContext": {
+        "attributes": {
+          "creationDate": "2026-12-24T05:12:20Z",
+          "mfaAuthenticated": "false"
+        },
+        "sessionIssuer": {
+          "type": "Role",
+          "principalId": "AROAEXAMPLE000000004",
+          "arn": "arn:aws:iam::111122223333:role/tip-g0/tip-g0-initial",
+          "accountId": "111122223333",
+          "userName": "tip-g0-initial"
+        },
+        "sourceIdentity": "tip-g0-39fc4b4e-d10a-4b4e-99cd-f11edd2cc747"
+      }
+    },
+    "requestParameters": {}
+  },
+  {
+    "eventVersion": "1.11",
+    "eventTime": "2026-12-24T05:25:38Z",
+    "eventSource": "freetier.amazonaws.com",
+    "eventName": "GetAccountPlanState",
+    "awsRegion": "us-east-1",
+    "eventID": "d6f58903-9b93-4885-aded-59fc38c798cc",
+    "eventType": "AwsApiCall",
+    "eventCategory": "Management",
+    "recipientAccountId": "111122223333",
+    "readOnly": true,
+    "managementEvent": true,
+    "errorCode": "AccessDenied",
+    "sourceIPAddress": "192.0.2.1",
+    "sessionCredentialFromConsole": "true",
+    "userIdentity": {
+      "type": "AssumedRole",
+      "principalId": "AROAEXAMPLE000000004:tip-g0-39fc4b4e-d10a-4b4e-99cd-f11edd2cc747",
+      "arn": "arn:aws:sts::111122223333:assumed-role/tip-g0-initial/tip-g0-39fc4b4e-d10a-4b4e-99cd-f11edd2cc747",
+      "accountId": "111122223333",
+      "accessKeyId": "ASIAEXAMPLE000000011",
+      "sessionContext": {
+        "attributes": {
+          "creationDate": "2026-12-24T05:12:20Z",
+          "mfaAuthenticated": "false"
+        },
+        "sessionIssuer": {
+          "type": "Role",
+          "principalId": "AROAEXAMPLE000000004",
+          "arn": "arn:aws:iam::111122223333:role/tip-g0/tip-g0-initial",
+          "accountId": "111122223333",
+          "userName": "tip-g0-initial"
+        },
+        "sourceIdentity": "tip-g0-39fc4b4e-d10a-4b4e-99cd-f11edd2cc747"
+      }
+    }
+  },
+  {
+    "eventVersion": "1.11",
+    "eventTime": "2026-12-24T05:25:38Z",
+    "eventSource": "iam.amazonaws.com",
+    "eventName": "GetRole",
+    "awsRegion": "us-east-1",
+    "eventID": "330336df-c823-408a-9c53-ea351eae6bd1",
+    "eventType": "AwsApiCall",
+    "eventCategory": "Management",
+    "recipientAccountId": "111122223333",
+    "readOnly": true,
+    "managementEvent": true,
+    "errorCode": "AccessDenied",
+    "sourceIPAddress": "192.0.2.1",
+    "sessionCredentialFromConsole": "true",
+    "userIdentity": {
+      "type": "AssumedRole",
+      "principalId": "AROAEXAMPLE000000004:tip-g0-39fc4b4e-d10a-4b4e-99cd-f11edd2cc747",
+      "arn": "arn:aws:sts::111122223333:assumed-role/tip-g0-initial/tip-g0-39fc4b4e-d10a-4b4e-99cd-f11edd2cc747",
+      "accountId": "111122223333",
+      "accessKeyId": "ASIAEXAMPLE000000013",
+      "sessionContext": {
+        "attributes": {
+          "creationDate": "2026-12-24T05:12:20Z",
+          "mfaAuthenticated": "false"
+        },
+        "sessionIssuer": {
+          "type": "Role",
+          "principalId": "AROAEXAMPLE000000004",
+          "arn": "arn:aws:iam::111122223333:role/tip-g0/tip-g0-initial",
+          "accountId": "111122223333",
+          "userName": "tip-g0-initial"
+        },
+        "sourceIdentity": "tip-g0-39fc4b4e-d10a-4b4e-99cd-f11edd2cc747"
+      }
+    }
+  }
+]

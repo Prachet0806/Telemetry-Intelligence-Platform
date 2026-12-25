@@ -1,0 +1,39 @@
+[
+  {
+    "eventVersion": "1.11",
+    "eventTime": "2026-12-24T05:12:07Z",
+    "eventSource": "kms.amazonaws.com",
+    "eventName": "GenerateDataKey",
+    "awsRegion": "us-east-1",
+    "eventID": "38910299-694d-490f-ba1c-527ed7a6afdc",
+    "eventType": "AwsApiCall",
+    "eventCategory": "Management",
+    "recipientAccountId": "111122223333",
+    "readOnly": true,
+    "managementEvent": true,
+    "sourceIPAddress": "fas.s3.amazonaws.com",
+    "userIdentity": {
+      "type": "AssumedRole",
+      "principalId": "AROAEXAMPLE000000004:tip-g0-ad9dfa7a-03c5-4d3d-8bcb-89ce809b0415",
+      "arn": "arn:aws:sts::111122223333:assumed-role/tip-g0-initial/tip-g0-ad9dfa7a-03c5-4d3d-8bcb-89ce809b0415",
+      "accountId": "111122223333",
+      "accessKeyId": "ASIAEXAMPLE000000008",
+      "invokedBy": "fas.s3.amazonaws.com",
+      "sessionContext": {
+        "attributes": {
+          "creationDate": "2026-12-24T05:11:46Z",
+          "mfaAuthenticated": "false"
+        },
+        "sessionIssuer": {
+          "type": "Role",
+          "principalId": "AROAEXAMPLE000000004",
+          "arn": "arn:aws:iam::111122223333:role/tip-g0/tip-g0-initial",
+          "accountId": "111122223333",
+          "userName": "tip-g0-initial"
+        },
+        "sourceIdentity": "tip-g0-ad9dfa7a-03c5-4d3d-8bcb-89ce809b0415"
+      }
+    },
+    "requestParameters": {}
+  }
+]
