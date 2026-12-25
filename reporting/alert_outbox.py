@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import json
-from contextlib import closing, contextmanager
+from contextlib import closing, contextmanager, nullcontext
 from datetime import datetime, timedelta, timezone
 
 from reporting.db import connect
@@ -23,16 +23,19 @@ def _connection(db_path=None):
 
 
 def enqueue_alert(
-    run_id: str, brief: dict, db_path=None, *, cfg: dict | None = None
+    run_id: str, brief: dict, db_path=None, *, cfg: dict | None = None, conn=None
 ) -> bool:
-    """Queue an eligible alert once. Returns whether a new row was created."""
+    """Queue an eligible alert once. Returns whether a new row was created.
+
+    With ``conn`` the alert is part of the caller's transaction and is lost if that fails.
+    """
     if cfg is None:
         cfg = _load_alert_config()
     if not should_alert(str(brief.get("Severity", "Low")), cfg):
         return False
     now = datetime.now(timezone.utc).isoformat()
-    with _connection(db_path) as conn:
-        cur = conn.execute(
+    with nullcontext(conn) if conn else _connection(db_path) as c:
+        cur = c.execute(
             "INSERT INTO alert_outbox"
             " (run_id,brief_json,status,attempts,created_at,updated_at,last_error)"
             " VALUES(?,?,'pending',0,?,?,NULL) ON CONFLICT DO NOTHING",

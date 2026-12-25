@@ -38,7 +38,7 @@ jobs:
           pip install -r requirements-dev.txt
 
       - name: Syntax check (compileall)
-        run: python -m compileall -q api ingestion processing ml decision reporting explainability dashboard scripts tests demo detection scenarios common
+        run: python -m compileall -q api ingestion processing ml decision reporting explainability dashboard scripts tests demo detection cloud_detection correlation scenarios common
 
       - name: Lint and format
         run: |
@@ -49,10 +49,10 @@ jobs:
         run: >-
           mypy --ignore-missing-imports --follow-imports=silent --explicit-package-bases
           common/env.py reporting/db.py reporting/migrations.py ingestion/agent_events.py ingestion/mcp_proxy.py
-          ingestion/otel_import.py ingestion/log_keys.py ingestion/cloud_evidence.py detection/
+          ingestion/otel_import.py ingestion/log_keys.py ingestion/cloud_evidence.py detection/ cloud_detection/ correlation/
 
       - name: Static security analysis
-        run: bandit -q -r api common dashboard decision detection ingestion ml processing reporting scripts scenarios demo -ll
+        run: bandit -q -r api cloud_detection common correlation dashboard decision detection ingestion ml processing reporting scripts scenarios demo -ll
 
       - name: Dependency vulnerabilities
         run: pip-audit -r requirements.txt
@@ -62,14 +62,14 @@ jobs:
 
       - name: Test suite (with agent-pipeline coverage)
         run: >-
-          pytest -q --cov=ingestion --cov=detection --cov=common
+          pytest -q --cov=ingestion --cov=detection --cov=cloud_detection --cov=correlation --cov=common
           --cov=api --cov=reporting --cov=ml --cov=dashboard
           --cov-report=term-missing:skip-covered
         env:
           TIP_TEST_DB_URL: postgresql://tip:tip@localhost:5432/tip
 
       - name: Agent-pipeline coverage gate
-        run: coverage report --include="ingestion/*,detection/*,common/*" --fail-under=85
+        run: coverage report --include="ingestion/*,detection/*,cloud_detection/*,correlation/*,common/*" --fail-under=85
 
       - name: API, reporting, and ML coverage gate
         run: coverage report --include="api/*,reporting/*,ml/*" --fail-under=73

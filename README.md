@@ -123,13 +123,13 @@ Rules determine severity and ML provides supporting signals. The supervised mode
 |---|---|
 | [Write-up](docs/writeup.md) | The story: what was built, what measuring changed, what it doesn't show |
 | [Agent security reference](docs/agent-security.md) | Proxy settings, events, blueprints, detection, incidents, evaluation gates |
-| [Detection catalogue](docs/detection-catalogue.md) | The eight rules, framework mapping, known limits |
+| [Detection catalogue](docs/detection-catalogue.md) | The agent and cloud rules, framework mapping, known limits |
 | [Threat model](docs/threat-model.md) | Trust boundaries, coverage and gaps |
 | [Real-agent report](docs/real-agent-results.md) | Generated results on live Claude sessions |
 | [Evaluation report](docs/eval-results.md) | Generated results on scripted traffic, by scenario and rule |
 | [Cloud pipeline](docs/cloud-pipeline.md) | Sources, schema, decision logic, artifacts, alerting |
 | [Operations](docs/operations.md) | Environment variables, Compose, SSO, API, PostgreSQL, scheduler, retention |
-| [Contracts](docs/contracts.md), [AWS deployer guide](docs/aws-deployer-guide.md) | Linking agent sessions to AWS activity: agreed rules, mostly not built yet |
+| [Contracts](docs/contracts.md), [AWS deployer guide](docs/aws-deployer-guide.md) | Linking agent sessions to AWS activity: the rules TIP follows, and what the launcher must set up |
 | [Roadmap](ROADMAP.md) | What is done and what is open |
 
 ## Repository layout
@@ -138,6 +138,7 @@ Rules determine severity and ML provides supporting signals. The supervised mode
 |---|---|
 | `ingestion/` | MCP proxy, agent events, OpenTelemetry import; CloudWatch and file sources |
 | `detection/` | Detectors, blueprints, baselines, incidents |
+| `cloud_detection/`, `correlation/` | Which agent made an AWS call, cloud rules, and joining both into incidents |
 | `blueprints/` | What each agent is approved to do |
 | `scenarios/` | Attack simulation, real-agent capture, scoring and CI gates |
 | `demo/` | Scripted support agent and MCP servers (no MCP SDK needed) |

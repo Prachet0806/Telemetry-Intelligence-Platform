@@ -1,0 +1,13 @@
+# Cloud detection (python -m cloud_detection.run). Every value is provisional until measured
+# on real traffic; see docs/contracts.md.
+
+# How long an AWS session may name an unknown host session before that is final. At least twice
+# the interval between agent detection runs (6 hours in config/scheduler.yaml), plus one hour.
+pending_deadline_hours: 13
+
+# Longest expected time from an AWS call to its arrival in CloudWatch Logs. Slower events are
+# still analysed, and counted in the run's output.
+delivery_delay_seconds: 317
+
+# CLD-001 fires when one call touches more resources than this.
+high_resource_count: 25

@@ -1,3 +1,4 @@
+import os
 import sys
 from pathlib import Path
 
@@ -78,3 +79,19 @@ def _isolated_database(tmp_path, monkeypatch):
     )  # PostgreSQL only where a test asks for it
     # Tests run as local development; tests of production behaviour unset or override it.
     monkeypatch.setenv("APP_ENV", "development")
+
+
+@pytest.fixture(params=["sqlite", "postgres"])
+def db(request, tmp_path):
+    """An empty database of each kind. PostgreSQL needs TIP_TEST_DB_URL, a disposable one."""
+    if request.param == "sqlite":
+        return str(tmp_path / "t.db")
+    url = os.getenv("TIP_TEST_DB_URL", "")
+    if not url.startswith("postgres"):
+        pytest.skip("set TIP_TEST_DB_URL to run")
+    import psycopg
+
+    with psycopg.connect(url, autocommit=True) as c:
+        c.execute("DROP SCHEMA public CASCADE")
+        c.execute("CREATE SCHEMA public")
+    return url

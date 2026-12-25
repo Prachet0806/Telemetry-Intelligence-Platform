@@ -28,11 +28,15 @@ def _load_config(relative_path: str) -> dict:
     return data
 
 
-def _validate_log_keys() -> None:
+def _validate_bindings() -> None:
+    from cloud_detection.bindings import Bindings
+    from cloud_detection.run import load_settings
+    from detection.blueprints import load_blueprints
     from ingestion.log_keys import load_log_keys
 
     try:
-        load_log_keys()
+        Bindings(load_blueprints()).check_log_keys(load_log_keys())
+        load_settings()
     except (ValueError, yaml.YAMLError) as exc:
         raise ValueError(f"[CONFIG] {exc}") from exc
 
@@ -486,7 +490,7 @@ def validate_configs() -> list[str]:
     from detection.blueprints import load_tool_classes
 
     load_tool_classes()
-    _validate_log_keys()
+    _validate_bindings()
     _validate_severity_thresholds()
     _validate_impact_model()
     _validate_playbooks()

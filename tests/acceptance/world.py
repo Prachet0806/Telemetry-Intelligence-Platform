@@ -1,11 +1,13 @@
 """One agent, one AWS role and one clock, for the end-to-end acceptance tests."""
 
 import importlib
-import sqlite3
+from contextlib import closing
 from datetime import timedelta
 
+from correlation.owner import set_owner
 from detection.run import run_detection
 from ingestion.agent_events import EventLog, make_event
+from reporting.db import connect
 from tests.test_detection import AGENT, T0, call
 
 ACCOUNT = "111122223333"
@@ -20,6 +22,7 @@ versions:
   - version: 1
     effective_from: "2026-01-01T00:00:00Z"
     approved_tools: {{customer-db: [get_customer]}}
+    approval: {{by: security, at: "2026-01-01T00:00:00Z"}}
     cloud_principals:
       - {{role_arn: "{ROLE}", exclusive: true, role_use: initial}}
 """
@@ -90,13 +93,13 @@ versions:
 
 
 class World:
-    """``need`` names the module that the test's gate delivers. It is imported first, so until
-    then the test fails with ModuleNotFoundError and for no other reason."""
+    """``need`` names the module under test, kept as ``module``."""
 
-    def __init__(self, tmp_path, need, blueprint=BLUEPRINT):
+    def __init__(self, tmp_path, need, blueprint=BLUEPRINT, db=None):
         self.module = importlib.import_module(need)
         self.root = tmp_path
-        self.db = tmp_path / "tip.db"
+        self.db = db or tmp_path / "tip.db"
+        self.now = T0 + timedelta(hours=1)
         self.agent_log = (
             tmp_path / "agent"
         )  # signed with the agent's own key (conftest.py)
@@ -104,6 +107,10 @@ class World:
         self.blueprints = tmp_path / "blueprints"
         self.blueprints.mkdir()
         (self.blueprints / "a.yaml").write_text(blueprint, encoding="utf-8")
+        if (
+            need == "correlation.run"
+        ):  # these tests are about incidents, not the rehearsal
+            set_owner("correlation", self.db)
 
     def session_start(self, h="H1", agent=AGENT, t=0):
         event = make_event(
@@ -123,38 +130,50 @@ class World:
         )
 
     def detect_agents(self):
-        return run_detection(self.agent_log, self.db, blueprint_dir=self.blueprints)
+        summary = run_detection(self.agent_log, self.db, blueprint_dir=self.blueprints)
+        self.execute(
+            "UPDATE watermark SET last_event_time=? WHERE source='agent_index'",
+            (self.now.isoformat(),),
+        )
+        return summary
 
     def ingest(self, *records, source_class="cloudtrail_cwl"):
         from ingestion.cloud_evidence import ingest
 
-        return ingest(
+        result = ingest(
             [list(records)], db=self.db, log=self.cloud_log, source_class=source_class
         )
+        self.execute(
+            "UPDATE cloud_verified_events SET indexed_at=? WHERE analysed_at IS NULL",
+            (self.now.isoformat(),),
+        )
+        return result
 
-    def detect_cloud(self, now=T0 + timedelta(hours=1)):
+    def detect_cloud(self):
         from cloud_detection.run import run_cloud_detection
 
-        return run_cloud_detection(
-            self.db, log=self.cloud_log, blueprint_dir=self.blueprints, now=now
-        )
+        return run_cloud_detection(self.db, blueprint_dir=self.blueprints, now=self.now)
 
     def correlate(self):
         from correlation.run import run_correlation
 
         return run_correlation(self.db)
 
-    def everything(self, now=T0 + timedelta(hours=1)):
+    def everything(self):
         self.detect_agents()
-        self.detect_cloud(now)
+        self.detect_cloud()
         self.correlate()
 
     def rows(self, sql, args=()):
-        conn = sqlite3.connect(self.db)
+        conn = connect(self.db)
         try:
             return conn.execute(sql, args).fetchall()
         finally:
             conn.close()
+
+    def execute(self, sql, args=()):
+        with closing(connect(self.db)) as conn, conn:
+            conn.execute(sql, args)
 
     def cld004(self):
         """Reasons of the CLD-004 findings that still stand."""

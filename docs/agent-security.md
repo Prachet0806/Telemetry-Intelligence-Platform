@@ -169,6 +169,20 @@ versions:                       # add versions, never edit one in place
 
 Each event is judged by the version in force at its own time. Invalid files stop the run.
 
+**AWS roles** (schema version 2, provisional). To link an agent to what it does in AWS, add the roles
+it may use to a version. `exclusive` and `role_use` have no default, `approval` is required, and the agent
+needs [its own log key](#one-key-per-agent):
+
+```yaml
+    cloud_principals:
+      - role_arn: arn:aws:iam::111122223333:role/agents/support-agent
+        exclusive: true      # only this agent may use the role
+        role_use: initial    # assumed by the launcher; chained: assumed from another role
+```
+
+This approves nothing in AWS: it tells TIP which use to expect. The launcher must also set the session
+name and SourceIdentity ([deployer guide](aws-deployer-guide.md)).
+
 **Pin tool definitions** so a server that was already poisoned when first seen is still
 caught. This prints each tool's hash with its description. Read the descriptions before
 pasting: pinning approves exactly that text, and the agent will follow it.
@@ -203,6 +217,18 @@ changing it, or if a baseline learned something bad, reset them with a recorded 
 python -m detection.run --reset-baselines "bucket width changed to 30 minutes"
 ```
 
+### AWS activity
+
+```bash
+python -m cloud_detection.run     # after the pipeline and detection.run
+python -m correlation.run
+```
+
+The first links each AWS session to an agent and applies the [CLD rules](detection-catalogue.md#cloud-rules).
+The second joins agent and cloud findings into incidents. It starts as a **rehearsal** that changes no
+incident and sends nothing; [operations](operations.md#agent-and-cloud-incidents) explains how to compare it
+and switch over. Until then, cloud findings are stored but do not appear on the dashboard.
+
 ## 5. Incidents
 
 - A medium or high finding opens an incident. Any finding for the same agent within
@@ -213,6 +239,8 @@ python -m detection.run --reset-baselines "bucket width changed to 30 minutes"
 - People move incidents through `open → investigating → resolved / false_positive`. Closing
   needs a reason, and every change records who made it.
 - A resolved incident reopens if one of its findings recurs. A false positive stays closed.
+- Once correlation is switched on, an incident is about an agent or an AWS principal. It can hold both agent and
+  cloud findings, and becomes `critical` when a high finding of each kind comes from one session.
 
 The **Agent Activity** page is the workspace: agents with their blueprint and open
 incidents; per incident, the evidence chain from each finding (rule version, blueprint

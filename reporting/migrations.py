@@ -225,11 +225,130 @@ ALTER TABLE agent_verified_events ADD COLUMN line_number INTEGER NOT NULL DEFAUL
         )
 
 
+_FINDINGS = """
+-- detection/store.py (domain agent) and cloud_detection/run.py (domain cloud)
+CREATE TABLE findings(
+    finding_id TEXT PRIMARY KEY, domain TEXT NOT NULL, detector_id TEXT NOT NULL,
+    detector_version TEXT NOT NULL, title TEXT NOT NULL, reason TEXT NOT NULL,
+    severity TEXT NOT NULL, confidence TEXT NOT NULL, entity_id TEXT NOT NULL,
+    principal_entity_id TEXT NOT NULL DEFAULT '', blueprint_version TEXT,
+    event_time TEXT NOT NULL, last_event_time TEXT NOT NULL, detected_at TEXT NOT NULL,
+    attribution_state TEXT NOT NULL DEFAULT 'resolved',
+    attribution_reason TEXT NOT NULL DEFAULT '', retracted_at TEXT, retraction_reason TEXT,
+    attributes TEXT NOT NULL, evidence_refs TEXT NOT NULL, provenance TEXT NOT NULL DEFAULT '{}',
+    recipient_account_id TEXT NOT NULL DEFAULT '', issuer_arn TEXT NOT NULL DEFAULT '',
+    session_instance TEXT NOT NULL DEFAULT '');
+CREATE INDEX findings_by_session ON findings(recipient_account_id, issuer_arn, session_instance);
+CREATE TABLE finding_history(
+    id INTEGER PRIMARY KEY AUTOINCREMENT, finding_id TEXT NOT NULL, field TEXT NOT NULL,
+    old_value TEXT, new_value TEXT, actor TEXT NOT NULL, reason TEXT NOT NULL,
+    changed_at TEXT NOT NULL);
+CREATE INDEX finding_history_by_finding ON finding_history(finding_id);
+CREATE TABLE cloud_sessions(
+    recipient_account_id TEXT NOT NULL, issuer_arn TEXT NOT NULL, session_instance TEXT NOT NULL,
+    source_identity TEXT NOT NULL, session_name TEXT NOT NULL, first_event_time TEXT NOT NULL,
+    last_event_time TEXT NOT NULL, deadline TEXT NOT NULL, mapping_state TEXT NOT NULL,
+    agent_id TEXT, judged TEXT NOT NULL,
+    PRIMARY KEY(recipient_account_id, issuer_arn, session_instance));
+CREATE INDEX cloud_sessions_by_identity ON cloud_sessions(source_identity);
+ALTER TABLE cloud_verified_events ADD COLUMN analysed_at TEXT;
+CREATE INDEX cloud_verified_events_by_analysis ON cloud_verified_events(analysed_at);
+"""
+
+
+def _canonical_findings(conn: Any) -> None:
+    from reporting.db import run_ddl
+
+    for statement in _statements(_FINDINGS):
+        run_ddl(conn, statement)
+    # Which host session older findings came from was not kept, so they have none.
+    conn.executemany(
+        "INSERT INTO findings(finding_id,domain,detector_id,detector_version,title,reason,"
+        "severity,confidence,entity_id,blueprint_version,event_time,last_event_time,detected_at,"
+        "attributes,evidence_refs) VALUES(?,'agent',?,?,?,?,?,?,?,?,?,?,?,?,?)",
+        [
+            (
+                *row[:7],
+                f"agent:{row[7]}",
+                *row[8:12],
+                '{"host_sessions": []}',
+                json.dumps([{"event_id": i} for i in json.loads(row[12])]),
+            )
+            for row in conn.execute(
+                "SELECT finding_id,rule_id,rule_version,title,reason,severity,confidence,"
+                "agent_id,blueprint_version,first_seen,last_seen,detected_at,evidence_event_ids "
+                "FROM agent_findings"
+            ).fetchall()
+        ],
+    )
+
+
+# Shared by the real tables and their shadow_ copies.
+_MEMBERSHIP = """level INTEGER, rationale TEXT NOT NULL DEFAULT '', matched_finding_id TEXT,
+    host_session TEXT NOT NULL DEFAULT '', binding_version TEXT,
+    move_count INTEGER NOT NULL DEFAULT 0, deferred_entity_id TEXT, deferred_reason TEXT,
+    deferred_at TEXT"""
+_LINKS = """from_id TEXT NOT NULL, to_id TEXT NOT NULL,
+    kind TEXT NOT NULL CHECK(kind IN ('re_attributed_to','related_to')),
+    finding_id TEXT NOT NULL, reason TEXT NOT NULL, actor TEXT NOT NULL, created_at TEXT NOT NULL,
+    UNIQUE(from_id, to_id, kind, finding_id), CHECK(from_id <> to_id)"""
+
+# correlation/. Older code refuses this database, so it can't recreate the renamed tables.
+_INCIDENT_TABLES = (
+    """
+ALTER TABLE agent_incidents RENAME TO incidents;
+ALTER TABLE incidents RENAME COLUMN agent_id TO entity_id;
+ALTER TABLE incidents ADD COLUMN computed_severity TEXT NOT NULL DEFAULT '';
+ALTER TABLE agent_incident_history RENAME TO incident_history;
+ALTER TABLE agent_incident_findings RENAME TO incident_findings;
+"""
+    + "".join(
+        f"ALTER TABLE incident_findings ADD COLUMN {' '.join(column.split())};\n"
+        for column in _MEMBERSHIP.split(",")
+    )
+    + f"""
+CREATE INDEX incident_findings_by_incident ON incident_findings(incident_id);
+CREATE TABLE incident_links({_LINKS});
+CREATE TABLE incident_owner(id INTEGER PRIMARY KEY, owner TEXT NOT NULL);
+CREATE TABLE correlation_runs(
+    id INTEGER PRIMARY KEY AUTOINCREMENT, started_at TEXT NOT NULL, mode TEXT NOT NULL,
+    input_sha256 TEXT NOT NULL, findings INTEGER NOT NULL);
+CREATE TABLE shadow_incidents(
+    incident_id TEXT PRIMARY KEY, entity_id TEXT NOT NULL, status TEXT NOT NULL,
+    severity TEXT NOT NULL, title TEXT NOT NULL, opened_at TEXT NOT NULL,
+    first_seen TEXT NOT NULL, last_seen TEXT NOT NULL, alerted_severity TEXT,
+    computed_severity TEXT NOT NULL);
+CREATE TABLE shadow_incident_findings(
+    finding_id TEXT PRIMARY KEY, incident_id TEXT NOT NULL, {_MEMBERSHIP});
+CREATE TABLE shadow_incident_history(
+    id INTEGER PRIMARY KEY, incident_id TEXT NOT NULL, old_status TEXT,
+    new_status TEXT NOT NULL, actor TEXT NOT NULL, reason TEXT NOT NULL, changed_at TEXT NOT NULL);
+CREATE TABLE shadow_incident_links({_LINKS});
+CREATE TABLE shadow_alert_keys(alert_key TEXT PRIMARY KEY, created_at TEXT NOT NULL);
+CREATE TABLE shadow_state(id INTEGER PRIMARY KEY, synced_history INTEGER);
+"""
+)
+
+
+def _unified_incidents(conn: Any) -> None:
+    from reporting.db import run_ddl
+
+    for statement in _statements(_INCIDENT_TABLES):
+        run_ddl(conn, statement)
+    conn.execute(
+        "UPDATE incidents SET entity_id='agent:'||entity_id,computed_severity=severity"
+    )
+    conn.execute("INSERT INTO incident_owner VALUES(1,'detection')")
+    conn.execute("INSERT INTO shadow_state VALUES(1,NULL)")
+
+
 MIGRATIONS: list[str | Callable[[Any], None]] = [
     _BASELINE,
     _retention_manifest,
     _CLOUD_EVIDENCE,
     _agent_sessions,
+    _canonical_findings,
+    _unified_incidents,
 ]
 
 

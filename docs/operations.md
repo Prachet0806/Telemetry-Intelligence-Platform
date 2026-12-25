@@ -147,11 +147,38 @@ python -m detection.run --log data/cloud_evidence --acknowledge-missing cloud/20
 
 ## Scheduler
 
-`python scripts/scheduler.py` runs the pipeline, then agent detection, every
-`interval_hours`. One failing does not skip the other. Configure it in
+`python scripts/scheduler.py` runs the pipeline, agent detection, cloud detection and correlation, in that
+order, every `interval_hours`. One failing does not skip the others. Configure it in
 `config/scheduler.yaml`: it ships with `enabled: false` and `interval_hours: 6`. Agent
 findings appear only when detection runs, so set it to 1 to match the published detection
 times.
+
+If you make the interval longer than 6 hours, raise `pending_deadline_hours` in `config/cloud_detection.yaml` to
+at least twice the interval, or slow agent logs will look like unknown sessions.
+
+## Agent and cloud incidents
+
+Two programs can group findings into incidents. A setting in the database says which one owns them:
+
+| Owner | Groups | The other one |
+|---|---|---|
+| `detection` (default) | Agent findings | `correlation.run` rehearses in the `shadow_*` tables and sends nothing |
+| `correlation` | Agent and cloud findings | `detection.run` stores findings and leaves incidents alone |
+
+Let the rehearsal run for a while, then compare `shadow_incidents` with `incidents`, and `shadow_alert_keys`
+(alerts it would have sent) with `alert_outbox`. To switch, or switch back:
+
+```bash
+python -m correlation.owner correlation
+python -m correlation.owner detection
+python -m correlation.owner               # shows the owner
+```
+
+A switch waits for a run in progress and repeats no alert. The first run after it alerts on cloud findings that
+were already stored. After switching back, incidents with cloud findings stay as they are.
+
+`python -m cloud_detection.run` prints how many AWS sessions still wait for their agent, how long the oldest
+has waited, and how many are claimed by two agents.
 
 ## Retention
 

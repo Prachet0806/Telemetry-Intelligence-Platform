@@ -1,5 +1,5 @@
 # scripts/scheduler.py
-"""Scheduled runner (#2): the pipeline, then agent detection, every interval_hours.
+"""Scheduled runner (#2): the pipeline, both detections, then correlation, every interval_hours.
 
 Catch-up after downtime comes from the pipeline's watermark and detection's
 processed-event marks, not from the scheduler: each run picks up where the last
@@ -21,6 +21,8 @@ if str(PROJECT_ROOT) not in sys.path:  # run as a script, only scripts/ is on th
 STEPS = {
     "pipeline": [sys.executable, str(PROJECT_ROOT / "scripts" / "run_pipeline.py")],
     "agent detection": [sys.executable, "-m", "detection.run"],
+    "cloud detection": [sys.executable, "-m", "cloud_detection.run"],
+    "correlation": [sys.executable, "-m", "correlation.run"],
 }
 
 

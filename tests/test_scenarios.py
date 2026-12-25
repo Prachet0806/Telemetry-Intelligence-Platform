@@ -174,3 +174,13 @@ def test_isolation_forest_exposes_its_threshold():
         np.random.default_rng(0).normal(size=(50, 3)), 0.1
     )
     assert isinstance(model.score_threshold_, float)
+
+
+def test_cloud_scenarios_give_exactly_the_expected_findings():
+    from scenarios.cloud import check_cloud, render_cloud, run_cloud
+
+    results = run_cloud()
+    assert check_cloud(results) == []
+    assert "| `normal_session` | none | none |" in render_cloud(results)
+    results["iam_write"]["severity"] = "medium"
+    assert len(check_cloud(results)) == 1

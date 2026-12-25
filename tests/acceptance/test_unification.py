@@ -26,13 +26,8 @@ AGENT_ENTITY = f"agent:{AGENT}"
 ROLE_ENTITY = f"aws-role:{ROLE}"
 
 
-def gate(name):
-    """Expected to fail only because the gate's module is missing; any other failure is real."""
-    return pytest.mark.xfail(strict=True, raises=ModuleNotFoundError, reason=name)
-
-
-def test_the_acceptance_records_are_readable_today():
-    """Keeps the shared builders honest while everything that uses them is expected to fail."""
+def test_the_acceptance_records_are_readable():
+    """Keeps the shared builders honest whatever the code under test does."""
     event = normalize_cloudtrail_event(iam_write())
     assert event["event_type"] == "iam_change" and event["action"] == "CreateAccessKey"
     issuer = iam_write()["userIdentity"]["sessionContext"]
@@ -109,7 +104,6 @@ def test_09_session_without_tool_calls_is_mapped(tmp_path):
 # -- G4: attribution and cloud detection --------------------------------------------------
 
 
-@gate("G4")
 def test_04_changed_session_name_is_attributed_and_flagged(tmp_path):
     w = World(tmp_path, "cloud_detection.run")
     w.session_start("H1")
@@ -120,7 +114,6 @@ def test_04_changed_session_name_is_attributed_and_flagged(tmp_path):
     assert w.cld004() == ["session_name_mismatch"]
 
 
-@gate("G4")
 def test_05_unbound_role_is_flagged_and_stays_attributed(tmp_path):
     w = World(tmp_path, "cloud_detection.run")
     w.session_start("H1")
@@ -133,7 +126,6 @@ def test_05_unbound_role_is_flagged_and_stays_attributed(tmp_path):
     ) == [(AGENT_ENTITY, "boundary_violation")]
 
 
-@gate("G4")
 def test_06_exclusive_role_without_source_identity_is_flagged_at_once(tmp_path):
     w = World(tmp_path, "cloud_detection.run")
     w.ingest(iam_write(h=None))
@@ -142,7 +134,6 @@ def test_06_exclusive_role_without_source_identity_is_flagged_at_once(tmp_path):
     assert w.cloud_finding()[2] == AGENT_ENTITY
 
 
-@gate("G4")
 def test_07_unmapped_source_identity_is_pending_first(tmp_path):
     w = World(tmp_path, "cloud_detection.run")
     w.ingest(iam_write())
@@ -151,7 +142,6 @@ def test_07_unmapped_source_identity_is_pending_first(tmp_path):
     assert w.cloud_finding()[2:] == (ROLE_ENTITY, "pending")
 
 
-@gate("G4")
 def test_08_pending_resolves_when_the_session_start_is_indexed(tmp_path):
     w = World(tmp_path, "cloud_detection.run")
     w.ingest(iam_write())
@@ -162,7 +152,6 @@ def test_08_pending_resolves_when_the_session_start_is_indexed(tmp_path):
     assert w.cloud_finding()[2:] == (AGENT_ENTITY, "resolved") and w.cld004() == []
 
 
-@gate("G4")
 def test_14_attach_role_policy_by_an_aws_service(tmp_path):
     w = World(tmp_path, "cloud_detection.run")
     service = {"type": "AWSService", "invokedBy": "cloudformation.amazonaws.com"}
@@ -186,7 +175,6 @@ def test_14_attach_role_policy_by_an_aws_service(tmp_path):
 # -- G5a: correlation ---------------------------------------------------------------------
 
 
-@gate("G5a")
 def test_01_same_session_joins_at_level_1(tmp_path):
     w = World(tmp_path, "correlation.run")
     w.session_start("H1")
@@ -196,7 +184,6 @@ def test_01_same_session_joins_at_level_1(tmp_path):
     assert w.cloud_finding() == (w.agent_incident(), 1, AGENT_ENTITY, "resolved")
 
 
-@gate("G5a")
 def test_02_cloud_finding_delivered_late_joins_its_session(tmp_path):
     w = World(tmp_path, "correlation.run")
     w.session_start("H1")
@@ -208,7 +195,6 @@ def test_02_cloud_finding_delivered_late_joins_its_session(tmp_path):
     assert w.cloud_finding()[:2] == (before, 1)
 
 
-@gate("G5a")
 def test_03_another_session_of_the_same_role_does_not_join(tmp_path):
     w = World(tmp_path, "correlation.run")
     w.session_start("H1")
@@ -221,17 +207,16 @@ def test_03_another_session_of_the_same_role_does_not_join(tmp_path):
 
 
 def _principal_incident_then_mapping(w):
-    """A cloud finding on its own incident, whose session is then mapped to the agent."""
-    w.agent_attack("H1")
+    """A cloud finding on its role's own incident; then its session turns out to be the agent's."""
     w.ingest(iam_write())
     w.everything()
     source = w.cloud_finding()[0]
-    assert source != w.agent_incident()
+    assert w.cloud_finding()[2] == ROLE_ENTITY
     w.session_start("H1")
+    w.agent_attack("H1")
     return source
 
 
-@gate("G5a")
 def test_10_untriaged_incident_gives_up_its_finding_and_a_triaged_one_keeps_it(
     tmp_path,
 ):
@@ -252,7 +237,6 @@ def test_10_untriaged_incident_gives_up_its_finding_and_a_triaged_one_keeps_it(
             assert owner == w.agent_incident() and links == [("re_attributed_to",)]
 
 
-@gate("G5a")
 def test_11_emptied_incident_is_resolved_and_names_its_successor(tmp_path):
     w = World(tmp_path, "correlation.run")
     source = _principal_incident_then_mapping(w)
@@ -265,9 +249,8 @@ def test_11_emptied_incident_is_resolved_and_names_its_successor(tmp_path):
     assert reasons == [(f"re-attributed to {w.agent_incident()}",)]
 
 
-@gate("G5a")
-def test_12_concurrent_triage_is_never_overwritten(tmp_path):
-    w = World(tmp_path, "correlation.run")
+def test_12_concurrent_triage_is_never_overwritten(tmp_path, db):
+    w = World(tmp_path, "correlation.run", db=db)
     source = _principal_incident_then_mapping(w)
     w.detect_agents()
     w.detect_cloud()
@@ -292,7 +275,6 @@ def test_12_concurrent_triage_is_never_overwritten(tmp_path):
         assert (owner, status) == (source, "investigating")
 
 
-@gate("G5a")
 def test_15_false_positive_covers_the_finding_and_not_a_similar_one(tmp_path):
     w = World(tmp_path, "correlation.run")
     w.session_start("H1")
@@ -308,7 +290,6 @@ def test_15_false_positive_covers_the_finding_and_not_a_similar_one(tmp_path):
     assert w.rows("SELECT COUNT(*) FROM incidents WHERE status='open'") == [(1,)]
 
 
-@gate("G5a")
 def test_20_severity_is_the_highest_finding_unless_the_escalation_applies(tmp_path):
     for session, expected in (("H1", "critical"), (None, "high")):
         root = tmp_path / str(session)
@@ -324,7 +305,6 @@ def test_20_severity_is_the_highest_finding_unless_the_escalation_applies(tmp_pa
 # -- G5b: cutover -------------------------------------------------------------------------
 
 
-@gate("G5b")
 def test_19_first_correlation_after_cutover_queues_no_duplicate_alert(tmp_path):
     w = World(tmp_path, "correlation.owner")
     w.agent_attack("H1")

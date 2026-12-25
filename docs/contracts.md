@@ -4,7 +4,6 @@ The rules that code for the [unification plan](unification-plan.md) must follow.
 this page says what. Each section names the plan decision it comes from and its status:
 
 - **In force:** implemented and tested.
-- **Agreed:** not built yet. The gate that builds it is named.
 - **Provisional:** a value to use for now and check against real traffic.
 
 `H` is a host session: one ID per agent launch.
@@ -40,7 +39,7 @@ trusted, not the last one written.
 
 ## 2. Cloud session identity (D2)
 
-Agreed, G4. The CloudTrail fields it relies on were confirmed by [G0](g0-results.md).
+In force. The CloudTrail fields it relies on were confirmed by [G0](g0-results.md).
 
 - Key: `(recipient_account_id, issuer_arn, session_instance)`.
 - `session_instance` is `principalId`, `creationDate` and `sourceIdentity` (empty when absent) together. Never
@@ -52,6 +51,10 @@ Agreed, G4. The CloudTrail fields it relies on were confirmed by [G0](g0-results
 - Every event is judged against the binding in force at its own event time.
 - `cloud_detection.run` is the only writer of attribution and retractions. Each transition is one
   transaction and does nothing when repeated.
+- A session waits `pending_deadline_hours` (`config/cloud_detection.yaml`) for its agent. It becomes
+  `unmapped` only if agent logs were also read without any integrity problem after that deadline.
+- Sessions whose last event is older than `history_days` are final.
+- Events without a session are judged when they arrive, and not again if a binding changes later.
 
 ## 3. Append, recovery and dedup (D3)
 
@@ -67,13 +70,15 @@ In force.
 
 ## 4. Incidents, moves and links (D4)
 
-Agreed, G5a.
+In force once `correlation` owns incidents (section 12).
 
 - One finding, one owning incident; one incident, one primary entity.
 - A move goes to an eligible active incident of the new entity, otherwise to a new one with ID
   `INC-` + sha256(`finding_id|entity_id|move_count`)[:10].
 - Only an untriaged source (`open`, no history row by a person) gives up a finding. Emptied, it is resolved
   with `re-attributed to INC-…`. A triaged source keeps the finding, and the move is deferred and linked.
+- An incident created by a move starts with its source's `alerted_severity`, so only a higher severity alerts.
+- Findings that start at the same instant are handled in order of finding ID.
 
 ## 5. Indexing and detection (D5)
 
@@ -85,11 +90,14 @@ In force.
 
 ## 6. Bindings and CLD-004 (D6)
 
-`H` validation and per-agent keys are in force. The rest is agreed, G3 and G4.
+In force. **Blueprint v2 is provisional** until GenAI IAM Governance agrees it and a file from its real
+exporter loads.
 
 - `H` matches `[\w+=,.@-]{2,64}` (ASCII), checked by the launcher and by the proxy at startup.
 - Blueprint v2 `cloud_principals` entries need `role_arn`, `exclusive` and `role_use`
-  (`initial` or `chained`). A bound agent needs its own active key.
+  (`initial` or `chained`), and the version needs `approval`. `valid_from` and `valid_until` can only shorten
+  the version's lifetime. A bound agent needs its own active key.
+- An exclusive role bound to two agents at the same time stops the run.
 
 | Reason | When | Exclusive only | Severity |
 |---|---|---|---|
@@ -98,23 +106,32 @@ In force.
 | `role_not_bound` | `H` maps to an agent with no valid binding for the role | No | high |
 | `unmapped_at_expiry` | SourceIdentity still unmapped at the deadline | Yes | medium |
 
+Refused calls (`errorCode` set) raise no CLD-001 to CLD-003.
+
 **CLD-002 IAM writes:** `AttachRolePolicy`, `AttachUserPolicy`, `AttachGroupPolicy`, `PutRolePolicy`,
 `PutUserPolicy`, `PutGroupPolicy`, `CreatePolicy`, `CreatePolicyVersion`, `SetDefaultPolicyVersion`,
 `CreateRole`, `CreateUser`, `CreateAccessKey`, `CreateLoginProfile`, `UpdateLoginProfile`,
 `UpdateAssumeRolePolicy`, `AddUserToGroup`, `PutRolePermissionsBoundary`,
 `DeleteRolePermissionsBoundary`, `PutUserPermissionsBoundary`, `DeleteUserPermissionsBoundary`.
 
+**CLD-003 admin grants,** by anyone: attaching the AWS policies `AdministratorAccess` or `IAMFullAccess`, or
+writing a policy that allows `*`, `*:*` or `iam:*` on every resource.
+
+**Provisional:** CLD-001 fires above 25 resources in one call. No real traffic has been measured yet.
+
 ## 7. Severity and alerts (D7)
 
-The scale and ordering are in force. `critical` is agreed, G5a.
+In force. `critical` is only possible once `correlation` owns incidents.
 
 - One stored scale: `low`, `medium`, `high`, `critical`. An alert records the highest severity it was sent
   for and only moves up. Keys are `INC-…[-generation]-<severity>`.
 - `critical` needs a Level 1 join with at least one high AGT and one high CLD finding. No detector emits it.
+- Severity never falls by itself. An analyst can lower it with a reason (`detection.incidents.set_severity`),
+  and it then rises only when the findings support something worse than before.
 
 ## 8. Retention (D8)
 
-In force. Keeping cloud files that active incidents use is agreed, G4: no incident refers to one yet.
+In force.
 
 - The daily file is the unit. While an `open` or `investigating` incident uses any event in it as
   evidence, the file, its index rows and its processed marks are all kept.
@@ -136,7 +153,7 @@ never stored, logged or shown; only their keyed digest is.
 
 ## 10. Correlation levels (D10)
 
-Agreed, G5a. Same agent entity and within `window_minutes`, then the first row that matches:
+In force. Same agent entity and within `window_minutes`, then the first row that matches:
 
 | Situation | Result |
 |---|---|
@@ -145,28 +162,34 @@ Agreed, G5a. Same agent entity and within `window_minutes`, then the first row t
 | Same session, `boundary_violation` | Level 2 |
 | The incident has no session, or the finding was attributed only through an exclusive binding | Level 2 |
 
-**Provisional:** the delivery-delay allowance in `pending_deadline` and `correlation_lookback` is 317 seconds,
-the longest delay [G0](g0-results.md) saw.
+The level is worked out again on every run. A finding whose move was deferred has none.
+
+**Provisional:** the delivery-delay allowance is 317 seconds, the longest delay [G0](g0-results.md) saw, and
+the pending deadline is 13 hours: two 6-hour intervals between detection runs, plus one. There is no
+`correlation_lookback`: every run reads all findings that are kept.
 
 ## 11. Entities (D11)
 
-AWS IDs are in force; `agent:<id>` is agreed, G4. `agent:<id>`, `aws-role:<issuer role ARN with path>`, `aws-user:<ARN>`,
+In force. `agent:<id>`, `aws-role:<issuer role ARN with path>`, `aws-user:<ARN>`,
 `aws-root:<partition>:<account>`, `aws-service:<invokedBy>`,
 `aws-other:<type>:<account or ->:<principalId or ->`. `principal_entity_id` never changes. Attribution is
 not authorization: read `attribution_state` to know whether an action was allowed.
 
 ## 12. Schema ownership (D12)
 
-Migrations are in force. Shadow mode and the owner setting are agreed, G5a and G5b.
+In force.
 
 - Only `reporting/migrations.py` creates tables. Released migrations are never edited.
 - An empty database is built at the latest version. Code refuses to write to one that is behind or ahead
   of it.
-- `correlation.run` in shadow mode writes only `shadow_*` tables. The owner setting lives in the database.
+- The owner setting lives in the database and starts as `detection`. The owner alone changes incidents and
+  queues alerts, in one transaction under the incident lock.
+- While `detection` is the owner, `correlation.run` is a rehearsal: it writes only `shadow_*` tables and
+  `correlation_runs`.
+- After a switch back to `detection`, incidents that hold cloud findings, or are about an AWS principal, are
+  left as they are until the next switch.
 
 ## Acceptance tests
 
-`tests/acceptance/` holds one test per required behaviour. Each names its gate and is a strict expected
-failure **only** while that gate's module doesn't exist. Once the module exists the marker must go,
-and a wrong result is a real failure. The function names they call are a starting point and may change with
-the implementation; the asserted behaviour may not.
+`tests/acceptance/test_unification.py` holds one test per required behaviour. The files beside it hold the
+gate tests: every attribution state, join level, move, kill point and owner switch, on SQLite and PostgreSQL.

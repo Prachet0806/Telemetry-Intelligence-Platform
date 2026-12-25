@@ -203,7 +203,8 @@ def test_killed_prune_and_active_incidents_on_postgres(tmp_path, monkeypatch):
             "agent_events_processed SET processed_at",
             "agent_verified_events SET event_time",
             "agent_findings SET last_seen",
-            "agent_incidents SET last_seen",
+            "findings SET last_event_time",
+            "incidents SET last_seen",
         ):
             c.execute(f"UPDATE {change}=?", (old,))  # nosec B608
     conn.close()

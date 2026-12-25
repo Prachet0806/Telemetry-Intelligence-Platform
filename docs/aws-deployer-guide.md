@@ -2,8 +2,9 @@
 
 What whoever launches agents must set up so that TIP can say which agent made a CloudTrail call.
 
-The role and SourceIdentity behaviour below was confirmed on real AWS ([results](g0-results.md)). TIP does not read any of this today; cloud attribution arrives in later gates of the
-[unification plan](unification-plan.md).
+The role and SourceIdentity behaviour below was confirmed on real AWS ([results](g0-results.md)). TIP reads
+it with `python -m cloud_detection.run`, once a blueprint
+[lists the role](agent-security.md#3-declare-what-the-agent-may-do).
 
 ## Who does what
 

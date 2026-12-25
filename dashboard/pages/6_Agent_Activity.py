@@ -183,6 +183,27 @@ else:
         ):
             st.write(f"{f['reason']} · {bp} · confidence {f['confidence']}")
             st.caption(f"First response: {f['response']}")
+            if f["domain"] == "cloud":
+                st.caption(
+                    f"AWS activity by {f['principal_entity_id']}. "
+                    f"Attribution: {f['attribution_state']}"
+                    + (
+                        f" ({f['attribution_reason']})"
+                        if f["attribution_reason"]
+                        else ""
+                    )
+                    + (
+                        ". Withdrawn: " + f["retraction_reason"]
+                        if f["retracted_at"]
+                        else ""
+                    )
+                )
+                st.dataframe(
+                    pd.DataFrame(f["cloud_events"]),
+                    use_container_width=True,
+                    hide_index=True,
+                )
+                continue
             events_by_id = {
                 event["event_id"]: event
                 for event in evidence_events(log_path, f["evidence_event_ids"])

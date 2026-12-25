@@ -25,6 +25,7 @@ import pandas as pd
 from detection.run import run_detection
 from ingestion.agent_events import EventLog
 from detection.store import read_findings
+from scenarios.cloud import check_cloud, render_cloud, run_cloud
 from scenarios.sim import EVAL_BLUEPRINTS, SCENARIOS, START, simulate
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -300,7 +301,7 @@ def _pct(x):
     return "-" if x is None else f"{100 * x:.0f}%"
 
 
-def render(sim, rules, iforest, seed) -> str:
+def render(sim, rules, iforest, seed, cloud) -> str:
     calls = sum(1 for e in sim.events if e["event_type"] == "agent.tool.invoked")
     L = [
         "# Agent detection evaluation",
@@ -349,8 +350,8 @@ def render(sim, rules, iforest, seed) -> str:
         L += ["", "False alarms:", ""]
         for f in sorted(rules["false_alarms"], key=lambda f: f["first_seen"]):
             L.append(f"- {f['rule_id']} ({f['first_seen'][:16]}): {f['reason']}")
+    L += ["", *render_cloud(cloud)]
     L += [
-        "",
         "## Comparison: Isolation Forest",
         "",
         f"The platform's existing Isolation Forest (`ml/unsupervised.py`, contamination "
@@ -459,12 +460,13 @@ def main(argv=None) -> int:
     )
     args = p.parse_args(argv)
     sim, rules, iforest = evaluate(args.seed)
+    cloud = run_cloud()
     Path(args.out).parent.mkdir(parents=True, exist_ok=True)
     Path(args.out).write_text(
-        render(sim, rules, iforest, args.seed), encoding="utf-8", newline="\n"
+        render(sim, rules, iforest, args.seed, cloud), encoding="utf-8", newline="\n"
     )
     print(f"[EVAL] report -> {args.out}")
-    problems = check(rules)
+    problems = check(rules) + check_cloud(cloud)
     for msg in problems:
         print(f"[GATE] {msg}")
     return 1 if (args.check and problems) else 0

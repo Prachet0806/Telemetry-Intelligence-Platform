@@ -25,9 +25,9 @@ from detection.blueprints import (
     load_tool_classes,
 )
 from detection.detectors import DETECTORS, Context, baseline_updates
-from detection.incidents import alert_brief, correlate, incident_detail, mark_alerted
-from detection.store import DetectionStore
+from detection.store import AGENT_INDEX_MARK, DetectionStore
 from common.env import is_development
+from correlation.run import correlate_as
 from detection.sessions import add_claim, conflicts, drop_unproven, save_claims
 from ingestion.agent_events import (
     DEFAULT_EVENTS_PATH,
@@ -151,11 +151,11 @@ def run_detection(
             )
     finally:
         store.close()
-    escalated, queued = [], 0
+    escalated = queued = 0
     if not index_only:
         window = int((thresholds.get("incidents") or {}).get("window_minutes", 60))
-        escalated = correlate(db, window)
-        queued = _alert(escalated, db) if alerts else 0
+        grouped = correlate_as("detection", db, window_minutes=window, alerts=alerts)
+        escalated, queued = grouped["escalated"], grouped["alerts"]
     return {
         "events_total": total,
         "events_new": len(new),
@@ -164,7 +164,7 @@ def run_detection(
         "torn_tails": [file_label(log_path, f) for f in torn_tails(log_path)],
         "findings": len(findings),
         "by_rule": dict(Counter(f.rule_id for f in findings)),
-        "incidents_escalated": len(escalated),
+        "incidents_escalated": escalated,
         "alerts_queued": queued + integrity_alerts,
     }
 
@@ -330,6 +330,12 @@ def _index_log(
             f"{file_label(log_key, Path(name))}: log file is missing and was not removed by retention"
             for name in store.missing_logs(log_key)
         ]
+        if not problems:
+            store.conn.execute(
+                "INSERT INTO watermark VALUES(?,?) ON CONFLICT(source) DO UPDATE "
+                "SET last_event_time=excluded.last_event_time",
+                (AGENT_INDEX_MARK, now.isoformat()),
+            )
     return total, rejected, problems
 
 
@@ -430,34 +436,6 @@ def _audit(new: list[dict], findings, minutes: int) -> dict:
         "excluded": len(excluded),
         "exclusions": {k: v for k, v in exclusions.items() if v},
     }
-
-
-def _alert(escalated: list[dict], db) -> int:
-    """One alert per incident per severity level, through the durable outbox."""
-    from reporting.alert_outbox import dispatch_pending, enqueue_alert
-    from reporting.notifications import _load_alert_config, should_alert
-
-    queued = 0
-    cfg = _load_alert_config()
-    for inc in escalated:
-        detail = incident_detail(inc["incident_id"], db)
-        if detail is None or detail["severity"] != inc["severity"]:
-            continue
-        brief = alert_brief(detail, sorted({f["rule_id"] for f in detail["findings"]}))
-        if should_alert(
-            brief["Severity"], cfg
-        ):  # below min_severity: stays unalerted, may escalate later
-            generation = inc["alert_generation"]
-            suffix = f"-{generation}" if generation is not None else ""
-            queued += enqueue_alert(
-                f"{inc['incident_id']}{suffix}-{inc['severity']}",
-                brief,
-                db_path=db,
-                cfg=cfg,
-            )
-            mark_alerted(inc["incident_id"], inc["severity"], db)
-    dispatch_pending(db_path=db)
-    return queued
 
 
 def main(argv: list[str] | None = None) -> int:

@@ -28,6 +28,13 @@ MANIFEST_UPSERT = (
 )
 
 
+# watermark row: when agent logs were last read without any integrity problem.
+AGENT_INDEX_MARK = "agent_index"
+
+# These compare behaviour over many executions, so no single session explains them.
+_NO_SESSION_RULES = {"AGT-002", "AGT-006", "AGT-008"}
+
+
 def _findings(
     conn: sqlite3.Connection, limit: int, agent_id: str | None = None
 ) -> list[dict]:
@@ -452,8 +459,9 @@ class DetectionStore:
         state = state or {}
         now = datetime.now(timezone.utc).isoformat()
         with self.conn:  # one transaction: all of it or none of it
+            hosts = {e["event_id"]: e["execution"].get("host_session") for e in events}
             for f in findings:
-                self._upsert_finding(f, now)
+                self._upsert_finding(f, now, self._proven_sessions(f, hosts))
             for (server, tool), (digest, seen_at) in tool_hashes.items():
                 # First hash seen is the trusted one; a later change stays a finding, never auto-trusted.
                 self.conn.execute(
@@ -524,7 +532,23 @@ class DetectionStore:
                 [(e["event_id"], now) for e in events],
             )
 
-    def _upsert_finding(self, f, now: str) -> None:
+    def _proven_sessions(self, f, hosts: dict[str, str | None]) -> set[str]:
+        """Host sessions of the finding's evidence that belong to its agent and no other.
+
+        Evidence from an earlier run is always in the same session as an event of this one.
+        """
+        if f.rule_id in _NO_SESSION_RULES:
+            return set()
+        return {
+            host
+            for host in {hosts.get(i) or "" for i in f.all_evidence_ids} - {""}
+            if self.conn.execute(
+                "SELECT agent_id FROM agent_sessions WHERE host_session=?", (host,)
+            ).fetchall()
+            == [(f.agent_id,)]
+        }
+
+    def _upsert_finding(self, f, now: str, sessions: set[str]) -> None:
         self.conn.execute(
             "INSERT INTO agent_finding_evidence_counts VALUES(?,?) "
             "ON CONFLICT(finding_id) DO UPDATE SET evaluated_count=excluded.evaluated_count",
@@ -562,5 +586,38 @@ class DetectionStore:
                 first,
                 last,
                 now,
+            ),
+        )
+        # The same finding in the table that agent and cloud findings share.
+        old = self.conn.execute(
+            "SELECT attributes FROM findings WHERE finding_id=?", (f.finding_id,)
+        ).fetchone()
+        if old:
+            sessions = sessions | set(json.loads(old[0])["host_sessions"])
+        self.conn.execute(
+            "INSERT INTO findings(finding_id,domain,detector_id,detector_version,title,reason,"
+            "severity,confidence,entity_id,blueprint_version,event_time,last_event_time,"
+            "detected_at,attributes,evidence_refs) "
+            "VALUES(?,'agent',?,?,?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT(finding_id) DO UPDATE SET "
+            "detector_version=excluded.detector_version,title=excluded.title,"
+            "reason=excluded.reason,severity=excluded.severity,confidence=excluded.confidence,"
+            "blueprint_version=excluded.blueprint_version,event_time=excluded.event_time,"
+            "last_event_time=excluded.last_event_time,detected_at=excluded.detected_at,"
+            "attributes=excluded.attributes,evidence_refs=excluded.evidence_refs",
+            (
+                f.finding_id,
+                f.rule_id,
+                f.rule_version,
+                f.title,
+                f.reason,
+                f.severity,
+                f.confidence,
+                f"agent:{f.agent_id}",
+                f.blueprint_version,
+                first,
+                last,
+                now,
+                json.dumps({"host_sessions": sorted(sessions)}),
+                json.dumps([{"event_id": i} for i in evidence[:MAX_EVIDENCE]]),
             ),
         )

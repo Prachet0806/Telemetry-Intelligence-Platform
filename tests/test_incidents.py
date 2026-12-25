@@ -197,48 +197,50 @@ def test_false_positive_is_not_reopened(tmp_path):
     assert incident_detail(iid, env.db)["status"] == "false_positive"
 
 
-@pytest.mark.parametrize("old", [None, "low", "medium", "high", "critical"])
-@pytest.mark.parametrize("new", ["low", "medium", "high", "critical"])
-def test_alerted_severity_only_moves_up(tmp_path, old, new):
+@pytest.mark.parametrize("alerted", [None, "low", "medium", "high", "critical"])
+@pytest.mark.parametrize("severity", ["medium", "high", "critical"])
+def test_alerted_severity_only_moves_up(tmp_path, monkeypatch, alerted, severity):
+    """One new key, named after the severity, and only when it is worse than the last alert."""
     import sqlite3
 
-    from detection.incidents import RANK, mark_alerted
+    from detection.incidents import RANK
+
+    sent = []
+    _alert_config(monkeypatch, "Moderate")
+    monkeypatch.setattr(
+        "reporting.alert_outbox.send_severity_alert",
+        lambda brief, idempotency_key=None: sent.append(idempotency_key) or True,
+    )
+    env = Env(tmp_path)
+    env.run([call("export_all_customers", t=0, ex="a")])
+    sent.clear()
+    with sqlite3.connect(env.db) as c:
+        c.execute("DELETE FROM alert_outbox")
+        c.execute(
+            "UPDATE incidents SET severity=?,computed_severity='critical',alerted_severity=?",
+            (severity, alerted),
+        )
+    for _ in range(2):
+        env.run([])
+    (row,) = _incidents(env)
+    worse = RANK[severity] > RANK.get(alerted, 0)
+    assert row["alerted_severity"] == (severity if worse else alerted)
+    assert sent == ([f"{row['incident_id']}-{severity}"] if worse else [])
+
+
+def test_severity_lowered_by_an_analyst_stays_until_something_worse(tmp_path):
+    from detection.incidents import set_severity
 
     env = Env(tmp_path)
     env.run([call("export_all_customers", t=0, ex="a")])
     (inc,) = _incidents(env)
-    with sqlite3.connect(env.db) as c:
-        c.execute("UPDATE agent_incidents SET alerted_severity=?", (old,))
-    mark_alerted(inc["incident_id"], new, env.db)
-    (row,) = _incidents(env)
-    expected = new if RANK[new] > RANK.get(old, 0) else old
-    assert row["alerted_severity"] == expected
-
-
-def test_high_to_critical_queues_one_new_key(tmp_path, monkeypatch):
-    """Nothing raises critical yet, so the finding is raised by hand."""
-    import sqlite3
-
-    from detection.incidents import correlate
-    from detection.run import _alert
-
-    sent = []
-    _alert_config(monkeypatch, "High")
-    monkeypatch.setattr(
-        "reporting.alert_outbox.send_severity_alert",
-        lambda brief, idempotency_key=None: (
-            sent.append((idempotency_key, brief["Severity"])) or True
-        ),
+    with pytest.raises(ValueError, match="reason"):
+        set_severity(inc["incident_id"], "low", "ana", " ", env.db)
+    set_severity(inc["incident_id"], "low", "ana", "test data", env.db)
+    env.run([call("export_all_customers", t=60, ex="b")])
+    detail = incident_detail(inc["incident_id"], env.db)
+    assert detail["severity"] == "low" and detail["status"] == "open"
+    assert (
+        detail["history"][-1]["reason"]
+        == f"severity {inc['severity']} -> low: test data"
     )
-    env = Env(tmp_path)
-    env.run([call("export_all_customers", t=0, ex="a")])
-    with sqlite3.connect(env.db) as c:
-        c.execute("UPDATE agent_findings SET severity='critical'")
-        c.execute("UPDATE agent_incidents SET severity='critical'")
-    for _ in range(2):
-        _alert(correlate(env.db, 60), env.db)
-    incident = _incidents(env)[0]["incident_id"]
-    assert sent == [
-        (f"{incident}-high", "High"),
-        (f"{incident}-critical", "Critical"),
-    ]

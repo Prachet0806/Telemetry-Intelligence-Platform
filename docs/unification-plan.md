@@ -777,10 +777,10 @@ The "real batch" is the redacted G0 captures. Choices made while building:
 
 ### G3 — Governance bindings and sessions
 
-**Status:** the part that may proceed is built: per-agent keys, session-start events, the session registry and
-the indexing split. Its gate items are met locally on SQLite, with the main paths also run on PostgreSQL. CI
-has not run on it yet. **The gate stays open:** blueprint v2 and the resolver wait on the entry conditions
-below, so the last two gate items are not started. The demo still signs with one shared key.
+**Status:** built, and its gate items are met locally. CI has not run on it yet. The user chose to go ahead
+without the second entry condition below. Blueprint v2 was built as D6 describes it and is **provisional**: if
+the agreed format differs, only the loader in `detection/blueprints.py` changes. **The gate stays open** until
+a file from the real exporter loads. The demo still signs with one shared key.
 
 **Entry conditions** for the binding and SourceIdentity work:
 - G0 has passed, or its no-go path has been applied.
@@ -824,6 +824,13 @@ Until then, only per-agent keys, session-start events and the indexing split may
 
 ### G4 — Canonical findings, attribution and cloud detection
 
+**Status:** built, and tested locally on SQLite and PostgreSQL. CI has not run on it yet. **One gate item is
+open:** CLD-001 and CLD-002 firing rates need real traffic, so the CLD-001 limit of 25 is provisional. Choices
+made while building:
+- CLD-001 to CLD-003 ignore refused calls.
+- Events without a session are judged when they arrive, and not again if a binding changes later.
+- Agent findings from before the migration have no known sessions, so they can only join at Level 2.
+
 **Work**
 - `findings`: `finding_id` (unchanged for agent findings), `domain`, `detector_id`, `entity_id`,
   `principal_entity_id`, `event_time`, `last_event_time`, `detected_at`, `severity`, `confidence`,
@@ -864,6 +871,11 @@ Until then, only per-agent keys, session-start events and the indexing split may
 
 ### G5a — Correlation in shadow mode
 
+**Status:** built, and every gate item is met locally on SQLite and PostgreSQL. CI has not run on it yet.
+There is one engine (`correlation/engine.py`) for both owners and for the rehearsal. Incidents, membership,
+history and alert keys were identical to the previous code on three simulated weeks. The only difference is that
+findings starting at the same instant now have a fixed order.
+
 **Work**
 - `correlation.run` with the D10 joins, D4 moves and links, and D7 severity, through the shared
   persistence module, writing shadow tables only.
@@ -897,6 +909,10 @@ Until then, only per-agent keys, session-start events and the indexing split may
       move, one new incident ID and `move_count` rises by one.
 
 ### G5b — Cutover
+
+**Status:** the tables are unified and the owner switch works, tested locally on SQLite and PostgreSQL. CI has
+not run on it yet. **One gate item is partly open:** the only real database available holds no agent incidents,
+so "no duplicate alerts" is shown on synthetic data. The owner stays `detection` until an operator switches it.
 
 **Work**
 - Stop all TIP processes, back up the database, then rename to unified incident tables, keeping IDs,

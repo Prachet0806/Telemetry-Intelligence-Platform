@@ -32,6 +32,17 @@ def parse_time(value) -> datetime:
     return dt
 
 
+@dataclass(frozen=True)
+class CloudPrincipal:
+    """An AWS role this version lets the agent use (schema version 2)."""
+
+    role_arn: str
+    exclusive: bool
+    role_use: str  # initial | chained
+    valid_from: datetime | None = None
+    valid_until: datetime | None = None
+
+
 @dataclass(frozen=True, eq=False)  # identity hash: versions are loaded once per run
 class BlueprintVersion:
     agent_id: str
@@ -47,12 +58,16 @@ class BlueprintVersion:
         default_factory=dict
     )  # server_id -> {tool: approved definition sha256}
     approved_by: str = ""  # who approved the pinned definitions (governance provenance)
+    cloud_principals: tuple[CloudPrincipal, ...] = ()
 
     def allows(self, server_id: str, tool: str) -> bool:
         return tool in self.approved_tools.get(server_id, frozenset())
 
 
-SCHEMA_VERSION = 1  # the blueprint contract; bump when its meaning changes
+# The blueprint contracts understood here. 2 adds cloud_principals; it is provisional until
+# GenAI IAM Governance agrees it and its exporter's own file loads.
+SCHEMA_VERSIONS = (1, 2)
+_ROLE_ARN = re.compile(r"arn:aws[a-z-]*:iam::\d{12}:role/[\w+=,.@/-]+", re.ASCII)
 
 
 def _bp_time(value, field: str, src: str) -> datetime | None:
@@ -77,7 +92,46 @@ def _names(value) -> bool:
     return isinstance(value, str) and value.strip() != ""
 
 
-def _version(agent_id: str, owner: str, raw: dict, src: str) -> BlueprintVersion:
+def _cloud_principals(raw: dict, schema: int, src: str) -> tuple[CloudPrincipal, ...]:
+    if "cloud_principals" not in raw:
+        return ()
+    entries = raw["cloud_principals"]
+    if schema < 2:
+        raise ValueError(f"{src}: cloud_principals needs schema_version 2")
+    if not isinstance(entries, list) or not all(isinstance(e, dict) for e in entries):
+        raise ValueError(f"{src}: cloud_principals must be a list of mappings")
+    out = []
+    for e in entries:
+        unknown = set(e) - set(CloudPrincipal.__dataclass_fields__)
+        if unknown:
+            raise ValueError(
+                f"{src}: unknown cloud_principals key {sorted(unknown)[0]!r}"
+            )
+        role = e.get("role_arn")
+        if not isinstance(role, str) or not _ROLE_ARN.fullmatch(role):
+            raise ValueError(f"{src}: role_arn must be a full IAM role ARN")
+        # Required, with no default: guessing either one wrongly hides or invents violations.
+        if not isinstance(e.get("exclusive"), bool):
+            raise ValueError(f"{src}: {role} needs exclusive: true or false")
+        if e.get("role_use") not in ("initial", "chained"):
+            raise ValueError(f"{src}: {role} needs role_use: initial or chained")
+        out.append(
+            CloudPrincipal(
+                role,
+                e["exclusive"],
+                e["role_use"],
+                _bp_time(e.get("valid_from"), "valid_from", src),
+                _bp_time(e.get("valid_until"), "valid_until", src),
+            )
+        )
+    if len({p.role_arn for p in out}) != len(out):
+        raise ValueError(f"{src}: a role is listed twice in one version")
+    return tuple(out)
+
+
+def _version(
+    agent_id: str, owner: str, raw: dict, src: str, schema: int = 1
+) -> BlueprintVersion:
     if not isinstance(raw, dict):
         raise ValueError(f"{src}: each version must be a mapping")
     for key in ("version", "effective_from", "approved_tools"):
@@ -106,12 +160,14 @@ def _version(agent_id: str, owner: str, raw: dict, src: str) -> BlueprintVersion
             f"{src}: tool_hashes must map server ids to {{tool: 64-hex sha256}} "
             "(generate with python -m detection.pin_tools)"
         )
+    principals = _cloud_principals(raw, schema, src)
     approval = raw.get("approval")
-    if pins and not (
+    if (pins or principals) and not (
         isinstance(approval, dict) and _names(approval.get("by")) and approval.get("at")
     ):
         raise ValueError(
-            f"{src}: pinned tool hashes need approval provenance: approval: {{by: ..., at: ...}}"
+            f"{src}: {'pinned tool hashes' if pins else 'cloud_principals'} need approval "
+            "provenance: approval: {by: ..., at: ...}"
         )
     if approval is not None:
         _bp_time(approval.get("at"), "approval.at", src)
@@ -132,6 +188,7 @@ def _version(agent_id: str, owner: str, raw: dict, src: str) -> BlueprintVersion
         approved_tools={s: frozenset(t) for s, t in tools.items()},
         tool_hashes={s: dict(t) for s, t in pins.items()},
         approved_by=str((approval or {}).get("by") or ""),
+        cloud_principals=principals,
     )
 
 
@@ -146,15 +203,17 @@ def load_blueprints(
             raise ValueError(
                 f"{path.name}: needs agent_id, owner, schema_version and a list of versions"
             )
-        if data.get("schema_version") != SCHEMA_VERSION:
-            raise ValueError(f"{path.name}: schema_version must be {SCHEMA_VERSION}")
+        schema = data.get("schema_version")
+        if isinstance(schema, bool) or schema not in SCHEMA_VERSIONS:
+            raise ValueError(f"{path.name}: schema_version must be 1 or 2")
         if not _names(data.get("agent_id")) or not _names(data.get("owner")):
             raise ValueError(f"{path.name}: agent_id and owner must be non-empty")
         agent = str(data["agent_id"])
         if agent in out:
             raise ValueError(f"{path.name}: duplicate blueprint for {agent}")
         versions = [
-            _version(agent, str(data["owner"]), v, path.name) for v in data["versions"]
+            _version(agent, str(data["owner"]), v, path.name, schema)
+            for v in data["versions"]
         ]
         if not versions:
             raise ValueError(f"{path.name}: no versions")

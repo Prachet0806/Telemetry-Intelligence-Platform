@@ -1,4 +1,4 @@
-# Agent detection catalogue
+# Detection catalogue
 
 Detectors run over `agent-1.0` events from the MCP proxy (`python -m detection.run`).
 Code: `detection/detectors.py`. Thresholds: `config/agent_detection.yaml`.
@@ -16,6 +16,22 @@ Measured results: [live Claude sessions](real-agent-results.md) and [scripted we
 | AGT-006 | Unusual call volume | behavioral | medium | Calls in an hour ≥ `min_calls` and above mean + z·max(sd, √(mean·calls per execution), 1) of the agent's past buckets at the same hour and day type, after `warmup_buckets` such buckets |
 | AGT-007 | Never-seen tool sequence | behavioral | low | An execution contains a tool transition the agent never made before, after `warmup_executions` |
 | AGT-008 | Unusual volume of sensitive records read | behavioral | medium | Successful point reads (deduplicated by tool and argument digest), or returned-record counts from classified bulk tools ≥ `min_records` and above mean + z·max(sd, √mean, 1) of the same-hour baseline, even when every tool used is approved |
+
+### Cloud rules
+
+`python -m cloud_detection.run` runs these over the CloudTrail events the pipeline stored. Code:
+`cloud_detection/`. Settings: `config/cloud_detection.yaml`. They read what CloudTrail recorded, not the cloud
+track's risk label, and ignore refused calls except in CLD-004.
+
+| Rule | Title | Severity | Fires when |
+|---|---|---|---|
+| CLD-001 | One AWS call touched many resources | medium | A call lists more than `high_resource_count` resources. The limit is provisional |
+| CLD-002 | IAM changed by an agent's role or an AWS service | high; medium for a service | A role bound to an agent, an AWS service or a service-linked role makes one of the [listed IAM writes](contracts.md#6-bindings-and-cld-004-d6) |
+| CLD-003 | Full or IAM-wide admin rights granted | high | Anyone attaches `AdministratorAccess` or `IAMFullAccess`, or writes a policy allowing every action, or every IAM action, on everything |
+| CLD-004 | Agent role used in a way that was not approved | high; medium for `unmapped_at_expiry` | One per session, reason and UTC day: `role_not_bound`, `session_name_mismatch`, `missing_source_identity`, `unmapped_at_expiry` |
+
+CLD-004 is withdrawn, not deleted, when later evidence explains the session. CLD-003 does not see admin rights
+built from several narrower policies, or a customer-managed policy attached after it was written.
 
 ## Evidence per rule
 

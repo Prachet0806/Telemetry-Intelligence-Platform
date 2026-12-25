@@ -18,6 +18,7 @@ ROOT = Path(__file__).resolve().parents[1]
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
+from correlation.owner import lock_incidents  # noqa: E402
 from detection.store import MANIFEST_UPSERT  # noqa: E402
 from ingestion.agent_events import (  # noqa: E402
     DEFAULT_EVENTS_PATH,
@@ -38,6 +39,8 @@ _AGENT_TABLES = {
     "agent_bulk_call_buckets": "bucket_start",
     "agent_bulk_record_buckets": "bucket_start",
     "agent_baseline_audit": "run_at",
+    "correlation_runs": "started_at",
+    "shadow_alert_keys": "created_at",
     "agent_executions": "first_seen",
 }
 _RUN_ID = re.compile(r"^[A-Za-z0-9_-]{1,80}$")
@@ -84,8 +87,8 @@ def prune_raw(raw_dir: Path, days: int, now: float | None = None) -> int:
 
 
 _ACTIVE_FINDINGS = (
-    "SELECT f.finding_id FROM agent_incident_findings f "
-    "JOIN agent_incidents i ON i.incident_id=f.incident_id "
+    "SELECT f.finding_id FROM incident_findings f "
+    "JOIN incidents i ON i.incident_id=f.incident_id "
     "WHERE i.status IN ('open','investigating')"
 )
 
@@ -132,11 +135,13 @@ def prune_agent_logs(path: Path, cutoff: str, conn=None, *, cloud: bool = False)
         # shortcut: a finding stores at most MAX_EVIDENCE event IDs, so a file holding only
         # evidence past that cap is not kept; store every ID if investigations need it.
         evidence = {
-            event_id
-            for (ids,) in conn.execute(
-                f"SELECT evidence_event_ids FROM agent_findings WHERE finding_id IN ({_ACTIVE_FINDINGS})"  # nosec B608
+            ref["event_id"]
+            for (refs,) in conn.execute(
+                "SELECT evidence_refs FROM findings WHERE domain=? "
+                f"AND finding_id IN ({_ACTIVE_FINDINGS})",  # nosec B608
+                ("cloud" if cloud else "agent",),
             ).fetchall()
-            for event_id in json.loads(ids)
+            for ref in json.loads(refs)
         }
         due = {}
         for file in old:
@@ -185,8 +190,6 @@ def prune_agent_logs(path: Path, cutoff: str, conn=None, *, cloud: bool = False)
                 (now, key),
             )
             conn.execute("DELETE FROM agent_log_checkpoints WHERE file_path=?", (key,))
-            # shortcut: no finding refers to cloud events yet; keep files that active incidents
-            # use, as for agent logs, once cloud detection exists (G4).
             conn.execute("DELETE FROM cloud_verified_events WHERE log_file=?", (key,))
         removed += 1
     if removed:
@@ -261,6 +264,66 @@ def _prune_event_rows(path: Path, cutoff: str, conn) -> None:
         )
 
 
+def prune_cloud_sessions(cutoff: str, conn) -> None:
+    """Drop AWS sessions whose events are gone and which no finding refers to."""
+    same = " AND ".join(
+        f"x.{k}=cloud_sessions.{k}"
+        for k in ("recipient_account_id", "issuer_arn", "session_instance")
+    )
+    with conn:
+        conn.execute("UPDATE agent_detection_mutex SET id=1 WHERE id=1")
+        conn.execute(
+            "DELETE FROM cloud_sessions WHERE last_event_time < ? "
+            f"AND NOT EXISTS (SELECT 1 FROM cloud_verified_events x WHERE {same}) "  # nosec B608
+            f"AND NOT EXISTS (SELECT 1 FROM findings x WHERE {same})",
+            (cutoff,),
+        )
+
+
+def _prune_incidents(cutoff: str, c) -> None:
+    """Closed incidents, then findings no active incident uses, then what referred to either."""
+    c.execute("UPDATE agent_detection_mutex SET id=1 WHERE id=1")
+    lock_incidents(c)
+    # SQL identifiers here are code constants; every value is a bound parameter.
+    for p in ("", "shadow_"):
+        c.execute(
+            f"DELETE FROM {p}incidents WHERE status IN ('resolved','false_positive') "  # nosec B608
+            f"AND last_seen < ? AND NOT EXISTS (SELECT 1 FROM {p}incident_history h "
+            f"WHERE h.incident_id={p}incidents.incident_id AND h.changed_at >= ?)",
+            (cutoff, cutoff),
+        )
+        for table in (f"{p}incident_history", f"{p}incident_findings"):
+            c.execute(
+                f"DELETE FROM {table} WHERE incident_id NOT IN "  # nosec B608
+                f"(SELECT incident_id FROM {p}incidents)"
+            )
+        c.execute(
+            f"DELETE FROM {p}incident_links WHERE from_id NOT IN "  # nosec B608
+            f"(SELECT incident_id FROM {p}incidents) OR to_id NOT IN "
+            f"(SELECT incident_id FROM {p}incidents)"
+        )
+    c.execute(
+        "DELETE FROM agent_findings WHERE last_seen < ? "
+        f"AND finding_id NOT IN ({_ACTIVE_FINDINGS})",  # nosec B608
+        (cutoff,),
+    )
+    # A cloud finding stays as long as its day file may, or judging the events that are left
+    # would report it as new.
+    c.execute(
+        "DELETE FROM findings WHERE last_event_time < CASE domain WHEN 'cloud' THEN ? ELSE ? END "
+        f"AND finding_id NOT IN ({_ACTIVE_FINDINGS})",  # nosec B608
+        (cutoff[:10], cutoff),
+    )
+    c.execute(
+        "DELETE FROM agent_finding_evidence_counts "
+        "WHERE finding_id NOT IN (SELECT finding_id FROM agent_findings)"
+    )
+    for table in ("finding_history", "incident_findings", "shadow_incident_findings"):
+        c.execute(
+            f"DELETE FROM {table} WHERE finding_id NOT IN (SELECT finding_id FROM findings)"  # nosec B608
+        )
+
+
 def _config() -> dict:
     try:
         return (
@@ -323,37 +386,15 @@ def main() -> int:
                     "DELETE FROM alert_outbox WHERE status='sent' AND updated_at < ?",
                     (sent_cutoff,),
                 )
-            if "agent_incidents" in tables:
-                c.execute(
-                    "DELETE FROM agent_incidents WHERE status IN ('resolved','false_positive') "
-                    "AND last_seen < ? AND NOT EXISTS (SELECT 1 FROM agent_incident_history h "
-                    "WHERE h.incident_id=agent_incidents.incident_id AND h.changed_at >= ?)",
-                    (cutoff, cutoff),
-                )
-                for table in ("agent_incident_history", "agent_incident_findings"):
-                    c.execute(
-                        f"DELETE FROM {table} WHERE incident_id NOT IN (SELECT incident_id FROM agent_incidents)"  # nosec B608
-                    )
             for table, column in _AGENT_TABLES.items():
                 if table in tables:
                     # SQL identifiers here are code constants; every value is a bound parameter.
                     c.execute(f"DELETE FROM {table} WHERE {column} < ?", (cutoff,))  # nosec B608
-            c.execute(
-                "DELETE FROM agent_findings WHERE last_seen < ? "
-                f"AND finding_id NOT IN ({_ACTIVE_FINDINGS})",  # nosec B608
-                (cutoff,),
-            )
-            if "agent_finding_evidence_counts" in tables:
-                c.execute(
-                    "DELETE FROM agent_finding_evidence_counts WHERE finding_id NOT IN (SELECT finding_id FROM agent_findings)"
-                )
-            if "agent_incident_findings" in tables and "agent_findings" in tables:
-                c.execute(
-                    "DELETE FROM agent_incident_findings WHERE finding_id NOT IN (SELECT finding_id FROM agent_findings)"
-                )
+            _prune_incidents(cutoff, c)
         prune_agent_logs(agent_log, cutoff, conn)
         prune_agent_logs(cloud_log_path(), cutoff, conn, cloud=True)
         prune_agent_sessions(cutoff, conn)
+        prune_cloud_sessions(cutoff, conn)
         conn.close()
     # Keep the latest immutable snapshot; expire old snapshots and abandoned staging dirs.
     prune_raw(ROOT / "data" / "raw", _days(cfg.get("raw_days", 90), 90))

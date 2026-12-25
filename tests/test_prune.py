@@ -109,7 +109,8 @@ def _aged_log(tmp_path, monkeypatch):
         c.execute("UPDATE agent_events_processed SET processed_at=?", (old,))
         c.execute("UPDATE agent_verified_events SET event_time=?", (old,))
         c.execute("UPDATE agent_findings SET last_seen=?", (old,))
-        c.execute("UPDATE agent_incidents SET last_seen=?", (old,))
+        c.execute("UPDATE findings SET last_event_time=?", (old,))
+        c.execute("UPDATE incidents SET last_seen=?", (old,))
     return folder, db
 
 
@@ -123,7 +124,7 @@ def test_active_incident_keeps_its_whole_file(tmp_path, monkeypatch):
 
     folder, db = _aged_log(tmp_path, monkeypatch)
     findings = _rows(db, "SELECT COUNT(*) FROM agent_findings")
-    assert _rows(db, "SELECT status FROM agent_incidents") == [("open",)]
+    assert _rows(db, "SELECT status FROM incidents") == [("open",)]
     assert prune.main() == 0
     names = sorted(p.name for p in folder.glob("*.jsonl"))
     assert "2020-01-01.jsonl" in names and "2020-02-01.jsonl" not in names
@@ -133,11 +134,13 @@ def test_active_incident_keeps_its_whole_file(tmp_path, monkeypatch):
     s = run_detection(folder, db, alerts=False, full_verify=True)
     assert s["events_new"] == 0 and s["integrity_problems"] == []
     assert _rows(db, "SELECT COUNT(*) FROM agent_findings") == findings
+    assert _rows(db, "SELECT COUNT(*) FROM findings") == findings
 
     with sqlite3.connect(db) as c:
-        c.execute("UPDATE agent_incidents SET status='resolved'")
+        c.execute("UPDATE incidents SET status='resolved'")
     assert prune.main() == 0
     assert not (folder / "2020-01-01.jsonl").exists()
+    assert _rows(db, "SELECT COUNT(*) FROM findings") == [(0,)]
     s = run_detection(folder, db, alerts=False, full_verify=True)
     assert s["events_new"] == 0 and s["integrity_problems"] == []
 

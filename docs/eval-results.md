@@ -38,6 +38,22 @@ False alarms:
 
 - AGT-007 (2026-11-04T12:14): new transition(s) for this agent: ^→list_tickets
 
+## Cloud scenarios
+
+Synthetic CloudTrail records run through attribution, the cloud rules and correlation. Each must give exactly the findings listed and no others.
+
+| Scenario | Findings | Worst incident |
+|---|---|---|
+| `normal_session` | none | none |
+| `refused_iam_write` | none | none |
+| `human_on_another_role` | none | none |
+| `iam_write` | CLD-002 | high |
+| `attack_across_both` | AGT-001, CLD-002 | critical |
+| `admin_grant` | CLD-002, CLD-003 | high |
+| `role_not_approved` | CLD-004:role_not_bound | high |
+| `role_used_without_identity` | CLD-004:missing_source_identity | high |
+| `renamed_session` | CLD-004:session_name_mismatch | high |
+
 ## Comparison: Isolation Forest
 
 The platform's existing Isolation Forest (`ml/unsupervised.py`, contamination 0.05) on per-execution features (call counts per tool, failures, span, hour). It is trained on the attack-free days before 2026-11-07 19:00 UTC and scored on every execution after it, the window that holds all attacks.

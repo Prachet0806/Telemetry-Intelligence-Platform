@@ -1,6 +1,5 @@
 """G1: one place owns the schema, on SQLite and (when TIP_TEST_DB_URL is set) PostgreSQL."""
 
-import os
 import re
 from pathlib import Path
 
@@ -20,22 +19,7 @@ from tests.test_detection import call
 
 ROOT = Path(__file__).resolve().parents[1]
 OLD_SCHEMA = ROOT / "tests" / "fixtures" / "schema_a6b948e.sql"
-PG_URL = os.getenv("TIP_TEST_DB_URL", "")
 HEAD = len(MIGRATIONS)
-
-
-@pytest.fixture(params=["sqlite", "postgres"])
-def db(request, tmp_path):
-    if request.param == "sqlite":
-        return str(tmp_path / "t.db")
-    if not PG_URL.startswith("postgres"):
-        pytest.skip("set TIP_TEST_DB_URL to run")
-    import psycopg
-
-    with psycopg.connect(PG_URL, autocommit=True) as c:
-        c.execute("DROP SCHEMA public CASCADE")
-        c.execute("CREATE SCHEMA public")
-    return PG_URL
 
 
 def _old_database(db):
@@ -136,6 +120,7 @@ _LEARNED = (
     "agent_bigrams",
     "agent_executions",
     "agent_findings",
+    "findings",
     "agent_events_processed",
 )
 
@@ -160,12 +145,30 @@ def _learned(db):
 def _undo_migrations(conn):
     """The schema as a6b948e left it: everything after version 1 removed."""
     for table in (
-        "schema_version",
-        "log_retention_manifest",
-        "cloud_verified_events",
-        "agent_sessions",
+        *("schema_version", "log_retention_manifest", "cloud_verified_events"),
+        *("agent_sessions", "findings", "finding_history", "cloud_sessions"),
+        *("incident_links", "incident_owner", "correlation_runs", "shadow_state"),
+        *("shadow_incidents", "shadow_incident_findings", "shadow_incident_history"),
+        *("shadow_incident_links", "shadow_alert_keys"),
     ):
         run_ddl(conn, f"DROP TABLE {table}")
+    run_ddl(conn, "DROP INDEX incident_findings_by_incident")
+    for column in (
+        *(
+            "level",
+            "rationale",
+            "matched_finding_id",
+            "host_session",
+            "binding_version",
+        ),
+        *("move_count", "deferred_entity_id", "deferred_reason", "deferred_at"),
+    ):
+        run_ddl(conn, f"ALTER TABLE incident_findings DROP COLUMN {column}")
+    conn.execute("UPDATE incidents SET entity_id=substr(entity_id,7)")
+    run_ddl(conn, "ALTER TABLE incidents DROP COLUMN computed_severity")
+    run_ddl(conn, "ALTER TABLE incidents RENAME COLUMN entity_id TO agent_id")
+    for table in ("incidents", "incident_findings", "incident_history"):
+        run_ddl(conn, f"ALTER TABLE {table} RENAME TO agent_{table}")
     for column in ("log_file", "line_number"):
         run_ddl(conn, f"ALTER TABLE agent_verified_events DROP COLUMN {column}")
 
@@ -241,3 +244,69 @@ def test_only_migrations_create_tables():
         if re.search(r"CREATE\s+TABLE", p.read_text(encoding="utf-8"), re.I)
     ]
     assert found == [str(Path("reporting/migrations.py"))]
+
+
+@pytest.mark.parametrize("owner", ["detection", "correlation"])
+def test_cutover_keeps_incidents_and_alerts_nothing_twice(
+    db, tmp_path, monkeypatch, owner
+):
+    """Acceptance 19 on a database written before the incident tables were unified."""
+    from correlation.owner import set_owner
+    from correlation.run import run_correlation
+    from detection.incidents import list_incidents, set_status
+    from tests.test_detection import listing
+    from tests.test_incidents import _alert_config
+
+    sent = []
+    _alert_config(monkeypatch, "Moderate")
+    monkeypatch.setattr(
+        "reporting.alert_outbox.send_severity_alert",
+        lambda brief, idempotency_key=None: sent.append(idempotency_key) or True,
+    )
+    log = EventLog(tmp_path / "events.jsonl")
+    log.append_many(
+        [
+            listing({"export_all_customers": "a" * 64}),
+            call("export_all_customers", ex="x"),
+            call("export_all_customers", ex="y", t=5 * 3600),
+            call("get_customer", ex="z", agent="unknown-agent"),
+        ]
+    )
+    run_detection(log.path, db)
+    first = min(i["incident_id"] for i in list_incidents(db))
+    set_status(first, "false_positive", "ana", "expected", db)
+
+    def state():
+        keep = (
+            "incident_id",
+            "agent_id",
+            "status",
+            "severity",
+            "title",
+            "alerted_severity",
+        )
+        conn = open_database(db)
+        try:
+            table = (
+                "incidents" if "incidents" in table_names(conn) else "agent_incidents"
+            )
+            entity = "entity_id" if table == "incidents" else "'agent:'||agent_id"
+            columns = ",".join(entity if k == "agent_id" else k for k in keep)
+            return sorted(conn.execute(f"SELECT {columns} FROM {table}").fetchall())  # nosec B608
+        finally:
+            conn.close()
+
+    before, alerts = state(), list(sent)
+    assert len(before) == 3 and len(alerts) == 3
+    conn = open_database(db)
+    _undo_migrations(conn)
+    conn.commit()
+    conn.close()
+    assert state() == before
+    assert migrations.main(["--db", db]) == 0
+    assert state() == before
+    set_owner(owner, db)
+    for _ in range(2):
+        run_detection(log.path, db)
+        run_correlation(db)
+    assert state() == before and sent == alerts

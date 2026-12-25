@@ -78,6 +78,41 @@ def check_config() -> None:
     _keys()
 
 
+_ADMIN_POLICIES = ("AdministratorAccess", "IAMFullAccess")
+
+
+def _grants_admin(raw: dict) -> bool:
+    """Whether an IAM call gave someone every action, or every IAM action, on everything.
+
+    Worked out here because the policy text itself is not stored.
+    """
+    params = raw.get("requestParameters")
+    if raw.get("eventSource") != "iam.amazonaws.com" or not isinstance(params, dict):
+        return False
+    name = str(raw.get("eventName"))
+    if name.startswith("Attach"):
+        arn = str(params.get("policyArn"))
+        return ":iam::aws:policy/" in arn and arn.endswith(_ADMIN_POLICIES)
+    if not name.startswith(("Put", "CreatePolicy")) or "policyDocument" not in params:
+        return False
+    try:
+        statements = json.loads(params["policyDocument"])["Statement"]
+    except (ValueError, TypeError, KeyError):
+        return False
+
+    def listed(statement: dict, key: str) -> list:
+        value = statement.get(key, [])
+        return value if isinstance(value, list) else [value]
+
+    return any(
+        isinstance(s, dict)
+        and s.get("Effect") == "Allow"
+        and "*" in listed(s, "Resource")
+        and any(str(a).lower() in ("*", "*:*", "iam:*") for a in listed(s, "Action"))
+        for s in (statements if isinstance(statements, list) else [statements])
+    )
+
+
 def cloud_record(
     raw: dict, source_class: str, provenance: dict[str, Any]
 ) -> dict | None:
@@ -103,6 +138,7 @@ def cloud_record(
             "error_code": raw.get("errorCode"),
             "read_only": raw.get("readOnly"),
             "from_console": raw.get("sessionCredentialFromConsole") == "true",
+            "grants_admin": _grants_admin(raw),
         },
     }
     return json.loads(hide_key_ids(json.dumps(record)))

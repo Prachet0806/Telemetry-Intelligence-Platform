@@ -290,7 +290,11 @@ def test_scheduler_runs_pipeline_then_detection_even_if_first_fails(monkeypatch)
     monkeypatch.setattr(scheduler.subprocess, "run", fake_run)
     assert scheduler.run_once() == 1
     assert calls[0][-1].endswith("run_pipeline.py")
-    assert calls[1][-2:] == ["-m", "detection.run"]
+    assert [c[-1] for c in calls[1:]] == [
+        "detection.run",
+        "cloud_detection.run",
+        "correlation.run",
+    ]
 
 
 def test_scheduler_file_makes_the_project_importable(tmp_path):
