@@ -44,8 +44,10 @@ In order of value:
 5. **Agent-to-cloud correlation.** Tie an agent's MCP session to what it does in AWS, so one incident
    shows both ([plan](docs/unification-plan.md), [contracts](docs/contracts.md)). The AWS
    assumptions are [confirmed on a real account](docs/g0-results.md) (G0), and the groundwork (G1) is built:
-   migrations, crash-safe logs, whole-file retention, a critical severity. Next is durable cloud evidence
-   (G2). It doesn't displace items 1, 2 and 4.
+   migrations, crash-safe logs, whole-file retention, a critical severity. Durable cloud
+   evidence (G2) and one signing key per agent with a session registry (part of G3) are built too. Next are
+   the approvals that bind an agent to an AWS role, which need the new export from GenAI IAM Governance.
+   It doesn't displace items 1, 2 and 4.
 6. **Cloud track leftovers.** Resuming a CloudWatch fetch partway through its pages, testing
    catch-up against live AWS, and wiring the CSV and S3 adapters into the pipeline.
 7. **LegacyLock secret-access events** as another source.

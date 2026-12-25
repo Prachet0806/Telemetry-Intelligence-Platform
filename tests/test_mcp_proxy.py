@@ -1,6 +1,7 @@
 """M1: agent-1.0 schema, proxy observation, and byte-transparent relaying."""
 
 import json
+import os
 import subprocess
 import threading
 import sys
@@ -252,6 +253,8 @@ def test_proxy_output_is_byte_identical_and_events_are_logged(tmp_path):
     assert proxied.stdout == direct.stdout and proxied.stdout.count(b"\n") == 4
     events, rejected = load_agent_events(log)
     assert rejected == []
+    started, *events = events
+    assert started["event_type"] == "agent.session.started"  # before any client message
     assert [e["event_type"] for e in events] == [
         "mcp.tools.listed",
         "agent.tool.invoked",
@@ -323,6 +326,7 @@ def test_host_session_must_be_a_valid_aws_session_name(
 _WRITER = """
 import sys
 sys.path.insert(0, sys.argv[3])
+sys.modules["yaml._yaml"] = None
 from ingestion.agent_events import EventLog, make_event
 log = EventLog(sys.argv[1])
 for _ in range(int(sys.argv[2])):
@@ -337,8 +341,13 @@ for _ in range(int(sys.argv[2])):
 def test_two_processes_appending_lose_nothing(tmp_path, target):
     """Audit #1: without a cross-process lock, Windows appends overwrote ~3% of lines."""
     path = tmp_path / target
+    # No native modules in the writers, so no coverage either: with one loaded, some antivirus
+    # makes each write several times slower.
+    env = {k: v for k, v in os.environ.items() if not k.startswith("COV_CORE_")}
     procs = [
-        subprocess.Popen([sys.executable, "-c", _WRITER, str(path), "800", str(ROOT)])
+        subprocess.Popen(
+            [sys.executable, "-c", _WRITER, str(path), "800", str(ROOT)], env=env
+        )
         for _ in range(2)
     ]
     assert all(p.wait(timeout=120) == 0 for p in procs)

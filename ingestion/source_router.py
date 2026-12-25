@@ -29,6 +29,7 @@ import json
 import logging
 import os
 from datetime import datetime, timezone
+from functools import partial
 from pathlib import Path
 from typing import Any
 
@@ -37,6 +38,7 @@ import yaml
 
 from common.env import is_development
 from ingestion.cloudwatch_connector import (
+    EvidenceStoreError,
     fetch_cloudwatch_events,
     is_cloudwatch_available,
 )
@@ -200,6 +202,40 @@ def _watermark_start_time(source: str = "cloudwatch", overlap_minutes: int = 10)
     return start.isoformat()
 
 
+def _evidence_start(cfg: dict[str, Any], model_start: str | None) -> str | None:
+    """Fetch from the older of the two marks: the models and the evidence log advance apart."""
+    from datetime import timedelta
+
+    from ingestion.cloud_evidence import WATERMARK
+
+    evidence_start = _watermark_start_time(
+        WATERMARK, cfg.get("watermark_overlap_minutes", 10)
+    )
+    if not evidence_start:
+        # Nothing stored yet. Going further back than the models need could exceed max_events
+        # on every run.
+        return model_start
+    lookback = datetime.now(timezone.utc) - timedelta(hours=cfg["lookback_hours"])
+    fallback = lookback.isoformat()
+    return min(model_start or fallback, evidence_start)
+
+
+def _store_evidence(cfg: dict[str, Any], totals: dict[str, Any], page: list) -> None:
+    from ingestion.cloud_evidence import ingest
+
+    try:
+        result = ingest(
+            [page],
+            source_class="cloudtrail_cwl",
+            provenance={"log_group": cfg["log_group_name"], "region": cfg["region"]},
+        )
+    except Exception as exc:
+        raise EvidenceStoreError(f"cloud evidence was not stored: {exc}") from exc
+    for key in ("stored", "duplicates", "rejected"):
+        totals[key] = totals.get(key, 0) + result[key]
+    totals["problems"] = sorted({*totals.get("problems", []), *result["problems"]})
+
+
 def _fetch_and_normalize(cfg: dict[str, Any]) -> list[dict] | None:
     """
     Fetch from CloudWatch and normalize to internal schema.
@@ -221,20 +257,34 @@ def _fetch_and_normalize(cfg: dict[str, Any]) -> list[dict] | None:
         cfg["_outcome"] = "unavailable"
         return None
 
+    dry_run = bool(cfg.get("_skip_checkpoint"))
+    evidence: dict[str, Any] = {}
+    start = None
+    if not dry_run:
+        from ingestion.cloud_evidence import WATERMARK, check_config
+        from reporting.history_store import set_watermark
+
+        check_config()  # before fetching anything that could not be stored
+        start = _evidence_start(
+            cfg,
+            _watermark_start_time(
+                overlap_minutes=cfg.get("watermark_overlap_minutes", 10)
+            ),
+        )
     raw_events = fetch_cloudwatch_events(
         log_group=log_group,
         lookback_hours=cfg["lookback_hours"],
         max_events=cfg["max_events"],
         region=region,
         filter_pattern=cfg["filter_pattern"],
-        start_time=(
-            None
-            if cfg.get("_skip_checkpoint")
-            else _watermark_start_time(
-                overlap_minutes=cfg.get("watermark_overlap_minutes", 10)
-            )
-        ),
+        start_time=start,
+        on_page=None if dry_run else partial(_store_evidence, cfg, evidence),
     )
+    cfg["_evidence"] = evidence
+    # shortcut: only a complete fetch moves the mark, so an interrupted one starts its window
+    # again and drops what it already stored; keep page tokens if windows grow very long.
+    if not dry_run and getattr(raw_events, "max_time", None):
+        set_watermark(WATERMARK, raw_events.max_time)
 
     messages = getattr(raw_events, "messages", len(raw_events))
     if not raw_events and not messages:
@@ -348,6 +398,7 @@ def load_telemetry_auto(
             )
 
     if cw_events is not None:
+        cloud_evidence = fetch_cfg.get("_evidence") or {}
         cloudwatch_raw_count = getattr(cw_events, "raw_count", len(cw_events))
         if (
             cw_events
@@ -434,6 +485,7 @@ def load_telemetry_auto(
         stats["cloudwatch_normalization_skipped"] = getattr(
             cw_events, "normalization_skipped", 0
         )
+        stats["cloud_evidence"] = cloud_evidence
     else:
         if not is_development() and cfg.get("enabled", True):
             raise RuntimeError(

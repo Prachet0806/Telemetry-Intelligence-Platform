@@ -157,6 +157,19 @@ def _learned(db):
         conn.close()
 
 
+def _undo_migrations(conn):
+    """The schema as a6b948e left it: everything after version 1 removed."""
+    for table in (
+        "schema_version",
+        "log_retention_manifest",
+        "cloud_verified_events",
+        "agent_sessions",
+    ):
+        run_ddl(conn, f"DROP TABLE {table}")
+    for column in ("log_file", "line_number"):
+        run_ddl(conn, f"ALTER TABLE agent_verified_events DROP COLUMN {column}")
+
+
 def test_indexed_but_unmarked_event_is_detected_once_after_migrating(db, tmp_path):
     """An older version that indexed an event and died before detecting it."""
     log = tmp_path / "events.jsonl"
@@ -172,7 +185,9 @@ def test_indexed_but_unmarked_event_is_detected_once_after_migrating(db, tmp_pat
     # Index the late event and move the checkpoint past it, without detecting or marking it.
     source = open_database(control)
     row = source.execute(
-        "SELECT * FROM agent_verified_events WHERE event_id=?", (late["event_id"],)
+        "SELECT log_path,event_id,agent_id,event_time,event_type,payload "
+        "FROM agent_verified_events WHERE event_id=?",
+        (late["event_id"],),
     ).fetchone()
     key = log_file_key(log, log)
     checkpoint = source.execute(
@@ -180,11 +195,10 @@ def test_indexed_but_unmarked_event_is_detected_once_after_migrating(db, tmp_pat
     ).fetchone()
     source.close()
     conn = open_database(db)
+    _undo_migrations(conn)
     conn.execute("INSERT INTO agent_verified_events VALUES(?,?,?,?,?,?)", row)
     conn.execute("DELETE FROM agent_log_checkpoints")
     conn.execute("INSERT INTO agent_log_checkpoints VALUES(?,?,?,?,?,?,?)", checkpoint)
-    for table in ("schema_version", "log_retention_manifest"):  # as a6b948e left it
-        run_ddl(conn, f"DROP TABLE {table}")
     conn.commit()
     conn.close()
 
@@ -193,6 +207,9 @@ def test_indexed_but_unmarked_event_is_detected_once_after_migrating(db, tmp_pat
     assert conn.execute("SELECT COUNT(*) FROM agent_events_processed").fetchone() == (
         2,
     )
+    assert conn.execute(
+        "SELECT line_number FROM agent_verified_events ORDER BY line_number"
+    ).fetchall() == [(1,), (2,), (3,)]
     conn.close()
     assert run_detection(log, db, alerts=False)["events_new"] == 1
     assert _learned(db) == _learned(control)
@@ -205,8 +222,7 @@ def test_files_pruned_before_the_manifest_existed_are_not_missing(tmp_path):
         EventLog(folder / f"{day}.jsonl").append(call("get_customer", ex=day))
     run_detection(folder, db, alerts=False)
     conn = open_database(db)
-    for table in ("schema_version", "log_retention_manifest"):
-        run_ddl(conn, f"DROP TABLE {table}")
+    _undo_migrations(conn)
     conn.commit()
     conn.close()
     for file in list(folder.iterdir()):

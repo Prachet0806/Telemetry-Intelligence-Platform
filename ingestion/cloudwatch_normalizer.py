@@ -13,7 +13,11 @@ from __future__ import annotations
 import hashlib
 import json
 import logging
+import re
+from datetime import datetime, timezone
 from typing import Any
+
+from ingestion.agent_events import evidence_digest
 
 logger = logging.getLogger(__name__)
 
@@ -214,6 +218,97 @@ def _extract_resource_count(request_params: dict | list | None) -> int:
     return 1
 
 
+_KEY_ID = re.compile(r"\b(?:AKIA|ASIA)[A-Z0-9]{8,}\b")
+
+
+def hide_key_ids(text: str) -> str:
+    """Replace access-key IDs by a short keyed digest: enough to compare, not to use."""
+    return _KEY_ID.sub(lambda m: f"key-{evidence_digest(m[0])[0][:16]}", text)
+
+
+def _str(value: Any) -> str:
+    return value if isinstance(value, str) else ""
+
+
+def principal_of(identity: dict) -> dict[str, str]:
+    """Who made the call, and in which role session (docs/contracts.md, sections 2 and 11).
+
+    Missing values are ``""``. ``session_instance`` never uses the access key: it differs when an
+    AWS service acts for the session.
+    """
+    kind = _str(identity.get("type"))
+    arn, account = _str(identity.get("arn")), _str(identity.get("accountId"))
+    principal_id = _str(identity.get("principalId"))
+    invoked_by = _str(identity.get("invokedBy"))
+    context = identity.get("sessionContext")
+    context = context if isinstance(context, dict) else {}
+    issuer = context.get("sessionIssuer")
+    issuer_arn = _str(issuer.get("arn")) if isinstance(issuer, dict) else ""
+    attributes = context.get("attributes")
+    started = (
+        _str(attributes.get("creationDate")) if isinstance(attributes, dict) else ""
+    )
+    source_identity = _str(context.get("sourceIdentity"))
+    role = kind == "AssumedRole" and issuer_arn
+    if role:
+        entity = f"aws-role:{issuer_arn}"
+    elif kind == "IAMUser" and arn:
+        entity = f"aws-user:{arn}"
+    elif kind == "Root" and account:
+        partition = arn.split(":")[1] if arn.count(":") > 1 else "aws"
+        entity = f"aws-root:{partition}:{account}"
+    elif kind == "AWSService" and invoked_by:
+        entity = f"aws-service:{invoked_by}"
+    else:
+        entity = f"aws-other:{kind or '-'}:{account or '-'}:{principal_id or '-'}"
+    key = _str(identity.get("accessKeyId"))
+    digest, method = evidence_digest(key) if key else ("", "")
+    return {
+        "type": kind,
+        "entity_id": entity,
+        "issuer_arn": issuer_arn if role else "",
+        "session_name": principal_id.partition(":")[2] if role else "",
+        "source_identity": source_identity,
+        "session_instance": f"{principal_id}|{started}|{source_identity}"
+        if role and principal_id and started
+        else "",
+        "invoked_by": invoked_by,
+        "access_key_digest": digest,
+        "access_key_digest_method": method,
+    }
+
+
+_NAMED_RESOURCES = (
+    "roleName",
+    "roleArn",
+    "userName",
+    "groupName",
+    "policyArn",
+    "policyName",
+    "bucketName",
+    "instanceId",
+    "functionName",
+    "accessKeyId",
+)
+
+
+def resources_of(raw: dict, params: dict | list) -> list[dict[str, str]]:
+    """What the call touched: CloudTrail's own list, then the names in its parameters."""
+    listed = raw.get("resources")
+    found = [
+        {"type": _str(r.get("type")), "id": hide_key_ids(_str(r.get("ARN")))}
+        for r in (listed if isinstance(listed, list) else [])
+        if isinstance(r, dict) and _str(r.get("ARN"))
+    ]
+    if isinstance(params, dict):
+        found += [
+            {"type": name, "id": hide_key_ids(params[name])}
+            for name in _NAMED_RESOURCES
+            if _str(params.get(name))
+        ]
+    return found
+
+
 def normalize_cloudtrail_event(raw: dict[str, Any]) -> dict[str, Any] | None:
     """
     Map a single raw CloudTrail event dict to the platform's internal schema.
@@ -277,9 +372,8 @@ def normalize_cloudtrail_event(raw: dict[str, Any]) -> dict[str, Any] | None:
         # Parse timestamp hour for off-hours detection (fail-closed: skip
         # events with unparseable timestamps rather than hiding signal).
         try:
-            from datetime import datetime
-
-            ts_hour = datetime.fromisoformat(timestamp_str.replace("Z", "+00:00")).hour
+            event_time = datetime.fromisoformat(timestamp_str.replace("Z", "+00:00"))
+            ts_hour = event_time.hour
         except (ValueError, AttributeError):
             return None
 
@@ -327,6 +421,18 @@ def normalize_cloudtrail_event(raw: dict[str, Any]) -> dict[str, Any] | None:
                 "resource_count": resource_count,
                 "login_success": login_success,
             },
+            # Added for attribution. The fields above keep their exact values, because the
+            # models and the original input hash depend on them.
+            "event_time_utc": (
+                event_time
+                if event_time.tzinfo
+                else event_time.replace(tzinfo=timezone.utc)
+            )
+            .astimezone(timezone.utc)
+            .isoformat(timespec="microseconds"),
+            "recipient_account_id": _str(raw.get("recipientAccountId")),
+            "principal": principal_of(user_identity),
+            "resources": resources_of(raw, request_params),
         }
 
     except Exception as exc:

@@ -22,9 +22,11 @@ from detection.store import MANIFEST_UPSERT  # noqa: E402
 from ingestion.agent_events import (  # noqa: E402
     DEFAULT_EVENTS_PATH,
     _last_link,
+    is_day_file,
     log_file_key,
     log_files,
 )
+from ingestion.cloud_evidence import log_path as cloud_log_path  # noqa: E402
 from reporting.db import connect, connect_readonly, table_names  # noqa: E402
 
 # Agent tables pruned by their own time column. Bigrams and trusted tool hashes are
@@ -106,22 +108,18 @@ def _remove_log(file: Path) -> None:
         path.unlink(missing_ok=True)
 
 
-def prune_agent_logs(path: Path, cutoff: str, conn=None) -> int:
-    """Delete daily agent-event files from before the cutoff, then the index rows and processed
+def prune_agent_logs(path: Path, cutoff: str, conn=None, *, cloud: bool = False) -> int:
+    """Delete daily event files from before the cutoff, then the index rows and processed
     marks of events that no remaining file holds.
 
     A file that an active incident uses as evidence is kept whole. Each removal is recorded as
     pending, done, then marked complete, so a killed run is finished by the next one and any
     other missing file is an integrity incident. A single-file log is left alone: proxies may be
     appending to it.
+
+    ``cloud``: a cloud evidence log, whose index rows go with their file.
     """
-    old = [
-        f
-        for f in log_files(path)
-        if f.parent == path
-        and re.fullmatch(r"\d{4}-\d{2}-\d{2}", f.stem)
-        and f.stem < cutoff[:10]
-    ]
+    old = [f for f in log_files(path) if is_day_file(path, f) and f.stem < cutoff[:10]]
     if conn is None:  # no database, so nothing was ever indexed or can be recorded
         for file in old:
             _remove_log(file)
@@ -187,11 +185,35 @@ def prune_agent_logs(path: Path, cutoff: str, conn=None) -> int:
                 (now, key),
             )
             conn.execute("DELETE FROM agent_log_checkpoints WHERE file_path=?", (key,))
+            # shortcut: no finding refers to cloud events yet; keep files that active incidents
+            # use, as for agent logs, once cloud detection exists (G4).
+            conn.execute("DELETE FROM cloud_verified_events WHERE log_file=?", (key,))
         removed += 1
     if removed:
-        print(f"[RETENTION] removed {removed} agent event file(s) before {cutoff[:10]}")
-    _prune_event_rows(path, cutoff, conn)
+        kind = "cloud" if cloud else "agent"
+        print(
+            f"[RETENTION] removed {removed} {kind} event file(s) before {cutoff[:10]}"
+        )
+    if not cloud:
+        _prune_event_rows(path, cutoff, conn)
     return removed
+
+
+def prune_agent_sessions(cutoff: str, conn) -> None:
+    """Drop sessions unused since the cutoff, unless a stored cloud event still names one.
+
+    When several agents claim a session, their rows go together: dropping one would make the
+    other look undisputed.
+    """
+    with conn:
+        conn.execute("UPDATE agent_detection_mutex SET id=1 WHERE id=1")
+        conn.execute(
+            "DELETE FROM agent_sessions WHERE last_seen < ? AND host_session NOT IN "
+            "(SELECT host_session FROM agent_sessions WHERE last_seen >= ?) AND NOT EXISTS "
+            "(SELECT 1 FROM cloud_verified_events c "
+            "WHERE c.source_identity=agent_sessions.host_session)",
+            (cutoff, cutoff),
+        )
 
 
 def _prune_event_rows(path: Path, cutoff: str, conn) -> None:
@@ -208,15 +230,25 @@ def _prune_event_rows(path: Path, cutoff: str, conn) -> None:
         ).fetchall()
         if not rows and not marks:
             return
-        files = {f.resolve() for f in log_files(path)}
-        files |= {
-            Path(json.loads(key)[1])
-            for (key,) in conn.execute(
-                "SELECT file_path FROM agent_log_checkpoints"
+        logs = {
+            log
+            for (log,) in conn.execute(
+                "SELECT DISTINCT log_path FROM agent_verified_events"
             ).fetchall()
         }
+        files = {f.resolve() for f in log_files(path)}
+        files |= {
+            Path(name)
+            for log, name in (
+                json.loads(key)
+                for (key,) in conn.execute(
+                    "SELECT file_path FROM agent_log_checkpoints"
+                ).fetchall()
+            )
+            if log in logs
+        }
         # shortcut: reads every retained log into a set of IDs, about 100 MB per million events;
-        # use a per-row file column once the index has one (G3).
+        # the index's log_file is not enough, because a later file can repeat an event.
         kept = set().union(*(_event_ids(f)[0] for f in files if f.exists()))
         conn.executemany(
             "DELETE FROM agent_verified_events WHERE log_path=? AND event_id=?",
@@ -253,6 +285,7 @@ def main() -> int:
     probe = connect_readonly()  # never create the database just to prune it
     if probe is None:
         prune_agent_logs(agent_log, cutoff)
+        prune_agent_logs(cloud_log_path(), cutoff, cloud=True)
     else:
         probe.close()
         conn = connect()
@@ -319,6 +352,8 @@ def main() -> int:
                     "DELETE FROM agent_incident_findings WHERE finding_id NOT IN (SELECT finding_id FROM agent_findings)"
                 )
         prune_agent_logs(agent_log, cutoff, conn)
+        prune_agent_logs(cloud_log_path(), cutoff, conn, cloud=True)
+        prune_agent_sessions(cutoff, conn)
         conn.close()
     # Keep the latest immutable snapshot; expire old snapshots and abandoned staging dirs.
     prune_raw(ROOT / "data" / "raw", _days(cfg.get("raw_days", 90), 90))

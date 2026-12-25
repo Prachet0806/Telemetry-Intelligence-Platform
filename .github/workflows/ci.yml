@@ -49,7 +49,7 @@ jobs:
         run: >-
           mypy --ignore-missing-imports --follow-imports=silent --explicit-package-bases
           common/env.py reporting/db.py reporting/migrations.py ingestion/agent_events.py ingestion/mcp_proxy.py
-          ingestion/otel_import.py detection/
+          ingestion/otel_import.py ingestion/log_keys.py ingestion/cloud_evidence.py detection/
 
       - name: Static security analysis
         run: bandit -q -r api common dashboard decision detection ingestion ml processing reporting scripts scenarios demo -ll

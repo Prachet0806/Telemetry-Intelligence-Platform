@@ -33,6 +33,8 @@ export APP_ENV=development
 | `ALERT_WEBHOOK_URL` | Pipeline, detection | Alert target, `https://` only |
 | `GOOGLE_API_KEY`, `GOOGLE_GENAI_MODEL` | Pipeline, dashboard | Gemini narratives; templates without a key |
 | `POSTGRES_PASSWORD` | Compose `db` | Password for the bundled PostgreSQL |
+| `TIP_CLOUD_LOG_KEY`, `TIP_CLOUD_LOG_KEY_ID` | Pipeline, detection | Sign the cloud evidence log. The key is required in production: the pipeline stops without it. The ID defaults to `cloud` |
+| `TIP_CLOUD_EVIDENCE` | Pipeline, retention | Cloud evidence folder, default `data/cloud_evidence` |
 | `TIP_*` | Proxy, detection | See [agent security](agent-security.md#1-run-the-proxy) |
 
 ## Docker Compose
@@ -126,6 +128,23 @@ python -m reporting.migrations
 
 An interrupted upgrade changes nothing; run it again. To go back to older code, restore the backup.
 
+## Cloud evidence
+
+Each pipeline run that reads CloudWatch also stores every CloudTrail event, once, in a signed log under
+`data/cloud_evidence/<key id>/` and indexes it in the database. Mock data, local files, CSV and S3 imports
+never go there. Set two secrets first: `TIP_CLOUD_LOG_KEY` signs the log, and `TIP_EVIDENCE_KEY` turns AWS
+access-key IDs into digests, because the raw IDs are never stored.
+
+The first run after an upgrade stores only what its CloudWatch window covers. To change the signing key, set a
+new ID and secret together and add the old pair to `TIP_PREVIOUS_LOG_KEYS`.
+
+If today's file is damaged, storage stops until you restore it, or move it and its `.chain` away and accept
+the loss:
+
+```bash
+python -m detection.run --log data/cloud_evidence --acknowledge-missing cloud/2026-12-01.jsonl "disk failure"
+```
+
 ## Scheduler
 
 `python scripts/scheduler.py` runs the pipeline, then agent detection, every
@@ -141,7 +160,7 @@ Run `python scripts/prune.py` on a schedule; nothing prunes automatically. Limit
 
 | Setting | Default | Removes |
 |---|---|---|
-| `history_days` | 365 | Run history, triage, findings, baseline hours and daily agent logs |
+| `history_days` | 365 | Run history, triage, findings, baseline hours, daily agent logs and daily cloud evidence |
 | `processed_days` | 60 | Old run directories, never the latest |
 | `raw_days` | 90 | Old files in `data/raw`, never the current cache |
 
@@ -162,6 +181,8 @@ record why:
 python -m detection.run --acknowledge-missing 2026-12-01.jsonl "moved to cold storage"
 ```
 
+Agent sessions expire too, unless a stored cloud event still names one.
+
 The activity page shows pages from the detector's
 indexed events for the selected agent and UTC interval. Run detection to index
 new activity. Current shards are reverified each run, and the detector resumes parsing after the trusted checkpoint. Closed shards with unchanged
@@ -179,6 +200,7 @@ hosted ruleset.
 | Pipeline works, nothing written | `python scripts/run_pipeline.py --offline --dry-run --skip-alerts` (development, with a local file) |
 | Database is up to date | `python -m reporting.migrations` (does nothing if it is) |
 | Agent log is intact | `python -m ingestion.agent_events verify` |
+| Index new events without running the detectors | `python -m detection.run --index-only` |
 | API is ready | `curl http://localhost:8000/health` |
 
 | Symptom | Cause |
@@ -186,4 +208,5 @@ hosted ruleset.
 | `production fallback to cached or mock data is disabled` | `APP_ENV` is not `development` and CloudWatch was unavailable or the fetch failed |
 | Dashboard rejects `analyst123` | `APP_ENV=development` is not set in the shell that started it |
 | `[BUSY]`, exit code 75 | Another run holds the lease; it frees itself within 15 minutes of a crash |
+| `TIP_CLOUD_LOG_KEY is required in production` | See [cloud evidence](#cloud-evidence) |
 | `does not match its hash chain` | The log was edited, or `TIP_LOG_KEY` differs between writer and verifier |

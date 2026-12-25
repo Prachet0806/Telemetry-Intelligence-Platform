@@ -744,6 +744,14 @@ the delays TIP records from G2 on, and before running detection every few minute
 
 ### G2 — Cloud normalization and durable evidence
 
+**Status:** built, and every gate item is met locally on SQLite and PostgreSQL. CI has not run on it yet.
+The "real batch" is the redacted G0 captures. Choices made while building:
+- The models still train on the batch in memory. The same pages are stored as evidence as they arrive.
+- Each side has its own mark, and a fetch starts from the older one. No page token is stored: an
+  interrupted fetch starts its window again, and events already stored are skipped.
+- A damaged file for the current day stops storage until someone deals with it. Its events are fetched
+  again later, while CloudWatch still has them. A damaged older file is reported, and storage continues.
+
 **Work**
 - Add `event_time_utc`, `recipient_account_id`, `principal` (issuer ARN, session name, source identity,
   session instance, entity ID) and `resources`. Keep `timestamp` and `action` unchanged.
@@ -768,6 +776,11 @@ the delays TIP records from G2 on, and before running detection every few minute
       `principalId` or `creationDate` get none.
 
 ### G3 — Governance bindings and sessions
+
+**Status:** the part that may proceed is built: per-agent keys, session-start events, the session registry and
+the indexing split. Its gate items are met locally on SQLite, with the main paths also run on PostgreSQL. CI
+has not run on it yet. **The gate stays open:** blueprint v2 and the resolver wait on the entry conditions
+below, so the last two gate items are not started. The demo still signs with one shared key.
 
 **Entry conditions** for the binding and SourceIdentity work:
 - G0 has passed, or its no-go path has been applied.

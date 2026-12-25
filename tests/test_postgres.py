@@ -236,3 +236,62 @@ def test_missing_table_surfaces_as_operational_error():
         )  # connection still usable after rollback
     finally:
         c.close()
+
+
+def test_cloud_evidence_and_sessions(tmp_path, monkeypatch):
+    """Two ingesters at once store each event once; sessions and retention use the same SQL."""
+    from ingestion import log_keys
+    from ingestion.agent_events import EventLog
+    from ingestion.cloud_evidence import ingest, stored_events
+    from detection.run import run_detection
+    from reporting.db import connect
+    from scripts.prune import prune_agent_logs, prune_agent_sessions
+    from tests.acceptance.world import cloudtrail
+    from tests.test_detection import AGENT, call
+
+    log, failures = tmp_path / "cloud", []
+
+    def ingester():
+        try:
+            for n in range(1, 6):
+                page = [cloudtrail(n=n, h="H1"), cloudtrail(n=n + 1, h="H1")]
+                ingest([page], log=log, source_class="cloudtrail_cwl")
+        except Exception as exc:
+            failures.append(exc)
+
+    connect().close()
+    threads = [threading.Thread(target=ingester) for _ in range(2)]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join()
+    assert failures == [] and len(stored_events()) == 6
+    lines = sum(len(f.read_bytes().splitlines()) for f in log.rglob("*.jsonl"))
+    assert lines == 6
+
+    registry = tmp_path / "log_keys.yaml"
+    registry.write_text(
+        f"schema_version: 1\nkeys: {{k-a: {{agent_id: {AGENT}, status: active}}}}\n",
+        encoding="utf-8",
+    )
+    monkeypatch.setattr(log_keys, "REGISTRY_PATH", registry)
+    monkeypatch.setenv("TIP_LOG_KEY_ID", "k-a")
+    monkeypatch.setenv("TIP_LOG_KEY", "secret")
+    events = tmp_path / "events"
+    for t, host in enumerate(("H1", "H2", "H1")):
+        EventLog(events).append(call("get_customer", t=t, host=host))
+        assert run_detection(events, alerts=False)["events_new"] == 1
+    conn = connect()
+    query = "SELECT host_session,first_seen<last_seen FROM agent_sessions ORDER BY host_session"
+    assert conn.execute(query).fetchall() == [("H1", True), ("H2", False)]
+    conn.commit()
+    prune_agent_sessions("2099-01-01", conn)
+    assert conn.execute(query).fetchall() == [
+        ("H1", True)
+    ]  # stored cloud events use it
+    conn.commit()
+    assert prune_agent_logs(log, "2099-01-01", conn, cloud=True) == 1
+    prune_agent_sessions("2099-01-01", conn)
+    assert conn.execute(query).fetchall() == []
+    conn.close()
+    assert stored_events() == []

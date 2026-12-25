@@ -20,4 +20,6 @@ data/*.db-*
 *.tmp
 *.log
 tests/
+data/cloud_evidence/
+data/agent_events/
 data/g0/

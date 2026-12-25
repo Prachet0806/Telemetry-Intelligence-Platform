@@ -16,6 +16,7 @@ from tests.acceptance.world import (
     AGENT,
     OTHER_ROLE,
     ROLE,
+    TOOLS_ONLY,
     World,
     cloudtrail,
     iam_write,
@@ -41,7 +42,6 @@ def test_the_acceptance_records_are_readable_today():
 # -- G2: durable cloud evidence -----------------------------------------------------------
 
 
-@gate("G2")
 def test_16_mock_and_local_events_never_enter_production_evidence(
     tmp_path, monkeypatch
 ):
@@ -55,7 +55,6 @@ def test_16_mock_and_local_events_never_enter_production_evidence(
     assert not list(w.cloud_log.rglob("*.jsonl"))
 
 
-@gate("G2")
 def test_17_replay_after_an_ml_failure_appends_nothing(tmp_path):
     w = World(tmp_path, "ingestion.cloud_evidence")
     records = [cloudtrail(n=1), cloudtrail(n=2)]
@@ -65,7 +64,6 @@ def test_17_replay_after_an_ml_failure_appends_nothing(tmp_path):
     assert sum(f.stat().st_size for f in w.cloud_log.rglob("*.jsonl")) == size
 
 
-@gate("G2")
 def test_18_interrupted_pagination_resumes_without_loss_or_duplicates(tmp_path):
     w = World(tmp_path, "ingestion.cloud_evidence")
     pages = [[cloudtrail(n=1), cloudtrail(n=2)], [cloudtrail(n=3)]]
@@ -84,7 +82,6 @@ def test_18_interrupted_pagination_resumes_without_loss_or_duplicates(tmp_path):
     assert lines == 3
 
 
-@gate("G2")
 def test_21_original_field_hash_is_preserved(tmp_path):
     w = World(tmp_path, "ingestion.cloud_evidence")
     event = normalize_cloudtrail_event(iam_write())
@@ -97,19 +94,11 @@ def test_21_original_field_hash_is_preserved(tmp_path):
 GOLDEN_HASH = "ce760c3b856773dbbfc52941a9894dcc6342bc9d97db4b3d055c2a9090fb3447"
 
 
-def test_21_golden_hash_matches_the_normalizer_before_g2():
-    """Today every field is an original field. G2 adds fields, and replaces this test with 21."""
-    event = normalize_cloudtrail_event(iam_write())
-    digest = hashlib.sha256(json.dumps([event], sort_keys=True).encode()).hexdigest()
-    assert digest == GOLDEN_HASH
-
-
 # -- G3: sessions -------------------------------------------------------------------------
 
 
-@gate("G3")
 def test_09_session_without_tool_calls_is_mapped(tmp_path):
-    w = World(tmp_path, "detection.sessions")
+    w = World(tmp_path, "detection.sessions", blueprint=TOOLS_ONLY)
     w.session_start("H1")
     w.detect_agents()
     assert w.rows("SELECT agent_id FROM agent_sessions WHERE host_session='H1'") == [

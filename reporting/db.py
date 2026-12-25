@@ -17,6 +17,7 @@ from __future__ import annotations
 import os
 import re
 import sqlite3
+import time
 from pathlib import Path
 from typing import Any
 
@@ -61,10 +62,23 @@ def open_database(path: str | Path | None = None) -> Any:
     p.parent.mkdir(parents=True, exist_ok=True)
     conn = sqlite3.connect(str(p), timeout=30.0, check_same_thread=False)
     # WAL lets the pipeline, dashboard and API read while one process writes.
-    conn.execute("PRAGMA journal_mode=WAL;")
+    _use_wal(conn)
     conn.execute("PRAGMA busy_timeout=5000;")
     conn.execute("PRAGMA synchronous=NORMAL;")
     return conn
+
+
+def _use_wal(conn) -> None:
+    """SQLite fails this at once, without waiting, while another process opens the same new file."""
+    deadline = time.monotonic() + 30
+    while True:
+        try:
+            conn.execute("PRAGMA journal_mode=WAL;")
+            return
+        except sqlite3.OperationalError as exc:
+            if "locked" not in str(exc) or time.monotonic() > deadline:
+                raise
+            time.sleep(0.02)
 
 
 def begin_exclusive(conn) -> None:

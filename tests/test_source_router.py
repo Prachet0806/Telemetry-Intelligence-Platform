@@ -109,7 +109,7 @@ def test_outcome_distinguishes_failure_from_empty(tmp_path, monkeypatch):
     raw_path = _local_file(tmp_path)
     monkeypatch.setenv("APP_ENV", "development")
     monkeypatch.setattr(source_router, "is_cloudwatch_available", lambda lg, r: True)
-    monkeypatch.setattr(source_router, "_watermark_start_time", lambda **kw: None)
+    monkeypatch.setattr(source_router, "_watermark_start_time", lambda *a, **kw: None)
 
     monkeypatch.setattr(source_router, "fetch_cloudwatch_events", lambda **kw: [])
     _, stats = source_router.load_telemetry_auto(raw_path=str(raw_path))
@@ -132,7 +132,10 @@ def test_production_failure_names_the_cause(tmp_path, monkeypatch):
     raw_path = _local_file(tmp_path)
     monkeypatch.setenv("APP_ENV", "production")
     monkeypatch.setattr(source_router, "is_cloudwatch_available", lambda lg, r: True)
-    monkeypatch.setattr(source_router, "_watermark_start_time", lambda **kw: None)
+    with pytest.raises(ValueError, match="TIP_CLOUD_LOG_KEY is required"):
+        source_router.load_telemetry_auto(raw_path=str(raw_path))
+    monkeypatch.setenv("TIP_CLOUD_LOG_KEY", "cloud-log-key-for-test")
+    monkeypatch.setenv("TIP_EVIDENCE_KEY", "evidence-key-for-test")
 
     def boom(**kw):
         raise CloudWatchFetchError("AccessDenied")

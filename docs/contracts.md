@@ -11,9 +11,9 @@ this page says what. Each section names the plan decision it comes from and its 
 
 ## 1. Trusted sources (D1)
 
-Agreed, G3. Quarantine and alerting are in force.
+In force.
 
-- One key ID belongs to one agent. Files live in `<root>/<key_id>/YYYY-MM-DD.jsonl`; files at the root
+- One key ID belongs to one agent, listed in `config/log_keys.yaml`. Files live in `<root>/<key_id>/YYYY-MM-DD.jsonl`; files at the root
   are always `legacy`.
 - Only `source.type = mcp_proxy`, signed by an `active` key whose agent equals `actor.id`, may create a
   session mapping. Legacy and unkeyed logs are used for detection only.
@@ -55,7 +55,7 @@ Agreed, G4. The CloudTrail fields it relies on were confirmed by [G0](g0-results
 
 ## 3. Append, recovery and dedup (D3)
 
-Append and recovery are in force. Cloud evidence is agreed, G2.
+In force.
 
 - Data is fsynced before its links. Bytes past the last linked line are a crash remnant, moved to
   `<file>.torn-<time>` before the next append or detection run and reported as a warning.
@@ -77,12 +77,15 @@ Agreed, G5a.
 
 ## 5. Indexing and detection (D5)
 
-Agreed, G3. In force today: an event that is indexed but has no processed mark is detected by the next
-run, and marks commit in the same transaction as findings and baselines.
+In force.
+
+- Indexing commits first, in its own transaction. Detection then reads events that are indexed but have no
+  processed mark, and commits the marks together with findings and baselines.
+- `--index-only` stops after the first step and writes no marks.
 
 ## 6. Bindings and CLD-004 (D6)
 
-`H` validation is in force. The rest is agreed, G3 and G4.
+`H` validation and per-agent keys are in force. The rest is agreed, G3 and G4.
 
 - `H` matches `[\w+=,.@-]{2,64}` (ASCII), checked by the launcher and by the proxy at startup.
 - Blueprint v2 `cloud_principals` entries need `role_arn`, `exclusive` and `role_use`
@@ -111,17 +114,19 @@ The scale and ordering are in force. `critical` is agreed, G5a.
 
 ## 8. Retention (D8)
 
-In force for agent logs. Session rows are agreed, G3 and G4.
+In force. Keeping cloud files that active incidents use is agreed, G4: no incident refers to one yet.
 
 - The daily file is the unit. While an `open` or `investigating` incident uses any event in it as
   evidence, the file, its index rows and its processed marks are all kept.
 - Removal is recorded in `log_retention_manifest` as `pending`, done, then marked `complete` together with
   dropping the checkpoint. A checkpointed file that is gone with no `pending` row is an integrity incident.
+- A session row stays while a stored cloud event names its `H`. Its proof is stored with it, so it can still
+  be checked after its log file is gone.
 - An operator accepts a lost file with `python -m detection.run --acknowledge-missing FILE REASON`.
 
 ## 9. Evidence sources (D9)
 
-Agreed, G2. Only `cloudtrail_cwl` and, when configured, `cloudtrail_cwl_data` reach the production cloud
+In force. Only `cloudtrail_cwl` and, when configured, `cloudtrail_cwl_data` reach the production cloud
 evidence log. `csv_import`, `s3_export`, `mock`, `fixture` and `local` never do. Raw access-key IDs are
 never stored, logged or shown; only their keyed digest is.
 
@@ -145,7 +150,7 @@ the longest delay [G0](g0-results.md) saw.
 
 ## 11. Entities (D11)
 
-Agreed, G4. `agent:<id>`, `aws-role:<issuer role ARN with path>`, `aws-user:<ARN>`,
+AWS IDs are in force; `agent:<id>` is agreed, G4. `agent:<id>`, `aws-role:<issuer role ARN with path>`, `aws-user:<ARN>`,
 `aws-root:<partition>:<account>`, `aws-service:<invokedBy>`,
 `aws-other:<type>:<account or ->:<principalId or ->`. `principal_entity_id` never changes. Attribution is
 not authorization: read `attribution_state` to know whether an action was allowed.

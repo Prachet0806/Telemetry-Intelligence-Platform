@@ -17,6 +17,7 @@ from typing import Iterable
 
 from detection.blueprints import parse_time
 from detection.detectors import MAX_EVIDENCE
+from ingestion.agent_events import file_label
 from reporting.db import connect, connect_readonly
 
 
@@ -142,16 +143,6 @@ class DetectionStore:
         self.conn.execute("UPDATE agent_detection_mutex SET id=1 WHERE id=1")
 
     # -- reads (baseline state before this run) ---------------------------------
-    def unprocessed(self, event_ids: list[str]) -> set[str]:
-        seen: set[str] = set()
-        for i in range(0, len(event_ids), 500):
-            chunk = event_ids[i : i + 500]
-            # SQL identifiers here are code constants; every value is a bound parameter.
-            marks = ",".join("?" * len(chunk))
-            q = f"SELECT event_id FROM agent_events_processed WHERE event_id IN ({marks})"  # nosec B608
-            seen.update(r[0] for r in self.conn.execute(q, chunk))
-        return set(event_ids) - seen
-
     def unindexed(self, log_path: str, event_ids: list[str]) -> set[str]:
         if not event_ids:
             return set()
@@ -180,14 +171,21 @@ class DetectionStore:
         return sorted(f for log, f in files if log == log_path and not Path(f).exists())
 
     def acknowledge_missing(self, log_path, name: str, reason: str) -> None:
+        """``name`` as reported: ``DAY.jsonl``, or ``KEY_ID/DAY.jsonl`` in a key's folder."""
         log = str(Path(log_path).resolve())
-        missing = [f for f in self.missing_logs(log) if Path(f).name == name]
+        missing = [
+            f
+            for f in self.missing_logs(log)
+            if name in (Path(f).name, file_label(log, Path(f)))
+        ]
         if not missing or not reason.strip():
             raise ValueError(
                 f"{name} is not reported as missing"
                 if not missing
                 else "a reason is required"
             )
+        if len(missing) > 1:
+            raise ValueError(f"{name} matches several files; use KEY_ID/{name}")
         now = datetime.now(timezone.utc).isoformat()
         with self.conn:
             for f in missing:
@@ -203,13 +201,13 @@ class DetectionStore:
                 )
 
     def indexed_unprocessed(self, log_path: str) -> list[dict]:
-        """Verified events no detector has seen. Lines before a checkpoint are not read again,
-        so the log scan alone would never return them."""
+        """Verified events no detector has seen, in log order."""
         return [
             json.loads(row[0])
             for row in self.conn.execute(
                 "SELECT payload FROM agent_verified_events v WHERE log_path=? AND NOT EXISTS "
-                "(SELECT 1 FROM agent_events_processed p WHERE p.event_id=v.event_id)",
+                "(SELECT 1 FROM agent_events_processed p WHERE p.event_id=v.event_id) "
+                "ORDER BY log_file,line_number",
                 (log_path,),
             )
         ]
@@ -402,7 +400,40 @@ class DetectionStore:
     def findings(self, limit: int = 500) -> list[dict]:
         return _findings(self.conn, limit)
 
-    # -- one transaction per run -------------------------------------------------
+    # -- indexing: its own transaction, before detection -------------------------
+    def save_checkpoints(self, checkpoints: Iterable[tuple]) -> None:
+        self.conn.executemany(
+            "INSERT INTO agent_log_checkpoints VALUES(?,?,?,?,?,?,?) ON CONFLICT(file_path) DO UPDATE SET "
+            "identity=excluded.identity,event_count=excluded.event_count,rejected_count=excluded.rejected_count,"
+            "checked_at=excluded.checked_at,line_count=excluded.line_count,chain_head=excluded.chain_head",
+            list(checkpoints),
+        )
+
+    def index_events(
+        self, log_path: str, rows: Iterable[tuple[dict, str, int]]
+    ) -> None:
+        """``rows``: (event, log file key, line number)."""
+        self.conn.executemany(
+            "INSERT INTO agent_verified_events(log_path,event_id,agent_id,event_time,event_type,"
+            "payload,log_file,line_number) VALUES(?,?,?,?,?,?,?,?) ON CONFLICT DO NOTHING",
+            [
+                (
+                    log_path,
+                    e["event_id"],
+                    e["actor"]["id"],
+                    parse_time(e["event_time"])
+                    .astimezone(timezone.utc)
+                    .isoformat(timespec="microseconds"),
+                    e["event_type"],
+                    json.dumps(e),
+                    log_file,
+                    line_number,
+                )
+                for e, log_file, line_number in rows
+            ],
+        )
+
+    # -- detection: one transaction per run --------------------------------------
     def commit_run(
         self,
         events: list[dict],
@@ -415,38 +446,12 @@ class DetectionStore:
         tool_hashes: dict[tuple[str, str], tuple[str, str]],
         state: dict | None = None,
         audit: dict | None = None,
-        log_path: str | None = None,
-        indexed_events: Iterable[dict] = (),
-        log_checkpoints: Iterable[tuple] = (),
     ) -> None:
         """``state``: {"executions": [(agent, scope, ex, last_tool, last_time, reads_json)],
         "failures": [(event_id, agent, time, server, tool, scope, ex)], "expire_before": iso}."""
         state = state or {}
         now = datetime.now(timezone.utc).isoformat()
         with self.conn:  # one transaction: all of it or none of it
-            if log_path is not None:
-                self.conn.executemany(
-                    "INSERT INTO agent_verified_events VALUES(?,?,?,?,?,?) ON CONFLICT DO NOTHING",
-                    [
-                        (
-                            log_path,
-                            e["event_id"],
-                            e["actor"]["id"],
-                            parse_time(e["event_time"])
-                            .astimezone(timezone.utc)
-                            .isoformat(timespec="microseconds"),
-                            e["event_type"],
-                            json.dumps(e),
-                        )
-                        for e in indexed_events
-                    ],
-                )
-                self.conn.executemany(
-                    "INSERT INTO agent_log_checkpoints VALUES(?,?,?,?,?,?,?) ON CONFLICT(file_path) DO UPDATE SET "
-                    "identity=excluded.identity,event_count=excluded.event_count,rejected_count=excluded.rejected_count,"
-                    "checked_at=excluded.checked_at,line_count=excluded.line_count,chain_head=excluded.chain_head",
-                    list(log_checkpoints),
-                )
             for f in findings:
                 self._upsert_finding(f, now)
             for (server, tool), (digest, seen_at) in tool_hashes.items():

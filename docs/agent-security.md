@@ -28,7 +28,7 @@ python -m ingestion.mcp_proxy --server-id crm --agent-id support-agent-01 \
 | `--log` / `TIP_AGENT_EVENTS` | Where events go. Default `data/agent_events/`, one file per day. Several proxies can share it |
 | `--max-message-bytes` / `TIP_MAX_MESSAGE_BYTES` | Default 16 MiB, with a valid range of 1 byte to 64 MiB. Larger messages are relayed in chunks but not parsed, and logged as `proxy.message.oversize`. Oversized HTTP requests get a 413 |
 | `TIP_EVIDENCE_KEY`, `TIP_EVIDENCE_KEY_ID` | Required in production. The key protects argument and result digests with HMAC-SHA256 and the ID identifies the version |
-| `TIP_LOG_KEY`, `TIP_LOG_KEY_ID` | Required in production. Keys the log's hash chain. Set the same value for the proxy, the detection run and any other process that writes or verifies the log |
+| `TIP_LOG_KEY`, `TIP_LOG_KEY_ID` | Required in production. Keys the log's hash chain. Detection needs every key that signed a retained log. Give each agent [its own](#one-key-per-agent) |
 
 The proxy, OTLP importer, and detection read these settings from the process environment.
 Use the same `TIP_TOOL_CLASSES_PATH` on the proxy and detector to override the bundled classes.
@@ -50,11 +50,45 @@ a one-hour idle timeout. Each observer keeps up to 256 pending requests for five
 minutes. Timed-out calls and calls whose responses could not be observed have
 explicit outcomes.
 
+### One key per agent
+
+With one shared log key, any proxy host can write events in another agent's name. Give each agent its own
+key and list it in `config/log_keys.yaml`:
+
+```yaml
+schema_version: 1
+keys:
+  support-2026a: {agent_id: support-agent-01, status: active}
+```
+
+1. Set `TIP_LOG_KEY_ID` and `TIP_LOG_KEY` on that agent's proxies only. Their events go to
+   `data/agent_events/support-2026a/`. A proxy started for another agent refuses the key.
+2. On the detection host, add the secret to `TIP_PREVIOUS_LOG_KEYS`, a JSON map of key ID to secret.
+3. Deploy the same `log_keys.yaml` to both. Secrets never go in it.
+
+Only these keys can prove which agent a host session belongs to, which linking to AWS activity will need.
+Logs signed with a shared key are still analysed. A file in which a key claims another agent is set aside
+as an integrity problem.
+
+**Replacing a key:** add the new key as `active`, move the proxies to it, then retire the old one on the
+detection host:
+
+```bash
+python -m ingestion.log_keys retire support-2026a "rotation"
+```
+
+This records where each of its files ends in `config/log_key_retirements/`. Commit that file, then set the
+key's status to `retired`. Anything signed with it later is reported and not used. Keep its secret in
+`TIP_PREVIOUS_LOG_KEYS` until its logs and sessions expire.
+
+**After a compromise:** also edit the record's `line_count` and `last_link` back to the last line you trust
+in each file, and remove files you don't trust at all. The next run drops the sessions proven after that point.
+Findings already made from those lines stay.
+
 ### Key rotation and recovery
 
-Use independent secrets for the log and evidence keys. Deploy the same values and
-IDs to all writers and detectors. Rotate the log key at a daily shard boundary after
-stopping the old writers, or archive the current JSONL and chain together and start a
+Use independent secrets for the log and evidence keys. Rotate a shared log key at a daily shard
+boundary after stopping the old writers, or archive the current JSONL and chain together and start a
 new file. Reusing an existing file with a different active log key is refused.
 Configure `TIP_PREVIOUS_LOG_KEYS` as a secret JSON map of historical IDs to keys
 until their final shards expire. When rotating the evidence key and ID, put the old

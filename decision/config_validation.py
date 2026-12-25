@@ -28,6 +28,15 @@ def _load_config(relative_path: str) -> dict:
     return data
 
 
+def _validate_log_keys() -> None:
+    from ingestion.log_keys import load_log_keys
+
+    try:
+        load_log_keys()
+    except (ValueError, yaml.YAMLError) as exc:
+        raise ValueError(f"[CONFIG] {exc}") from exc
+
+
 def _is_number(value) -> bool:
     return isinstance(value, (int, float)) and not isinstance(value, bool)
 
@@ -477,6 +486,7 @@ def validate_configs() -> list[str]:
     from detection.blueprints import load_tool_classes
 
     load_tool_classes()
+    _validate_log_keys()
     _validate_severity_thresholds()
     _validate_impact_model()
     _validate_playbooks()

@@ -1,0 +1,12 @@
+# config/log_keys.yaml
+# Which agent may sign with which log key (docs/contracts.md, section 1). Secrets never go here:
+# a proxy reads its own from TIP_LOG_KEY, and detection reads the rest from TIP_PREVIOUS_LOG_KEYS.
+#
+# A key that is not listed is a shared key: its events are analysed, but they can't prove which
+# agent owns a session.
+#
+# keys:
+#   support-2026a: {agent_id: support-agent-01, status: active}
+#   k1: {status: legacy}
+schema_version: 1
+keys: {}

@@ -14,6 +14,7 @@ Every byte is relayed unchanged in both directions. Alongside, the proxy parses
 the JSON-RPC messages (stdio lines, HTTP bodies, or server-sent events) and
 appends agent-1.0 events:
 
+- proxy start               -> ``agent.session.started``, so a launch with no tool calls is known
 - ``tools/list`` responses  -> ``mcp.tools.listed`` with a hash per tool
 - ``tools/call`` round trip -> ``agent.tool.invoked`` with outcome, duration and
   argument/result hashes (never the payloads)
@@ -176,6 +177,14 @@ class Observer:
             pending_limit=self.pending_limit,
             timeout_seconds=self.timeout_seconds,
             tool_classes=self.tool_classes,
+        )
+
+    def started(self) -> None:
+        """Once per proxy process: ties the host session to this agent before any tool call."""
+        self._emit(
+            "agent.session.started",
+            event_time=self.clock(),
+            execution_id=self.session_id,
         )
 
     def expire(self) -> None:
@@ -974,14 +983,17 @@ def main(argv: list[str] | None = None) -> int:
     try:
         _check_message_limit(args.max_message_bytes)
         validate_evidence_config()
+        log = EventLog(args.log)
+        log.check_agent(args.agent_id)
     except ValueError as exc:
         p.error(str(exc))
     observer = Observer(
-        EventLog(args.log),
+        log,
         server_id=args.server_id,
         agent_id=args.agent_id,
         host_session=args.host_session,
     )
+    observer._safe(observer.started)
     if cmd:
         return run_proxy(
             cmd, observer, sys.stdin.buffer, sys.stdout.buffer, args.max_message_bytes

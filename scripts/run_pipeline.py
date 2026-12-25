@@ -47,6 +47,7 @@ from decision.impact_estimator import estimate_impact, estimate_impact_detailed
 from decision.playbook_registry import get_enriched_actions
 from decision.severity_engine import determine_severity, score_severity
 from explainability.genai_explainer import generate_explanation
+from ingestion.cloud_evidence import ORIGINAL_FIELDS
 from ingestion.source_router import load_telemetry_auto
 from ml.evaluation import evaluate_models_on_holdout
 from ml.supervised import train_supervised_model
@@ -100,6 +101,11 @@ def _hash_events(events: list[dict] | None) -> str | None:
         return None
 
 
+def _original_fields(df: pd.DataFrame) -> pd.DataFrame:
+    """The columns input_events_sha256 has always covered, so old and new runs compare."""
+    return df[[c for c in df.columns if c.split(".")[0] in ORIGINAL_FIELDS]]
+
+
 def _config_hashes() -> dict[str, str | None]:
     """Hash every YAML config so the audit trail covers all of them, not a subset."""
     return {p.stem: _file_sha256(p) for p in sorted(CONFIG_DIR.glob("*.yaml"))}
@@ -127,6 +133,7 @@ def _build_manifest(
         "pipeline_version": run_metadata.get("pipeline_version"),
         "git_commit": run_metadata.get("git_commit"),
         "input_events_sha256": run_metadata.get("input_events_sha256"),
+        "input_events_sha256_v2": run_metadata.get("input_events_sha256_v2"),
         "raw_events_sha256": run_metadata.get("raw_events_sha256"),
         "config_hashes": run_metadata.get("config_hashes", {}),
         # What came in and what was turned away, so the input hash can be read in context.
@@ -633,6 +640,10 @@ def main(argv: list[str] | None = None) -> int:
     args = _parse_args(argv)
     if args.output_dir:  # an output dir brings its own database (and its own lease)
         os.environ["AI_TELEMETRY_DB_PATH"] = str(Path(args.output_dir) / "history.db")
+        if not os.getenv("AI_TELEMETRY_DB_URL"):  # evidence stays with its index
+            os.environ["TIP_CLOUD_EVIDENCE"] = str(
+                Path(args.output_dir) / "cloud_evidence"
+            )
     if args.dry_run:  # writes nothing, so it cannot double-process anything
         return _run(args)
     from reporting.history_store import acquire_lease, lease_expiry, release_lease
@@ -712,8 +723,18 @@ def _run(args) -> int:
         print(f"[ERROR] Ingestion failed: {exc}")
         return 1
 
+    evidence = ingest_stats.get("cloud_evidence")
+    if evidence:
+        print(
+            f"[EVIDENCE] {evidence['stored']} cloud event(s) stored, "
+            f"{evidence['duplicates']} already known, {evidence['rejected']} without CloudTrail IDs"
+        )
+        for problem in evidence["problems"]:
+            print(f"[INTEGRITY] {problem}")
+
     # Content hash of the validated, normalized input actually processed, for every source.
-    input_hash = _hash_events(df.to_dict("records"))
+    input_hash = _hash_events(_original_fields(df).to_dict("records"))
+    input_hash_v2 = _hash_events(df.to_dict("records"))
 
     if df.empty:
         if ingest_stats.get("data_source") != "cloudwatch":
@@ -828,6 +849,7 @@ def _run(args) -> int:
         # File hash of the raw input when one exists (None for live CloudWatch).
         "raw_events_sha256": raw_hash,
         "input_events_sha256": input_hash,
+        "input_events_sha256_v2": input_hash_v2,
         "alert_sent": None,
         "alert_status": "queued"
         if alert_eligible

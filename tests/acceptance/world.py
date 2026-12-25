@@ -80,19 +80,30 @@ def iam_write(**kwargs):
     )
 
 
+TOOLS_ONLY = f"""
+schema_version: 1
+agent_id: {AGENT}
+owner: support
+versions:
+  - {{version: 1, effective_from: "2026-01-01T00:00:00Z", approved_tools: {{customer-db: [get_customer]}}}}
+"""
+
+
 class World:
     """``need`` names the module that the test's gate delivers. It is imported first, so until
     then the test fails with ModuleNotFoundError and for no other reason."""
 
-    def __init__(self, tmp_path, need):
+    def __init__(self, tmp_path, need, blueprint=BLUEPRINT):
         self.module = importlib.import_module(need)
         self.root = tmp_path
         self.db = tmp_path / "tip.db"
-        self.agent_log = tmp_path / "agent.jsonl"
+        self.agent_log = (
+            tmp_path / "agent"
+        )  # signed with the agent's own key (conftest.py)
         self.cloud_log = tmp_path / "cloud"
         self.blueprints = tmp_path / "blueprints"
         self.blueprints.mkdir()
-        (self.blueprints / "a.yaml").write_text(BLUEPRINT, encoding="utf-8")
+        (self.blueprints / "a.yaml").write_text(blueprint, encoding="utf-8")
 
     def session_start(self, h="H1", agent=AGENT, t=0):
         event = make_event(

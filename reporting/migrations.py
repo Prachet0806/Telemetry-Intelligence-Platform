@@ -164,7 +164,73 @@ def _retention_manifest(conn: Any) -> None:
             conn.execute("DELETE FROM agent_log_checkpoints WHERE file_path=?", (key,))
 
 
-MIGRATIONS: list[str | Callable[[Any], None]] = [_BASELINE, _retention_manifest]
+_CLOUD_EVIDENCE = """
+-- ingestion/cloud_evidence.py
+CREATE TABLE cloud_verified_events(
+    recipient_account_id TEXT NOT NULL, event_id TEXT NOT NULL, event_time TEXT NOT NULL,
+    indexed_at TEXT NOT NULL, issuer_arn TEXT NOT NULL, session_instance TEXT NOT NULL,
+    source_identity TEXT NOT NULL, log_file TEXT NOT NULL, line_number INTEGER NOT NULL,
+    payload TEXT NOT NULL, PRIMARY KEY(recipient_account_id, event_id));
+CREATE INDEX cloud_verified_events_by_session
+    ON cloud_verified_events(recipient_account_id, issuer_arn, session_instance);
+CREATE INDEX cloud_verified_events_by_identity ON cloud_verified_events(source_identity);
+CREATE INDEX cloud_verified_events_by_line ON cloud_verified_events(log_file, line_number);
+"""
+
+
+def _agent_sessions(conn: Any) -> None:
+    """Session registry, and where in the log each indexed event is."""
+    from reporting.db import run_ddl
+
+    for statement in _statements(
+        """
+CREATE TABLE agent_sessions(
+    agent_id TEXT NOT NULL, host_session TEXT NOT NULL, first_seen TEXT NOT NULL,
+    last_seen TEXT NOT NULL, key_id TEXT NOT NULL, log_file TEXT NOT NULL,
+    line_number INTEGER NOT NULL, line TEXT NOT NULL, previous_link TEXT NOT NULL,
+    link TEXT NOT NULL, PRIMARY KEY(agent_id, host_session));
+CREATE INDEX agent_sessions_by_host ON agent_sessions(host_session);
+ALTER TABLE agent_verified_events ADD COLUMN log_file TEXT NOT NULL DEFAULT '';
+ALTER TABLE agent_verified_events ADD COLUMN line_number INTEGER NOT NULL DEFAULT 0;
+"""
+    ):
+        run_ddl(conn, statement)
+    # Only used to order events with equal times, so a file that can't be read is no problem.
+    for (key,) in conn.execute(
+        "SELECT file_path FROM agent_log_checkpoints"
+    ).fetchall():
+        log, name = json.loads(key)
+        rows = []
+        try:
+            with open(name, "rb") as file:
+                for number, line in enumerate(file, 1):
+                    try:
+                        rows.append((key, number, log, json.loads(line)["event_id"]))
+                    except (ValueError, TypeError, KeyError):
+                        continue
+        except OSError:
+            continue
+        conn.executemany(
+            "UPDATE agent_verified_events SET log_file=?,line_number=? "
+            "WHERE log_path=? AND event_id=? AND log_file=''",
+            rows,
+        )
+    unmarked = conn.execute(
+        "SELECT COUNT(*) FROM agent_verified_events v WHERE NOT EXISTS "
+        "(SELECT 1 FROM agent_events_processed p WHERE p.event_id=v.event_id)"
+    ).fetchone()[0]
+    if unmarked:
+        print(
+            f"[MIGRATE] {unmarked} indexed event(s) were never analysed; the next run will"
+        )
+
+
+MIGRATIONS: list[str | Callable[[Any], None]] = [
+    _BASELINE,
+    _retention_manifest,
+    _CLOUD_EVIDENCE,
+    _agent_sessions,
+]
 
 
 class SchemaVersionError(ValueError):

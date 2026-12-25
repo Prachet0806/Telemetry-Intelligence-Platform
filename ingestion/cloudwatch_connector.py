@@ -15,7 +15,7 @@ import logging
 import os
 import time
 from datetime import datetime, timedelta, timezone
-from typing import Any
+from typing import Any, Callable
 
 logger = logging.getLogger(__name__)
 
@@ -26,6 +26,10 @@ class EventLimitExceeded(ValueError):
 
 class CloudWatchFetchError(RuntimeError):
     """CloudWatch could not be queried; distinct from a query that matched nothing."""
+
+
+class EvidenceStoreError(ValueError):
+    """Fetched events could not be stored. Never a reason to fall back to other data."""
 
 
 class CloudWatchFetch(list):
@@ -95,6 +99,7 @@ def fetch_cloudwatch_events(
     filter_pattern: str = "",
     start_time=None,
     end_time=None,
+    on_page: Callable[[list[tuple[dict, str | None]]], None] | None = None,
 ) -> list[dict[str, Any]]:
     """
     Fetch raw CloudTrail log events from a CloudWatch Logs group.
@@ -111,6 +116,9 @@ def fetch_cloudwatch_events(
         AWS region. Defaults to AWS_DEFAULT_REGION env var, then 'us-east-1'.
     filter_pattern : str
         Optional CloudWatch filter/metric pattern string.
+    on_page : callable | None
+        Called with each page's (record, delivery time) pairs before the next page is
+        requested, and before ``max_events`` can stop the fetch.
 
     Returns
     -------
@@ -193,6 +201,7 @@ def fetch_cloudwatch_events(
                     backoff *= 2
                     continue
                 raise
+            page: list[tuple[dict, str | None]] = []
             for log_event in resp.get("events", []):
                 raw_events.messages += 1
                 if not isinstance(log_event, dict):
@@ -223,12 +232,21 @@ def fetch_cloudwatch_events(
                     )  # counted and identified, never silently dropped
                     continue
                 raw_events.extend(records)
+                received = log_event.get("ingestionTime")
+                delivered = (
+                    datetime.fromtimestamp(received / 1000, tz=timezone.utc).isoformat()
+                    if isinstance(received, (int, float))
+                    else None
+                )
+                page.extend((r, delivered) for r in records)
 
-                if len(raw_events) > max_events:
-                    raise EventLimitExceeded(
-                        f"CloudWatch query exceeded max_events={max_events}; "
-                        "no partial batch was returned. Increase the limit or narrow the time window."
-                    )
+            if on_page:
+                on_page(page)
+            if len(raw_events) > max_events:
+                raise EventLimitExceeded(
+                    f"CloudWatch query exceeded max_events={max_events}; "
+                    "no partial batch was returned. Increase the limit or narrow the time window."
+                )
 
             next_token = resp.get("nextToken")
             if len(raw_events) >= max_events and next_token:
@@ -253,7 +271,7 @@ def fetch_cloudwatch_events(
 
     except ImportError as exc:
         raise CloudWatchFetchError("boto3 is not installed") from exc
-    except (EventLimitExceeded, CloudWatchFetchError):
+    except (EventLimitExceeded, CloudWatchFetchError, EvidenceStoreError):
         raise
     except Exception as exc:
         # Covers: NoCredentialsError, ClientError, EndpointResolutionError, etc.

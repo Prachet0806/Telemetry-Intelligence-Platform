@@ -8,6 +8,8 @@ event shares one envelope; the body depends on ``event_type``:
 - ``mcp.tools.listed``  - a server's tool catalogue, each tool as a SHA-256 of
   its name, description and input schema (drift in M2 compares these).
 - ``agent.tool.invoked`` - one ``tools/call`` request and its response.
+- ``agent.session.started`` - a proxy started. Ties its host session to the agent even when no
+  tool is ever called; no detector reads it.
 
 Data rule: payloads are never stored. Arguments and results are kept only as
 SHA-256 hashes of their canonical JSON.
@@ -21,19 +23,22 @@ import os
 import re
 import sys
 import threading
+import time
 import uuid
 from contextlib import contextmanager
 from itertools import zip_longest
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any, Iterable, Iterator
+from typing import Any, Callable, Iterable, Iterator
 
 from common.env import is_development
+from ingestion.log_keys import DAY_FILE, LogKey, load_log_keys
 
 SCHEMA_VERSION = "agent-1.0"
 EVENT_TYPES = {
     "mcp.tools.listed",
     "agent.tool.invoked",
+    "agent.session.started",
     "trace.span",
     "proxy.message.oversize",
 }
@@ -49,7 +54,8 @@ OUTCOME_STATUSES = {
 }
 
 # A folder of daily files (YYYY-MM-DD.jsonl, UTC write date), so retention can drop
-# whole days. A path ending in .jsonl is used as a single file instead.
+# whole days. An agent's own key writes to a subfolder named after the key ID.
+# A path ending in .jsonl is used as a single file instead.
 DEFAULT_EVENTS_PATH = Path(__file__).resolve().parents[1] / "data" / "agent_events"
 
 
@@ -90,12 +96,18 @@ def validate_evidence_config() -> None:
     _log_keys()
 
 
-def _log_keys() -> dict[str, str]:
+def previous_log_keys() -> dict[str, str]:
+    """The secrets this process needs only to verify, by key ID."""
     old = json.loads(os.getenv("TIP_PREVIOUS_LOG_KEYS", "{}"))
     if not isinstance(old, dict) or any(
         not isinstance(key, str) or not key.strip() for key in old.values()
     ):
         raise ValueError("TIP_PREVIOUS_LOG_KEYS must map key IDs to nonempty keys")
+    return old
+
+
+def _log_keys() -> dict[str, str]:
+    old = previous_log_keys()
     active = os.getenv("TIP_LOG_KEY_ID", "k1")
     if active in old:
         raise ValueError(
@@ -273,7 +285,12 @@ def validate_agent_event(event: dict) -> dict:
         optional=True,
     )
 
-    if etype == "proxy.message.oversize":
+    if etype == "agent.session.started":
+        _require(
+            host is None or is_host_session(host),
+            "execution.host_session is not a valid session ID",
+        )
+    elif etype == "proxy.message.oversize":
         msg = _obj(event, "message", "missing message")
         _require(msg.get("direction") in ("client", "server"), "bad message.direction")
         _require(
@@ -352,10 +369,10 @@ def _process_lock(lock_path: Path):
             fh.seek(0)
             while True:
                 try:
-                    msvcrt.locking(fh.fileno(), msvcrt.LK_LOCK, 1)
+                    msvcrt.locking(fh.fileno(), msvcrt.LK_NBLCK, 1)
                     break
-                except OSError:  # LK_LOCK gives up after ~10 s; keep waiting
-                    continue
+                except OSError:  # LK_LOCK would wait a full second after each collision
+                    time.sleep(0.005)
             try:
                 yield
             finally:
@@ -376,27 +393,69 @@ def _is_single_file(path: Path) -> bool:
 
 
 class EventLog:
-    """Append-only JSONL writer, safe across threads and across processes."""
+    """Append-only JSONL writer, safe across threads and across processes.
 
-    def __init__(self, path: str | Path):
+    Agent events are signed with ``TIP_LOG_KEY``. ``key`` (ID, secret) and ``validate`` are for
+    a log of another kind, which always writes to a folder named after its key.
+    """
+
+    def __init__(
+        self,
+        path: str | Path,
+        *,
+        key: tuple[str, str] | None = None,
+        validate: Callable[[dict], dict] = validate_agent_event,
+    ):
         self.path = Path(path)
-        (self.path.parent if _is_single_file(self.path) else self.path).mkdir(
-            parents=True, exist_ok=True
-        )
+        self._key = key
+        self._validate = validate
+        self._registry = {} if key else load_log_keys()
         self._lock = threading.Lock()
+
+    def _signer(self) -> tuple[str, str, LogKey | None]:
+        if self._key:
+            return *self._key, None
+        key_id = os.getenv("TIP_LOG_KEY_ID", "k1")
+        secret, entry = _log_keys()[key_id], self._registry.get(key_id)
+        if entry and entry.status == "retired":
+            raise ValueError(f"log key {key_id} is retired")
+        if entry and entry.agent_id:
+            if not secret:
+                raise ValueError(f"TIP_LOG_KEY is required for log key {key_id}")
+            if _is_single_file(self.path):
+                raise ValueError(
+                    "an agent's own log key needs a log folder, not a file"
+                )
+        return key_id, secret, entry
+
+    def check_agent(self, agent_id: str) -> None:
+        """Refuse a key that belongs to another agent: detection would quarantine the file."""
+        key_id, _, entry = self._signer()
+        if entry and entry.agent_id and entry.agent_id != agent_id:
+            raise ValueError(
+                f"log key {key_id} belongs to {entry.agent_id}, not {agent_id}"
+            )
 
     def target(self) -> Path:
         if _is_single_file(self.path):
             return self.path
-        return self.path / f"{datetime.now(timezone.utc):%Y-%m-%d}.jsonl"
+        key_id, _, entry = self._signer()
+        own = self._key or (entry and entry.agent_id)
+        folder = self.path / key_id if own else self.path
+        return folder / f"{datetime.now(timezone.utc):%Y-%m-%d}.jsonl"
 
     def append(self, event: dict) -> None:
         self.append_many((event,))
 
-    def append_many(self, events: Iterable[dict]) -> None:
-        keys = _log_keys()
-        key = keys[os.getenv("TIP_LOG_KEY_ID", "k1")]
+    def append_many(self, events: Iterable[dict]) -> tuple[Path, list[str]]:
+        """Write the events. Returns the file and the new chain links."""
+        events = list(events)
+        _, key, entry = self._signer()
+        if entry and entry.agent_id:
+            for agent in {e["actor"]["id"] for e in events}:
+                self.check_agent(agent)
         target = self.target()
+        target.parent.mkdir(parents=True, exist_ok=True)
         chain = target.with_suffix(".chain")
         with self._lock, _process_lock(target.with_suffix(".lock")):
             if not target.exists() or not target.stat().st_size:
@@ -414,8 +473,7 @@ class EventLog:
             lines, links = [], []
             for event in events:
                 line = (
-                    json.dumps(validate_agent_event(event), separators=(",", ":"))
-                    + "\n"
+                    json.dumps(self._validate(event), separators=(",", ":")) + "\n"
                 ).encode("utf-8")
                 previous = _chain_link(previous, line, key)
                 lines.append(line)
@@ -424,6 +482,7 @@ class EventLog:
             # never a link without data, so extra links always mean the log was cut.
             _append_durably(target, lines)
             _append_durably(chain, links)
+        return target, [link[:64].decode("ascii") for link in links]
 
 
 # -- tamper evidence ------------------------------------------------------------------
@@ -539,19 +598,86 @@ class LogIntegrityError(ValueError):
     """The exact bytes read from the log could not be verified."""
 
 
+def signed_by(file: Path, key: str) -> bool:
+    """Whether this key signed the file's first line."""
+    chain = file.with_suffix(".chain")
+    if not chain.exists():
+        return False
+    with file.open("rb") as data, chain.open("rb") as links:
+        line, link = data.readline(), links.readline().strip()
+    return bool(line) and _chain_link(_GENESIS, line, key).encode("ascii") == link
+
+
+def file_keys(
+    log: str | Path, file: Path, registry: dict[str, LogKey]
+) -> dict[str, str]:
+    """The secrets that may have signed this file: its folder's key, or any shared one."""
+    keys = _log_keys()
+    if _is_single_file(Path(log)) or file.parent == Path(log):
+        return {
+            i: k
+            for i, k in keys.items()
+            if i not in registry or registry[i].agent_id is None
+        }
+    key_id = file.parent.name
+    entry = registry.get(key_id)
+    if entry is None or entry.agent_id is None:
+        raise LogIntegrityError(
+            f"{file.name}: {key_id} is not an agent's key in log_keys.yaml"
+        )
+    if not keys.get(key_id):
+        raise LogIntegrityError(
+            f"{file.name}: the secret of {key_id} is not in TIP_PREVIOUS_LOG_KEYS"
+        )
+    return {key_id: keys[key_id]}
+
+
+def is_day_file(log: str | Path, file: Path) -> bool:
+    """A daily file of this log, at its root or in a key's folder."""
+    return Path(log) in (file.parent, file.parent.parent) and bool(
+        DAY_FILE.fullmatch(file.name)
+    )
+
+
+def file_label(log: str | Path, file: Path) -> str:
+    """How messages name a file: keys can each have a file for the same day."""
+    folder = _is_single_file(Path(log)) or file.parent == Path(log)
+    return file.name if folder else f"{file.parent.name}/{file.name}"
+
+
+def log_identity(file: Path, trust: str) -> str:
+    """Changes whenever the file, its chain or what we trust does."""
+    parts = [trust]
+    for path in (file, file.with_suffix(".chain")):
+        try:
+            st = path.stat()
+        except FileNotFoundError:
+            parts.append("missing")
+        else:
+            parts.append(
+                f"{st.st_dev}:{st.st_ino}:{st.st_size}:{st.st_mtime_ns}:{st.st_ctime_ns}"
+            )
+    return "|".join(parts)
+
+
 def verified_lines(
-    file: Path, trusted_head: tuple[int, str] | None = None, *, recover: bool = False
+    file: Path,
+    trusted_head: tuple[int, str] | None = None,
+    *,
+    recover: bool = False,
+    keys: dict[str, str] | None = None,
 ) -> Iterator[tuple[int, bytes, str]]:
     """Stream the bytes checked against the chain while excluding concurrent writers.
 
-    ``recover`` first sets aside an append that a crash cut short.
+    ``recover`` first sets aside an append that a crash cut short. ``keys`` are the only ones
+    accepted; without it, every configured key is.
     """
-    keys = list(_log_keys().values())
+    secrets = list((_log_keys() if keys is None else keys).values())
     chain = file.with_suffix(".chain")
     with _process_lock(file.with_suffix(".lock")):
         if recover:
-            _recover_tail(file, keys)
-        yield from _verified_lines(file, chain, keys, trusted_head)
+            _recover_tail(file, secrets)
+        yield from _verified_lines(file, chain, secrets, trusted_head)
 
 
 def _verified_lines(
@@ -613,9 +739,10 @@ def _verified_lines(
 def verify_log(path: str | Path = DEFAULT_EVENTS_PATH) -> list[str]:
     """Report chain problems without loading the complete log into memory."""
     problems = []
+    registry = load_log_keys()
     for file in log_files(path):
         try:
-            for _ in verified_lines(file):
+            for _ in verified_lines(file, keys=file_keys(path, file, registry)):
                 pass
         except (LogIntegrityError, OSError) as exc:
             problems.append(str(exc))
@@ -627,16 +754,20 @@ def log_files(path: str | Path = DEFAULT_EVENTS_PATH) -> list[Path]:
     path = Path(path)
     if _is_single_file(path):
         return [path] if path.is_file() else []
-    return sorted(path.glob("*.jsonl")) if path.is_dir() else []
+    if not path.is_dir():
+        return []
+    return sorted(
+        [*path.glob("*.jsonl"), *path.glob("*/*.jsonl")],
+        key=lambda f: (f.name, str(f)),
+    )
 
 
 def torn_tails(path: str | Path = DEFAULT_EVENTS_PATH) -> list[Path]:
     """Unfinished appends set aside by ``_recover_tail``."""
     path = Path(path)
-    folder, name = (
-        (path.parent, path.name) if _is_single_file(path) else (path, "*.jsonl")
-    )
-    return sorted(folder.glob(f"{name}.torn-*")) if folder.is_dir() else []
+    if _is_single_file(path):
+        return sorted(path.parent.glob(f"{path.name}.torn-*"))
+    return sorted([*path.glob("*.jsonl.torn-*"), *path.glob("*/*.jsonl.torn-*")])
 
 
 def log_file_key(path: str | Path, file: Path) -> str:
