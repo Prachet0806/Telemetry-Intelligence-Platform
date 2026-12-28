@@ -84,7 +84,8 @@ _ADMIN_POLICIES = ("AdministratorAccess", "IAMFullAccess")
 def _grants_admin(raw: dict) -> bool:
     """Whether an IAM call gave someone every action, or every IAM action, on everything.
 
-    Worked out here because the policy text itself is not stored.
+    "Everything except ..." (NotAction, NotResource) counts as everything. Worked out here
+    because the policy text itself is not stored.
     """
     params = raw.get("requestParameters")
     if raw.get("eventSource") != "iam.amazonaws.com" or not isinstance(params, dict):
@@ -107,8 +108,11 @@ def _grants_admin(raw: dict) -> bool:
     return any(
         isinstance(s, dict)
         and s.get("Effect") == "Allow"
-        and "*" in listed(s, "Resource")
-        and any(str(a).lower() in ("*", "*:*", "iam:*") for a in listed(s, "Action"))
+        and ("NotResource" in s or "*" in listed(s, "Resource"))
+        and (
+            "NotAction" in s
+            or any(str(a).lower() in ("*", "*:*", "iam:*") for a in listed(s, "Action"))
+        )
         for s in (statements if isinstance(statements, list) else [statements])
     )
 

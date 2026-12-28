@@ -59,6 +59,11 @@ OUTCOME_STATUSES = {
 DEFAULT_EVENTS_PATH = Path(__file__).resolve().parents[1] / "data" / "agent_events"
 
 
+def events_path() -> str:
+    """Where the agent log is: ``TIP_AGENT_EVENTS``, else the default folder."""
+    return os.getenv("TIP_AGENT_EVENTS") or str(DEFAULT_EVENTS_PATH)
+
+
 # What AWS accepts as both RoleSessionName and SourceIdentity.
 _HOST_SESSION = re.compile(r"[\w+=,.@-]{2,64}", re.ASCII)
 
@@ -800,7 +805,7 @@ def load_agent_events(
 if __name__ == "__main__":
     import sys
 
-    target = sys.argv[2] if len(sys.argv) > 2 else str(DEFAULT_EVENTS_PATH)
+    target = sys.argv[2] if len(sys.argv) > 2 else events_path()
     if sys.argv[1:2] != ["verify"]:
         print(
             "usage: python -m ingestion.agent_events verify [log path]", file=sys.stderr

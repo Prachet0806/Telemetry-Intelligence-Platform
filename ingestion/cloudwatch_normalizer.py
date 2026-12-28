@@ -190,7 +190,8 @@ def _extract_resource_count(request_params: dict | list | None) -> int:
     Heuristically estimate how many resources an event touched.
 
     CloudTrail requestParameters is usually a dict; count array-valued
-    fields that typically represent a set of resources. Falls back to 1.
+    fields that typically represent a set of resources, or EC2's nested form
+    (``instancesSet.items``). Falls back to 1.
     Never uses dict key-count as a resource proxy.
     """
     if not request_params:
@@ -203,19 +204,15 @@ def _extract_resource_count(request_params: dict | list | None) -> int:
         value = request_params.get(key)
         if isinstance(value, list) and value:
             return min(len(value), 1_000_000)
-    # Explicit single-resource fields
-    for key in (
-        "roleName",
-        "userName",
-        "groupName",
-        "policyArn",
-        "bucketName",
-        "instanceId",
-        "functionName",
-    ):
-        if request_params.get(key):
-            return 1
-    return 1
+    nested = [
+        len(value["items"])
+        for key, value in request_params.items()
+        if key.endswith("Set")
+        and key not in ("filterSet", "tagSet")  # conditions and labels, not resources
+        and isinstance(value, dict)
+        and isinstance(value.get("items"), list)
+    ]
+    return min(max(nested, default=1) or 1, 1_000_000)
 
 
 _KEY_ID = re.compile(r"\b(?:AKIA|ASIA)[A-Z0-9]{8,}\b")
@@ -438,21 +435,3 @@ def normalize_cloudtrail_event(raw: dict[str, Any]) -> dict[str, Any] | None:
     except Exception as exc:
         logger.debug("Failed to normalize CloudTrail event: %s", exc)
         return None
-
-
-def normalize_cloudtrail_batch(
-    raw_events: list[dict[str, Any]],
-) -> list[dict[str, Any]]:
-    """
-    Normalize a list of raw CloudTrail events, dropping any that fail.
-
-    Returns
-    -------
-    list[dict] — only successfully normalized events.
-    """
-    normalized = [normalize_cloudtrail_event(e) for e in raw_events]
-    valid = [e for e in normalized if e is not None]
-    skipped = len(raw_events) - len(valid)
-    if skipped:
-        logger.info("Skipped %d CloudTrail events during normalization.", skipped)
-    return valid

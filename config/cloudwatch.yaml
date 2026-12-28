@@ -10,8 +10,8 @@ cloudwatch:
   # How many hours back to fetch events from CloudWatch.
   lookback_hours: 24
 
-  # Maximum number of log events to fetch per pipeline run.
-  # CloudWatch paginates; this is the ceiling across all pages.
+  # Maximum number of new events per pipeline run, across all pages.
+  # If more are waiting, the run takes the oldest part and the next run continues.
   max_events: 5000
 
   # Re-query a small interval before the committed timestamp watermark to

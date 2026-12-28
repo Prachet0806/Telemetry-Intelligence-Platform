@@ -4,6 +4,7 @@ services:
     build: .
     restart: unless-stopped
     env_file: .env
+    user: "${TIP_USER:-app}"  # on Linux, your own user and group, so ./data is writable
     environment:
       APP_ENV: ${APP_ENV:-production}
     volumes:
@@ -13,10 +14,11 @@ services:
     build: .
     restart: unless-stopped
     env_file: .env
+    user: "${TIP_USER:-app}"  # on Linux, your own user and group, so ./data is writable
     environment:
       APP_ENV: ${APP_ENV:-production}
     ports:
-      - "8501:8501"
+      - "127.0.0.1:8501:8501"
     volumes:
       - ./data:/app/data
     command: streamlit run dashboard/app.py --server.address 0.0.0.0
@@ -29,10 +31,11 @@ services:
     build: .
     restart: unless-stopped
     env_file: .env
+    user: "${TIP_USER:-app}"  # on Linux, your own user and group, so ./data is writable
     environment:
       APP_ENV: ${APP_ENV:-production}
     ports:
-      - "8000:8000"
+      - "127.0.0.1:8000:8000"
     volumes:
       - ./data:/app/data
     command: uvicorn api.main:app --host 0.0.0.0 --port 8000
@@ -57,7 +60,7 @@ services:
     environment:
       APP_ENV: development
     ports:
-      - "8501:8501"
+      - "127.0.0.1:8501:8501"
     volumes:
       - demo-data:/app/data
     command: streamlit run dashboard/app.py --server.address 0.0.0.0

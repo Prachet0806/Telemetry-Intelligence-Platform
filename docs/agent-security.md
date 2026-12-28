@@ -44,7 +44,8 @@ Remote upstream URLs require HTTPS in production. HTTP request bodies require
 
 The upstream MCP session ID selects an independent observer for each initialized
 session. Clients send it on subsequent requests and reinitialize after expiry,
-deletion, or a proxy restart. Stateless requests have per-request observation.
+deletion, or a proxy restart. Requests to a server without sessions share the proxy's own
+session ID, so run one proxy per agent session.
 The relay caps HTTP concurrency at 32 connections and tracks up to 128 sessions with
 a one-hour idle timeout. Each observer keeps up to 256 pending requests for five
 minutes. Timed-out calls and calls whose responses could not be observed have

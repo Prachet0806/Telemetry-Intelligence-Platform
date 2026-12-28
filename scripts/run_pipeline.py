@@ -8,6 +8,7 @@ import subprocess
 import sys
 import threading
 import time
+from contextlib import closing
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -303,13 +304,11 @@ def _decide(df, metrics: dict, sup_report, summary_payload: dict, label_basis: s
     return severity, impact, actions, enriched, brief
 
 
-def _queue_alerts(run_id: str, brief: dict, alert_eligible: bool) -> str | None:
-    """Queue this run's alert and flush the outbox. Returns an error message or None."""
+def _send_alerts() -> str | None:
+    """Flush the outbox. Returns an error message or None."""
     try:
-        from reporting.alert_outbox import dispatch_pending, enqueue_alert
+        from reporting.alert_outbox import dispatch_pending
 
-        if alert_eligible:
-            enqueue_alert(run_id, brief)
         delivered = dispatch_pending()
         if delivered.get("sent"):
             print(f"[ALERT] Outbox dispatched {delivered['sent']} alert(s).")
@@ -334,7 +333,7 @@ _INGEST_COUNTS = (
 )
 
 
-def _commit_cloudwatch_checkpoint(df, ingest_stats: dict) -> None:
+def _commit_cloudwatch_checkpoint(df, ingest_stats: dict, conn=None) -> None:
     """Record accepted and rejected source events and move the watermark past the batch.
 
     The watermark goes to the newest time seen in the batch, accepted or not, so records
@@ -358,19 +357,23 @@ def _commit_cloudwatch_checkpoint(df, ingest_stats: dict) -> None:
             *ingest_stats.get("cloudwatch_rejected", []),
             *ingest_stats.get("cloudwatch_malformed_rejected", []),
         ],
+        conn=conn,
     )
 
 
 def _persist(
-    run_id, brief, metrics, summary_payload, enriched, df, ingest_stats
+    run_id, brief, metrics, summary_payload, enriched, df, ingest_stats, alert: bool
 ) -> str | None:
-    """History, triage and the ingestion checkpoint, after publication.
+    """History, triage, the ingestion checkpoint and the queued alert, after publication.
 
     Returns an error message or None. On failure the checkpoint stays where it was,
-    so the next run safely replays the overlapping window.
+    so the next run safely replays the overlapping window. The alert is queued in the
+    checkpoint's transaction, so that replay cannot alert a second time.
     """
     try:
         from decision.triage_store import init_run as _triage_init
+        from reporting.alert_outbox import enqueue_alert
+        from reporting.db import connect
         from reporting.history_store import record_run
 
         record_run(
@@ -387,8 +390,11 @@ def _persist(
         # Advance even when some events were rejected or skipped by the normalizer:
         # they are recorded in rejected_events.json, will never become valid, and
         # holding the checkpoint back would refetch them forever (audit #2).
-        if ingest_stats.get("data_source") == "cloudwatch":
-            _commit_cloudwatch_checkpoint(df, ingest_stats)
+        with closing(connect()) as conn, conn:
+            if ingest_stats.get("data_source") == "cloudwatch":
+                _commit_cloudwatch_checkpoint(df, ingest_stats, conn)
+            if alert:
+                enqueue_alert(run_id, brief, conn=conn)
         return None
     except Exception as exc:
         print(f"[WARN] History persist failed (continuing): {exc}")
@@ -908,14 +914,18 @@ def _run(args) -> int:
         except (ValueError, FileNotFoundError) as exc:
             print(f"[ERROR] Run publication failed: {exc}")
             return 1
-        if not args.skip_alerts:
-            post_publish_error = _queue_alerts(run_id, brief, alert_eligible)
-        post_publish_error = (
-            _persist(
-                run_id, brief, metrics, summary_payload, enriched, df, ingest_stats
-            )
-            or post_publish_error
+        post_publish_error = _persist(
+            run_id,
+            brief,
+            metrics,
+            summary_payload,
+            enriched,
+            df,
+            ingest_stats,
+            alert_eligible,
         )
+        if not args.skip_alerts:
+            post_publish_error = _send_alerts() or post_publish_error
 
     # ---------------------------------------------------------------
     # Completion

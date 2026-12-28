@@ -55,7 +55,7 @@ require_page(st, "Home")
 
 def run_pipeline():
     return subprocess.run(
-        [sys.executable, str(PIPELINE_SCRIPT), "--skip-alerts"],
+        [sys.executable, str(PIPELINE_SCRIPT)],
         cwd=str(PROJECT_ROOT),
         capture_output=True,
         text=True,
@@ -64,6 +64,11 @@ def run_pipeline():
         check=True,
         timeout=600,
     )
+
+
+def error_text(exc: subprocess.CalledProcessError) -> str:
+    """The pipeline prints [ERROR] and [BUSY] to stdout; only crashes go to stderr."""
+    return f"{exc.stdout or ''}\n{exc.stderr or ''}".strip()[-4000:]
 
 
 def render_source_badge(data_source: str, cache_age_hours: float | None = None) -> None:
@@ -128,7 +133,7 @@ if not FEATURES_PATH.exists() or not METRICS_PATH.exists():
                 st.error("Pipeline timed out after 10 minutes.")
             except subprocess.CalledProcessError as exc:
                 st.error("Pipeline execution failed.")
-                st.text_area("Error Output", (exc.stderr or "")[-4000:], height=250)
+                st.text_area("Error Output", error_text(exc), height=250)
     elif st.session_state.get("role") not in ("operator", "admin"):
         st.info("Pipeline runs can be started by an operator or admin.")
     st.stop()
@@ -260,4 +265,4 @@ if st.session_state.get("role") in ("operator", "admin") and st.button(
             st.error("Pipeline timed out after 10 minutes.")
         except subprocess.CalledProcessError as exc:
             st.error("Pipeline failed.")
-            st.text_area("Error Output", (exc.stderr or "")[-4000:], height=200)
+            st.text_area("Error Output", error_text(exc), height=200)

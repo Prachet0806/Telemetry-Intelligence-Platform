@@ -117,7 +117,8 @@ def test_checkpoint_advances_past_rejected_events(tmp_path, monkeypatch):
     metrics = {"unsupervised": {"anomaly_rate": 0.0}}
     payload = {"high_risk_percentage": 0.0, "total_events": 2}
     assert (
-        rp._persist("r1", {"Severity": "Low"}, metrics, payload, [], df, stats) is None
+        rp._persist("r1", {"Severity": "Low"}, metrics, payload, [], df, stats, False)
+        is None
     )
     assert get_watermark("cloudwatch").startswith("2026-12-01T11:00:00")
     assert processed_event_ids("cloudwatch", ["e1", "e2"]) == {"e1", "e2"}
@@ -162,3 +163,71 @@ def test_publication_refused_after_lease_loss(monkeypatch, tmp_path):
         assert not (tmp_path / "latest.json").exists()
     finally:
         rp._LEASE_LOST.clear()
+
+
+def test_alert_and_checkpoint_are_saved_together(monkeypatch, tmp_path):
+    """A failed checkpoint replays the events, so the alert must not be queued yet."""
+    import pandas as pd
+
+    from reporting import history_store
+    from reporting.db import connect
+
+    monkeypatch.setenv("AI_TELEMETRY_DB_PATH", str(tmp_path / "h.db"))
+    monkeypatch.setenv("ALERT_WEBHOOK_URL", "https://hooks.example/x")
+    df = pd.DataFrame({"event_id": ["e1"], "timestamp": ["2026-12-01T10:00:00Z"]})
+    args = (
+        {"Severity": "Critical"},
+        {"unsupervised": {"anomaly_rate": 0.0}},
+        {"high_risk_percentage": 50.0, "total_events": 1},
+        [],
+        df,
+        {"data_source": "cloudwatch"},
+        True,
+    )
+
+    def alerts():
+        conn = connect()
+        try:
+            return conn.execute("SELECT run_id FROM alert_outbox").fetchall()
+        finally:
+            conn.close()
+
+    def broken(*a, **k):
+        raise OSError("disk full")
+
+    with monkeypatch.context() as m:
+        m.setattr("reporting.alert_outbox.enqueue_alert", broken)
+        assert "persistence failed" in rp._persist("r1", *args)
+    assert history_store.get_watermark("cloudwatch") is None
+    with monkeypatch.context() as m:
+        m.setattr(history_store, "commit_ingestion_checkpoint", broken)
+        assert "persistence failed" in rp._persist("r2", *args)
+    assert alerts() == []
+    assert rp._persist("r3", *args) is None
+    assert alerts() == [("r3",)] and history_store.get_watermark("cloudwatch")
+
+
+def test_dashboard_rerun_keeps_alerts_and_shows_why_it_failed(monkeypatch, tmp_path):
+    import subprocess
+
+    from streamlit.testing.v1 import AppTest
+
+    monkeypatch.setenv("AI_TELEMETRY_DB_PATH", str(tmp_path / "h.db"))
+    at = AppTest.from_file(
+        str(rp.PROJECT_ROOT / "dashboard" / "app.py"), default_timeout=60
+    )
+    at.session_state["role"], at.session_state["username"] = "admin", "admin"
+    at.run()
+    commands = []
+
+    def busy(command, **kwargs):
+        commands.append(command)
+        raise subprocess.CalledProcessError(75, command, "[BUSY] another run", "")
+
+    monkeypatch.setattr(subprocess, "run", busy)
+    (button,) = [b for b in at.button if "Pipeline" in b.label]
+    button.click().run()
+    assert [c[1:] for c in commands] == [
+        [str(rp.PROJECT_ROOT / "scripts" / "run_pipeline.py")]
+    ]
+    assert "[BUSY] another run" in [t.value for t in at.text_area]

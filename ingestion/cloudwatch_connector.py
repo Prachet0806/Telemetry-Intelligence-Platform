@@ -43,6 +43,7 @@ class CloudWatchFetch(list):
     def __init__(self):
         super().__init__()
         self.messages = 0
+        self.known = 0  # records an earlier run already processed
         self.malformed: list[str] = []
         self.max_time: str | None = None
 
@@ -100,6 +101,7 @@ def fetch_cloudwatch_events(
     start_time=None,
     end_time=None,
     on_page: Callable[[list[tuple[dict, str | None]]], None] | None = None,
+    count_known: Callable[[list[dict]], int] | None = None,
 ) -> list[dict[str, Any]]:
     """
     Fetch raw CloudTrail log events from a CloudWatch Logs group.
@@ -111,7 +113,7 @@ def fetch_cloudwatch_events(
     lookback_hours : int
         How far back to query (relative to now UTC).
     max_events : int
-        Hard ceiling on total events returned (across all pagination pages).
+        Hard ceiling on new events returned (across all pagination pages).
     region : str | None
         AWS region. Defaults to AWS_DEFAULT_REGION env var, then 'us-east-1'.
     filter_pattern : str
@@ -119,6 +121,9 @@ def fetch_cloudwatch_events(
     on_page : callable | None
         Called with each page's (record, delivery time) pairs before the next page is
         requested, and before ``max_events`` can stop the fetch.
+    count_known : callable | None
+        How many of a page's records earlier runs processed. ``max_events`` ignores those, so
+        the overlap with the previous window cannot use up the limit.
 
     Returns
     -------
@@ -239,17 +244,20 @@ def fetch_cloudwatch_events(
                     else None
                 )
                 page.extend((r, delivered) for r in records)
+            if count_known:
+                raw_events.known += count_known([r for r, _ in page])
+            new = len(raw_events) - raw_events.known
 
             if on_page:
                 on_page(page)
-            if len(raw_events) > max_events:
+            if new > max_events:
                 raise EventLimitExceeded(
                     f"CloudWatch query exceeded max_events={max_events}; "
                     "no partial batch was returned. Increase the limit or narrow the time window."
                 )
 
             next_token = resp.get("nextToken")
-            if len(raw_events) >= max_events and next_token:
+            if new >= max_events and next_token:
                 raise EventLimitExceeded(
                     f"CloudWatch query reached max_events={max_events} with more pages available; "
                     "no partial batch was returned. Increase the limit or narrow the time window."

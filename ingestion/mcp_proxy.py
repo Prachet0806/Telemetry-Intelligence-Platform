@@ -52,7 +52,7 @@ from common.env import is_development
 from detection.blueprints import load_tool_classes
 
 from ingestion.agent_events import (
-    DEFAULT_EVENTS_PATH,
+    events_path,
     EventLog,
     evidence_digest,
     is_host_session,
@@ -726,6 +726,9 @@ def http_handler(
                 if initialize and token:
                     self.send_error(400, "Initialize requires a new MCP session")
                     return
+                if not initialize and not token:
+                    # A server without sessions: one shared ID, or no two calls ever correlate.
+                    session.session_id = registry.root.session_id
                 registered = (
                     session._safe(
                         session.client_line, body, self.headers.get("traceparent")
@@ -942,9 +945,7 @@ def main(argv: list[str] | None = None) -> int:
         default=os.getenv("TIP_AGENT_ID"),
         help="Required (or TIP_AGENT_ID): the agent this proxy is deployed for",
     )
-    p.add_argument(
-        "--log", default=os.getenv("TIP_AGENT_EVENTS", str(DEFAULT_EVENTS_PATH))
-    )
+    p.add_argument("--log", default=events_path())
     p.add_argument(
         "--host-session",
         default=os.getenv("TIP_HOST_SESSION"),

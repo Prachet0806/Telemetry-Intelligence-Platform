@@ -115,9 +115,11 @@ Refused calls (`errorCode` set) raise no CLD-001 to CLD-003.
 `DeleteRolePermissionsBoundary`, `PutUserPermissionsBoundary`, `DeleteUserPermissionsBoundary`.
 
 **CLD-003 admin grants,** by anyone: attaching the AWS policies `AdministratorAccess` or `IAMFullAccess`, or
-writing a policy that allows `*`, `*:*` or `iam:*` on every resource.
+writing a policy that allows `*`, `*:*` or `iam:*` on every resource. "Everything except" (`NotAction`,
+`NotResource`) counts as everything.
 
-**Provisional:** CLD-001 fires above 25 resources in one call. No real traffic has been measured yet.
+**Provisional:** CLD-001 fires above 25 resources in one call, counting EC2's nested lists
+(`instancesSet.items`). No real traffic has been measured yet.
 
 ## 7. Severity and alerts (D7)
 

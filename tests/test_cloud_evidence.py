@@ -359,6 +359,67 @@ def test_too_many_events_for_the_models_are_still_stored(fetch):
     assert get_watermark(cloud_evidence.WATERMARK) is None
 
 
+class _TimedLogs(_Logs):
+    """CloudWatch that honours the time window. ``ages``: minutes ago, oldest first."""
+
+    def __init__(self, ages):
+        now = datetime.now(timezone.utc)
+        self.events = [
+            (int((now - timedelta(minutes=age)).timestamp() * 1000), cloudtrail(n=n))
+            for n, age in enumerate(ages, 1)
+        ]
+
+    def filter_log_events(self, **kw):
+        return {
+            "events": [
+                {"message": json.dumps(r), "eventId": str(at), "timestamp": at}
+                for at, r in self.events
+                if kw["startTime"] <= at <= kw["endTime"]
+            ]
+        }
+
+
+@pytest.mark.parametrize(
+    "ages",
+    [
+        (100, 80, 60, 40, 20),
+        (5, 4, 3, 2, 1),  # a burst inside the overlap, after a long silence
+    ],
+)
+def test_backlog_over_the_limit_is_worked_off_run_by_run(fetch, ages):
+    from reporting.history_store import processed_event_ids
+    from scripts.run_pipeline import _commit_cloudwatch_checkpoint
+
+    logs, sizes = _TimedLogs(ages), []
+    while sum(sizes) < len(ages):
+        df, stats = fetch(logs, max_events=2)
+        _commit_cloudwatch_checkpoint(df, stats)
+        sizes.append(len(df))
+        assert 1 <= len(df) <= 2
+    ids = [r["eventID"] for _, r in logs.events]
+    assert processed_event_ids("cloudwatch", ids) == set(ids)
+    assert len(stored_events()) == len(ids)
+
+
+@pytest.mark.parametrize(
+    "statement, expected",
+    [
+        ({"Action": "*", "Resource": "*"}, True),
+        ({"NotAction": "s3:DeleteBucket", "Resource": "*"}, True),
+        ({"Action": "iam:*", "NotResource": "arn:aws:s3:::x"}, True),
+        ({"Action": "s3:GetObject", "NotResource": "arn:aws:s3:::x"}, False),
+        ({"NotAction": "s3:*", "Resource": "arn:aws:s3:::x"}, False),
+        ({"Effect": "Deny", "NotAction": "iam:*", "Resource": "*"}, False),
+    ],
+)
+def test_everything_except_counts_as_admin(statement, expected):
+    policy = json.dumps({"Statement": {"Effect": "Allow", **statement}})
+    record = cloudtrail(
+        "PutRolePolicy", source="iam.amazonaws.com", params={"policyDocument": policy}
+    )
+    assert cloud_evidence._grants_admin(record) is expected
+
+
 def test_model_failure_repeats_the_batch_for_the_models_only(fetch):
     logs = _Logs([[cloudtrail(n=1), cloudtrail(n=2)]])
     first, _ = fetch(logs)

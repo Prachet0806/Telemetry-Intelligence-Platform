@@ -190,13 +190,13 @@ def _pruned_files(folder: Path, db) -> dict[str, tuple[int, str]]:
 
 
 def main(argv: list[str] | None = None) -> int:
-    from ingestion.agent_events import DEFAULT_EVENTS_PATH
+    from ingestion.agent_events import events_path
 
     p = argparse.ArgumentParser(description="Manage agent log keys.")
     p.add_argument("command", choices=["retire"])
     p.add_argument("key_id")
     p.add_argument("reason")
-    p.add_argument("--log", default=str(DEFAULT_EVENTS_PATH))
+    p.add_argument("--log", default=events_path())
     p.add_argument("--db", default=None, help="SQLite path or PostgreSQL URL")
     args = p.parse_args(argv)
     try:

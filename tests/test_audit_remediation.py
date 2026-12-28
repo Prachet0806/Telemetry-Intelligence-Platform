@@ -128,7 +128,7 @@ def test_outbox_recovers_without_new_findings(tmp_path, monkeypatch):
     assert "already-queued-before-restart" in delivered
 
 
-def test_outbox_attempts_are_bounded_and_claim_is_exclusive(tmp_path, monkeypatch):
+def test_outbox_gives_up_by_age_and_claim_is_exclusive(tmp_path, monkeypatch):
     from reporting.alert_outbox import dispatch_pending, enqueue_alert
 
     _alert_config(monkeypatch, "Moderate")
@@ -154,12 +154,32 @@ def test_outbox_attempts_are_bounded_and_claim_is_exclusive(tmp_path, monkeypatc
         assert future.result()["failed"] == 1
     for _ in range(8):
         dispatch_pending(db)
-    assert attempts == ["one"] * 5
+    assert attempts == ["one"] * 9  # a short outage never uses up the retries
+    state = "SELECT status, attempts FROM alert_outbox"
     with sqlite3.connect(db) as conn:
-        assert conn.execute("SELECT status, attempts FROM alert_outbox").fetchone() == (
-            "exhausted",
-            5,
-        )
+        assert conn.execute(state).fetchone() == ("failed", 9)
+        conn.execute("UPDATE alert_outbox SET created_at = '2026-01-01T00:00:00+00:00'")
+    dispatch_pending(db)
+    assert len(attempts) == 9
+    with sqlite3.connect(db) as conn:
+        assert conn.execute(state).fetchone() == ("exhausted", 9)
+
+
+def test_one_undeliverable_alert_does_not_block_the_others(tmp_path, monkeypatch):
+    from reporting.alert_outbox import dispatch_pending, enqueue_alert
+
+    _alert_config(monkeypatch, "Moderate")
+    db, tried = tmp_path / "outbox.db", []
+
+    def send(brief, idempotency_key):
+        tried.append(idempotency_key)
+        return idempotency_key != "bad"
+
+    monkeypatch.setattr("reporting.alert_outbox.send_severity_alert", send)
+    for key in ("bad", "b", "c"):
+        enqueue_alert(key, {"Severity": "High"}, db)
+    assert dispatch_pending(db) == {"sent": 2, "failed": 1, "skipped": 0}
+    assert tried == ["bad", "b", "c"]
 
 
 def test_failed_integrity_leaves_event_available_for_recovery(tmp_path):
@@ -709,3 +729,56 @@ def test_idle_http_session_is_removed_and_pending_call_recorded(tmp_path, monkey
     registry.sweep()
     assert registry.get("idle") is None
     assert load_agent_events(log.path)[0][0]["outcome"]["status"] == "no_response"
+
+
+def test_http_server_without_sessions_keeps_one_session(tmp_path):
+    """Otherwise a read and the send that follows it never correlate."""
+    log = EventLog(tmp_path / "http.jsonl")
+
+    class Upstream(BaseHTTPRequestHandler):
+        def log_message(self, *args):
+            pass
+
+        def do_POST(self):
+            msg = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.end_headers()
+            self.wfile.write(json.dumps({"id": msg["id"], "result": {}}).encode())
+
+    upstream = ThreadingHTTPServer(("127.0.0.1", 0), Upstream)
+    root = Observer(log, "crm", "a")
+    proxy = serve_http(f"http://127.0.0.1:{upstream.server_address[1]}", root, port=0)
+    for server in (upstream, proxy):
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+    try:
+        for tool in ("get_customer", "send_email"):
+            body = {"id": 1, "method": "tools/call", "params": {"name": tool}}
+            urllib.request.urlopen(
+                urllib.request.Request(
+                    f"http://127.0.0.1:{proxy.server_address[1]}",
+                    data=json.dumps(body).encode(),
+                    headers={"Content-Type": "application/json"},
+                ),
+                timeout=5,
+            ).read()
+    finally:
+        for server in (proxy, upstream):
+            server.shutdown()
+            server.server_close()
+    calls = [
+        e["execution"]
+        for e in load_agent_events(log.path)[0]
+        if e["event_type"] == "agent.tool.invoked"
+    ]
+    assert len(calls) == 2
+    assert {c["session_id"] for c in calls} == {root.session_id}
+    assert {c["correlation"] for c in calls} == {"session"}
+
+
+def test_detection_reads_the_log_folder_the_proxy_writes(tmp_path, monkeypatch, capsys):
+    monkeypatch.setenv("TIP_AGENT_EVENTS", str(tmp_path / "elsewhere"))
+    monkeypatch.setenv("AI_TELEMETRY_DB_PATH", str(tmp_path / "tip.db"))
+    EventLog(tmp_path / "elsewhere").append(call("get_customer"))
+    assert detect_main([]) == 0
+    assert "1 new of 1 events" in capsys.readouterr().out

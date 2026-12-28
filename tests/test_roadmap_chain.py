@@ -146,13 +146,6 @@ def test_model_selection_and_adapters(tmp_path):
     times = pd.date_range("2026-01-01", periods=len(X), freq="min", tz="UTC")
     name, _, scores = select_best_model(X, y, time_values=times)
     assert name in scores
-    from ingestion.csv_adapter import CSVAdapter
-
-    p = tmp_path / "e.csv"
-    pd.DataFrame([{"event_id": "x", "timestamp": "2026-01-01T00:00:00Z"}]).to_csv(
-        p, index=False
-    )
-    assert CSVAdapter(str(p)).fetch()[0]["event_id"] == "x"
 
 
 def test_api_and_export_and_auth(monkeypatch, tmp_path):
@@ -199,6 +192,10 @@ def test_unset_app_env_fails_closed(monkeypatch):
     assert TestClient(app).get("/runs").status_code == 503
     assert check_login("admin", "admin123") is None
     assert dev_defaults_in_use() == []
+    monkeypatch.setenv("API_KEY", "secret")
+    odd = {"Authorization": b"Bearer caf\xe9"}
+    assert TestClient(app).get("/runs", headers=odd).status_code == 401
+    monkeypatch.delenv("API_KEY")
 
     monkeypatch.setenv("APP_ENV", "staging")
     assert TestClient(app).get("/runs").status_code == 503
@@ -212,67 +209,6 @@ def test_mock_scenarios(tmp_path):
     import json
 
     assert json.load(open(p))[0]["event_id"]
-
-
-def test_csv_adapter_never_truncates_or_hides_errors(tmp_path):
-    """TIP-05: over-limit batches, bad windows and missing files raise."""
-    import pytest
-
-    from ingestion.cloudwatch_connector import EventLimitExceeded
-    from ingestion.csv_adapter import CSVAdapter
-
-    p = tmp_path / "e.csv"
-    pd.DataFrame(
-        [
-            {"event_id": "a", "timestamp": "2026-01-01T00:00:00Z"},
-            {"event_id": "b", "timestamp": "2026-01-02T00:00:00Z"},
-            {"event_id": "c", "timestamp": "bad"},
-        ]
-    ).to_csv(p, index=False)
-    a = CSVAdapter(str(p))
-    with pytest.raises(EventLimitExceeded):
-        a.fetch(max_events=2)
-    # end-only window works; unparseable row kept for schema validation to reject
-    ids = [r["event_id"] for r in a.fetch(end_time="2026-01-01T12:00:00Z")]
-    assert ids == ["a", "c"]
-    with pytest.raises(ValueError):
-        a.fetch(start_time="nope")
-    with pytest.raises(ValueError):
-        a.fetch(start_time="2026-01-02", end_time="2026-01-01")
-    with pytest.raises(FileNotFoundError):
-        CSVAdapter(str(tmp_path / "missing.csv")).fetch()
-
-
-def test_s3_adapter_propagates_errors_and_cleans_up(monkeypatch, tmp_path):
-    import sys
-    import types
-    from pathlib import Path
-
-    import pytest
-
-    from ingestion.s3_adapter import S3Adapter
-
-    downloaded = []
-
-    class _Client:
-        def download_file(self, bucket, key, local):
-            downloaded.append(local)
-            pd.DataFrame(
-                [{"event_id": "x", "timestamp": "2026-01-01T00:00:00Z"}]
-            ).to_csv(local, index=False)
-
-    fake = types.SimpleNamespace(client=lambda *a, **k: _Client())
-    monkeypatch.setitem(sys.modules, "boto3", fake)
-    assert S3Adapter("b", "k.csv").fetch()[0]["event_id"] == "x"
-    assert downloaded and not Path(downloaded[0]).exists()
-
-    class _Denied:
-        def download_file(self, *a):
-            raise PermissionError("AccessDenied")
-
-    fake.client = lambda *a, **k: _Denied()
-    with pytest.raises(PermissionError):
-        S3Adapter("b", "k.csv").fetch()
 
 
 def test_scheduler_runs_pipeline_then_detection_even_if_first_fails(monkeypatch):

@@ -91,3 +91,15 @@ def test_jitter_range_and_determinism():
         j = _label_jitter(f"id-{suffix}")
         assert j in (-1, 0, 1)
         assert _label_jitter(f"id-{suffix}") == j
+
+
+def test_resource_count_reads_ec2_nested_lists():
+    def count(**params):
+        record = _cloudtrail_record(requestParameters=params)
+        return normalize_cloudtrail_event(record)["metadata"]["resource_count"]
+
+    many = {"items": [{"instanceId": f"i-{n}"} for n in range(100)]}
+    assert count(instancesSet=many) == 100
+    assert count(instancesSet={}, filterSet=many) == 1  # DescribeInstances conditions
+    assert count(resourcesSet={"items": [{"resourceId": "i-1"}]}, tagSet=many) == 1
+    assert count(users=["a", "b"]) == 2

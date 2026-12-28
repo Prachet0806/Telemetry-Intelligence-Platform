@@ -1,6 +1,5 @@
 """Agent Security workspace (M4): agents, incidents with their evidence chain, activity."""
 
-import os
 import sys
 from datetime import datetime, time, timedelta, timezone
 from pathlib import Path
@@ -28,12 +27,12 @@ from detection.store import (
     integrity_incidents,
     read_findings,
 )
-from ingestion.agent_events import DEFAULT_EVENTS_PATH
+from ingestion.agent_events import events_path
 
 require_page(st, "Agent Activity")
 st.title("Agent Security")
 
-log_path = os.getenv("TIP_AGENT_EVENTS", str(DEFAULT_EVENTS_PATH))
+log_path = events_path()
 st.caption(
     f"Events: `{log_path}` (from `python -m ingestion.mcp_proxy`). "
     "Findings and incidents: `python -m detection.run`."

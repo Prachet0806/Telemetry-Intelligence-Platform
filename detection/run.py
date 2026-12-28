@@ -31,6 +31,7 @@ from correlation.run import correlate_as
 from detection.sessions import add_claim, conflicts, drop_unproven, save_claims
 from ingestion.agent_events import (
     DEFAULT_EVENTS_PATH,
+    events_path,
     _GENESIS,
     LogIntegrityError,
     _chain_link,
@@ -442,7 +443,7 @@ def main(argv: list[str] | None = None) -> int:
     p = argparse.ArgumentParser(
         description="Run agent-security detectors over the MCP proxy log."
     )
-    p.add_argument("--log", default=str(DEFAULT_EVENTS_PATH))
+    p.add_argument("--log", default=events_path())
     p.add_argument(
         "--db",
         default=None,

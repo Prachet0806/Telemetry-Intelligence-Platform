@@ -48,13 +48,11 @@ one that returns no events, stops the run instead of substituting other data. Di
 CloudWatch with `enabled: false` in `config/cloudwatch.yaml`. The dashboard labels every page
 with the source in use.
 
-Ingestion fails loudly: invalid time windows, malformed watermarks, unreadable state and
-over-limit batches raise errors instead of truncating. Every CloudWatch record ends up
+Ingestion fails loudly: invalid time windows, malformed watermarks and unreadable state raise
+errors. When more than `max_events` new events wait, a run takes the oldest part, says so, and
+the next run continues from there; raise the limit if that keeps happening. Every CloudWatch record ends up
 accepted, rejected with a reason, or counted as a duplicate. Fetches resume from a saved
 watermark with a 10-minute overlap, and event ids already processed are skipped.
-
-`CSVAdapter` (CSV, Parquet) and `S3Adapter` (CSV on S3) work when called from code; the
-pipeline does not select them.
 
 ### AWS permissions
 
@@ -104,9 +102,9 @@ CloudTrail records are normalized to this shape; local files must already use it
 
 | Level | When |
 |---|---|
-| Critical | High-risk events ≥ 20%, or anomaly rate ≥ 15% |
+| Critical | High-risk events ≥ 20% |
 | High | High-risk events ≥ 10% |
-| Moderate | Anomaly rate ≥ 8%, or admin-scope activity ≥ 20% |
+| Moderate | Admin-scope activity ≥ 20% |
 | Low | Everything else |
 
 **Exposure** (`config/impact_model.yaml`) multiplies a base incident cost by factors for
@@ -119,7 +117,8 @@ skipped on the Operations page.
 
 ## What the ML does and doesn't claim
 
-- Isolation Forest supplies the anomaly rate. Logistic regression is the risk classifier;
+- Isolation Forest supplies the anomaly rate. It does not set the severity: it learns from the
+  start of each batch, so later events look unusual even in routine traffic. Logistic regression is the risk classifier;
   other models are compared for reporting only.
 - Rules and classifier are scored on the same chronological held-out split.
 - Labels come from rules or the mock generator and are not independently reviewed, so the

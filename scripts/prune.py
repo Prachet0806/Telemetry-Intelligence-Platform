@@ -4,7 +4,6 @@
 from __future__ import annotations
 
 import json
-import os
 import re
 import shutil
 import sys
@@ -21,7 +20,7 @@ if str(ROOT) not in sys.path:
 from correlation.owner import lock_incidents  # noqa: E402
 from detection.store import MANIFEST_UPSERT  # noqa: E402
 from ingestion.agent_events import (  # noqa: E402
-    DEFAULT_EVENTS_PATH,
+    events_path,
     _last_link,
     is_day_file,
     log_file_key,
@@ -344,7 +343,7 @@ def main() -> int:
     cfg = _config()
     hist_days = history_days()
     cutoff = (datetime.now(timezone.utc) - timedelta(days=hist_days)).isoformat()
-    agent_log = Path(os.getenv("TIP_AGENT_EVENTS", str(DEFAULT_EVENTS_PATH)))
+    agent_log = Path(events_path())
     probe = connect_readonly()  # never create the database just to prune it
     if probe is None:
         prune_agent_logs(agent_log, cutoff)

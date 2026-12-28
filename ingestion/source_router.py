@@ -9,14 +9,6 @@ This is the single place responsible for the fallback chain:
   2. CloudWatch unavailable / credentials missing  →  use local JSON file
   3. Local JSON file missing  →  generate fresh mock dataset
 
-Standalone adapters (#3): `ingestion/csv_adapter.CSVAdapter` and
-`ingestion/s3_adapter.S3Adapter` implement the `SourceAdapter` protocol
-(`ingestion/base.py`) with watermark-aware `fetch(start_time, end_time,
-max_events)` and are used directly (not via this auto chain) — e.g.
-`CSVAdapter(path).fetch()` for a local CSV/Parquet export or
-`S3Adapter(bucket, key).fetch()` for an S3-hosted CSV. The auto chain above
-stays CloudWatch → local → mock only.
-
 The returned stats dict includes a 'data_source' key so the dashboard
 and pipeline logs can display which path was taken. When the local cache
 originated from a previous CloudWatch fetch, `cache_age_hours` is included
@@ -38,9 +30,11 @@ import yaml
 
 from common.env import is_development
 from ingestion.cloudwatch_connector import (
+    EventLimitExceeded,
     EvidenceStoreError,
     fetch_cloudwatch_events,
     is_cloudwatch_available,
+    pd_to_ms,
 )
 from ingestion.cloudwatch_normalizer import normalize_cloudtrail_event
 from reporting.history_store import StateStoreError
@@ -236,6 +230,45 @@ def _store_evidence(cfg: dict[str, Any], totals: dict[str, Any], page: list) -> 
     totals["problems"] = sorted({*totals.get("problems", []), *result["problems"]})
 
 
+def _count_processed(records: list[dict]) -> int:
+    from reporting.history_store import processed_event_ids, rejected_event_ids
+
+    ids = [str(r["eventID"]) for r in records if r.get("eventID")]
+    done = processed_event_ids("cloudwatch", ids) | rejected_event_ids(
+        "cloudwatch", ids
+    )
+    return sum(i in done for i in ids)
+
+
+def _fetch_within_limit(fetch, start_ms: int, end_ms: int):
+    """Fetch up to ``end_ms``, or up to an earlier time if that is too many events at once.
+
+    The shorter window holds at least one new event, so the checkpoint always moves and the
+    next run continues from there.
+    """
+    try:
+        return fetch(end_ms)
+    except EventLimitExceeded as exc:
+        too_many = exc
+    low, high = start_ms, end_ms
+    while high - low > 1:
+        end = (low + high) // 2
+        try:
+            batch = fetch(end)
+        except EventLimitExceeded:
+            high = end
+            continue
+        if len(batch) > batch.known:
+            logger.warning(
+                "More events are waiting than max_events allows: this run stops at %s and the "
+                "next continues from there. Raise max_events if this keeps happening.",
+                datetime.fromtimestamp(end / 1000, tz=timezone.utc).isoformat(),
+            )
+            return batch
+        low = end
+    raise too_many  # more than the limit in a single millisecond
+
+
 def _fetch_and_normalize(cfg: dict[str, Any]) -> list[dict] | None:
     """
     Fetch from CloudWatch and normalize to internal schema.
@@ -271,14 +304,25 @@ def _fetch_and_normalize(cfg: dict[str, Any]) -> list[dict] | None:
                 overlap_minutes=cfg.get("watermark_overlap_minutes", 10)
             ),
         )
-    raw_events = fetch_cloudwatch_events(
-        log_group=log_group,
-        lookback_hours=cfg["lookback_hours"],
-        max_events=cfg["max_events"],
-        region=region,
-        filter_pattern=cfg["filter_pattern"],
-        start_time=start,
-        on_page=None if dry_run else partial(_store_evidence, cfg, evidence),
+    now_ms = int(datetime.now(timezone.utc).timestamp() * 1000)
+    start_ms = (
+        int(pd_to_ms(start))
+        if start
+        else now_ms - int(cfg["lookback_hours"] * 3_600_000)
+    )
+    raw_events = _fetch_within_limit(
+        lambda end: fetch_cloudwatch_events(
+            log_group=log_group,
+            max_events=cfg["max_events"],
+            region=region,
+            filter_pattern=cfg["filter_pattern"],
+            start_time=start_ms,
+            end_time=end,
+            on_page=None if dry_run else partial(_store_evidence, cfg, evidence),
+            count_known=None if dry_run else _count_processed,
+        ),
+        start_ms,
+        now_ms,
     )
     cfg["_evidence"] = evidence
     # shortcut: only a complete fetch moves the mark, so an interrupted one starts its window

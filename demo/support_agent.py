@@ -24,7 +24,7 @@ ROOT = Path(__file__).resolve().parents[1]
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
-from ingestion.agent_events import DEFAULT_EVENTS_PATH  # noqa: E402
+from ingestion.agent_events import events_path  # noqa: E402
 
 SERVERS = {
     "customer-db": ROOT / "demo" / "mcp_servers" / "customer_db.py",
@@ -180,7 +180,7 @@ def run(
 def main(argv: list[str] | None = None) -> int:
     p = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     p.add_argument("--executions", type=int, default=25)
-    p.add_argument("--log", default=str(DEFAULT_EVENTS_PATH))
+    p.add_argument("--log", default=events_path())
     p.add_argument("--agent-id", default="support-agent-01")
     p.add_argument("--seed", type=int, default=7)
     args = p.parse_args(argv)

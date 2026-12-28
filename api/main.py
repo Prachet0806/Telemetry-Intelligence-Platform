@@ -130,7 +130,7 @@ def _require_api_key(token: str) -> None:
         if not is_development():
             raise HTTPException(503, "API is not configured with an API key")
         return
-    if not hmac.compare_digest(token, expected):
+    if not hmac.compare_digest(token.encode(), expected.encode()):
         raise HTTPException(401, "Invalid or missing API key")
 
 

@@ -11,9 +11,18 @@ def test_critical_on_high_risk_percentage():
     assert determine_severity(ctx) == "Critical"
 
 
-def test_critical_on_anomaly_rate():
-    ctx = make_ctx(anomaly_rate=0.20)
-    assert determine_severity(ctx) == "Critical"
+def test_anomaly_rate_alone_never_sets_the_severity():
+    # Routine batches score up to 0.99, because the model has not seen their later hours.
+    assert determine_severity(make_ctx(anomaly_rate=0.99)) == "Low"
+
+
+def test_configured_anomaly_thresholds_still_work(monkeypatch):
+    tiers = {"critical": {"anomaly_rate": 0.15}, "high": {}, "moderate": {}}
+    tiers["moderate"]["anomaly_rate"] = 0.08
+    monkeypatch.setattr("decision.severity_engine._load_thresholds", lambda: tiers)
+    assert determine_severity(make_ctx(anomaly_rate=0.20)) == "Critical"
+    # high tier has no anomaly_rate -> must not escalate on anomaly alone
+    assert determine_severity(make_ctx(anomaly_rate=0.10)) == "Moderate"
 
 
 def test_high_tier():
@@ -26,8 +35,3 @@ def test_high_tier():
 
 def test_moderate_on_admin_scope_rate():
     assert determine_severity(make_ctx(admin_scope_rate=0.25)) == "Moderate"
-
-
-def test_null_thresholds_are_skipped():
-    # high tier has anomaly_rate: null -> must not escalate on anomaly alone
-    assert determine_severity(make_ctx(anomaly_rate=0.10)) == "Moderate"

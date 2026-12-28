@@ -28,7 +28,7 @@ for p in (ROOT, ROOT / "demo"):
 
 from detection.incidents import incident_detail, list_incidents  # noqa: E402
 from detection.run import run_detection  # noqa: E402
-from ingestion.agent_events import DEFAULT_EVENTS_PATH  # noqa: E402
+from ingestion.agent_events import events_path  # noqa: E402
 from ingestion.otel_import import import_file  # noqa: E402
 from support_agent import proxied, run, trace_id_for  # noqa: E402
 
@@ -137,7 +137,7 @@ def poisoned_server(log: str) -> None:
 
 
 def main() -> int:
-    log = os.getenv("TIP_AGENT_EVENTS", str(DEFAULT_EVENTS_PATH))
+    log = events_path()
     print("[demo] 1/6 cloud pipeline (offline)")
     r = subprocess.run(
         [

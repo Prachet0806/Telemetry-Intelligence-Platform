@@ -26,6 +26,7 @@ from pathlib import Path
 
 from ingestion.agent_events import (
     DEFAULT_EVENTS_PATH,
+    events_path,
     EventLog,
     validate_evidence_config,
     load_agent_events,
@@ -157,16 +158,17 @@ def import_file(
     """Append new spans to the log. Returns (added, already present)."""
     validate_evidence_config()
     known = {e["event_id"] for e in load_agent_events(log)[0]}
-    writer, added, skipped = EventLog(log), 0, 0
+    fresh, skipped = [], 0
     for doc in read_otlp(path):
         for event in span_events(doc, agent_id):
             if event["event_id"] in known:
                 skipped += 1
                 continue
-            writer.append(event)
+            fresh.append(event)
             known.add(event["event_id"])
-            added += 1
-    return added, skipped
+    if fresh:
+        EventLog(log).append_many(fresh)
+    return len(fresh), skipped
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -174,7 +176,7 @@ def main(argv: list[str] | None = None) -> int:
         description="Import OTLP/JSON spans into the agent event log."
     )
     p.add_argument("--file", required=True)
-    p.add_argument("--log", default=str(DEFAULT_EVENTS_PATH))
+    p.add_argument("--log", default=events_path())
     p.add_argument(
         "--agent-id",
         help="Agent the spans belong to (default: resource tip.agent_id, then service.name)",

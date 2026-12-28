@@ -33,6 +33,7 @@ export APP_ENV=development
 | `ALERT_WEBHOOK_URL` | Pipeline, detection | Alert target, `https://` only |
 | `GOOGLE_API_KEY`, `GOOGLE_GENAI_MODEL` | Pipeline, dashboard | Gemini narratives; templates without a key |
 | `POSTGRES_PASSWORD` | Compose `db` | Password for the bundled PostgreSQL |
+| `TIP_USER` | Compose | Linux only: the `user:group` IDs the containers run as. See [Docker Compose](#docker-compose) |
 | `TIP_CLOUD_LOG_KEY`, `TIP_CLOUD_LOG_KEY_ID` | Pipeline, detection | Sign the cloud evidence log. The key is required in production: the pipeline stops without it. The ID defaults to `cloud` |
 | `TIP_CLOUD_EVIDENCE` | Pipeline, retention | Cloud evidence folder, default `data/cloud_evidence` |
 | `TIP_*` | Proxy, detection | See [agent security](agent-security.md#1-run-the-proxy) |
@@ -50,6 +51,16 @@ Services share `./data` and default to production mode. `config/` and `blueprint
 into the image, so add `--build` after editing them. The demo and the normal dashboard
 both use port 8501, so run one at a time. Proxies run beside the agent, not in Compose;
 write their log to `data/agent_events/` so detection finds it.
+
+**On Linux,** the containers must be able to write to `./data`. Run them as yourself, once, before the
+first start:
+
+```bash
+mkdir -p data && echo "TIP_USER=$(id -u):$(id -g)" >> .env
+```
+
+Ports are open to this machine only. To let others in, put a reverse proxy with HTTPS on the same host;
+password login has no limit on guesses, so prefer [single sign-on](#dashboard-access) there.
 
 The image's default command is an offline pipeline run, which needs `APP_ENV=development`.
 
@@ -131,7 +142,7 @@ An interrupted upgrade changes nothing; run it again. To go back to older code, 
 ## Cloud evidence
 
 Each pipeline run that reads CloudWatch also stores every CloudTrail event, once, in a signed log under
-`data/cloud_evidence/<key id>/` and indexes it in the database. Mock data, local files, CSV and S3 imports
+`data/cloud_evidence/<key id>/` and indexes it in the database. Mock data and local files
 never go there. Set two secrets first: `TIP_CLOUD_LOG_KEY` signs the log, and `TIP_EVIDENCE_KEY` turns AWS
 access-key IDs into digests, because the raw IDs are never stored.
 
@@ -191,7 +202,8 @@ Run `python scripts/prune.py` on a schedule; nothing prunes automatically. Limit
 | `processed_days` | 60 | Old run directories, never the latest |
 | `raw_days` | 90 | Old files in `data/raw`, never the current cache |
 
-Delivered alerts expire after `sent_alert_days` (90 by default). Pending, failed,
+Delivered alerts expire after `sent_alert_days` (90 by default). A failed alert is retried in every
+cycle for 7 days, then marked `exhausted` with a warning in the log. Pending, failed,
 and exhausted deliveries are retained for audit. Detection drains the outbox even
 when no incident changes. A delivery can be retried after an interrupted attempt.
 Webhook receivers should honor its idempotency key.

@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import json
 import sqlite3
+from contextlib import nullcontext
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
@@ -229,8 +230,11 @@ def commit_ingestion_checkpoint(
     last_event_time: str | None,
     db_path=None,
     rejected=(),
+    conn=None,
 ) -> None:
     """Persist processed IDs, rejected IDs (with why) and the monotonic watermark together.
+
+    With ``conn`` they are part of the caller's transaction.
 
     ``rejected``: (event_id, event_time, reason) for source records that were processed
     but not accepted, so "processed and rejected" is never confused with "not processed".
@@ -241,7 +245,7 @@ def commit_ingestion_checkpoint(
         for event in events
         if event.get("event_id")
     ]
-    with _conn(db_path) as c:
+    with nullcontext(conn) if conn else _conn(db_path) as c:
         c.executemany(
             "INSERT INTO source_events(source,event_id,event_time,first_seen_at) "
             "VALUES(?,?,?,?) ON CONFLICT DO NOTHING",
