@@ -30,6 +30,9 @@ track's risk label, and ignore refused calls except in CLD-004.
 | CLD-003 | Full or IAM-wide admin rights granted | high | Anyone attaches `AdministratorAccess` or `IAMFullAccess`, or writes a policy allowing every action, or every IAM action, on everything, or everything except a few exclusions |
 | CLD-004 | Agent role used in a way that was not approved | high; medium for `unmapped_at_expiry` | One per session, reason and UTC day: `role_not_bound`, `session_name_mismatch`, `missing_source_identity`, `unmapped_at_expiry` |
 
+CLD-002 covers the listed calls, which give access or widen it. It is not a record of every IAM change: detaching or
+deleting policies, roles and users is not reported.
+
 CLD-004 is withdrawn, not deleted, when later evidence explains the session. CLD-003 does not see admin rights
 built from several narrower policies, or a customer-managed policy attached after it was written.
 

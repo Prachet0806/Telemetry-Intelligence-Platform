@@ -55,8 +55,7 @@ def correlate_as(
             if caller == "detection" and owner != caller:
                 return {"mode": "skipped", "escalated": 0, "alerts": 0}
             shadow = owner != caller
-            if shadow:
-                _follow_production(conn)
+            unseen = _follow_production(conn) if shadow else []
             stats = Engine(
                 conn,
                 cross=caller == "correlation",
@@ -65,6 +64,7 @@ def correlate_as(
                 now=now,
                 alert_config=_load_alert_config() if alerts else None,
             ).run()
+            _repeat_triage(conn, unseen)
             mode = "shadow" if shadow else caller
             conn.execute(
                 "INSERT INTO correlation_runs(started_at,mode,input_sha256,findings) "
@@ -76,12 +76,13 @@ def correlate_as(
     return {**stats, "mode": mode}
 
 
-def _follow_production(conn) -> None:
+def _follow_production(conn) -> list[tuple]:
     """Start from production's incidents, then repeat what people did to them since.
 
-    shortcut: triage of an incident that no rehearsal has seen yet is not repeated; matters only
-    if people triage between detection and the correlation right after it.
+    Returns the triage of incidents that no rehearsal has seen yet. This run creates them, so
+    their triage is repeated after it.
     """
+    unseen: list[tuple] = []
     ((synced,),) = conn.execute(
         "SELECT synced_history FROM shadow_state WHERE id=1"
     ).fetchall()
@@ -98,35 +99,43 @@ def _follow_production(conn) -> None:
             )
     else:
         marks = ",".join("?" * len(COMPONENTS))
-        for incident_id, old, new, actor, reason, at in conn.execute(
+        triage = conn.execute(
             "SELECT incident_id,old_status,new_status,actor,reason,changed_at "
-            f"FROM incident_history WHERE id>? AND actor NOT IN ({marks}) "  # nosec B608
-            "AND incident_id IN (SELECT incident_id FROM shadow_incidents) ORDER BY id",
+            f"FROM incident_history WHERE id>? AND actor NOT IN ({marks}) ORDER BY id",  # nosec B608
             (synced, *COMPONENTS),
-        ).fetchall():
-            if old == new:  # an analyst changed the severity
-                conn.execute(
-                    "UPDATE shadow_incidents SET severity=(SELECT severity FROM incidents i "
-                    "WHERE i.incident_id=shadow_incidents.incident_id) WHERE incident_id=?",
-                    (incident_id,),
-                )
-            else:
-                conn.execute(
-                    "UPDATE shadow_incidents SET status=?,alerted_severity=CASE WHEN ?='open' "
-                    "THEN NULL ELSE alerted_severity END WHERE incident_id=?",
-                    (new, new, incident_id),
-                )
-            add_history(
-                conn,
-                "shadow_incident_history",
-                incident_id,
-                old,
-                new,
-                actor,
-                reason,
-                at,
-            )
+        ).fetchall()
+        unseen = _repeat_triage(conn, triage)
     conn.execute("UPDATE shadow_state SET synced_history=? WHERE id=1", (latest,))
+    return unseen
+
+
+def _repeat_triage(conn, triage: list[tuple]) -> list[tuple]:
+    """Do to the shadow incidents what people did to production's. Returns the rows about
+    incidents the shadow tables don't hold.
+
+    shortcut: when the rehearsal grouped a finding elsewhere, production's incident never exists
+    there and its triage is dropped; people have to compare those by hand anyway.
+    """
+    seen = {r[0] for r in conn.execute("SELECT incident_id FROM shadow_incidents")}
+    for incident_id, old, new, actor, reason, at in triage:
+        if incident_id not in seen:
+            continue
+        if old == new:  # an analyst changed the severity
+            conn.execute(
+                "UPDATE shadow_incidents SET severity=(SELECT severity FROM incidents i "
+                "WHERE i.incident_id=shadow_incidents.incident_id) WHERE incident_id=?",
+                (incident_id,),
+            )
+        else:
+            conn.execute(
+                "UPDATE shadow_incidents SET status=?,alerted_severity=CASE WHEN ?='open' "
+                "THEN NULL ELSE alerted_severity END WHERE incident_id=?",
+                (new, new, incident_id),
+            )
+        add_history(
+            conn, "shadow_incident_history", incident_id, old, new, actor, reason, at
+        )
+    return [row for row in triage if row[0] not in seen]
 
 
 def window_minutes(path: Path | None = None) -> int:

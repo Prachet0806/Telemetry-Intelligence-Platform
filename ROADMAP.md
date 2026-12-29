@@ -49,8 +49,9 @@ In order of value:
    joined incidents with a rehearsal mode (G5) are built too. Open: a real export from GenAI IAM Governance in
    the new blueprint format, measured firing rates for the cloud rules, and the API and dashboard work (G6).
    It doesn't displace items 1, 2 and 4.
-6. **Cloud track leftovers.** Resuming a CloudWatch fetch partway through its pages, testing
-   catch-up against live AWS, and wiring the CSV and S3 adapters into the pipeline.
+6. **Cloud track leftovers.** Resuming a CloudWatch fetch partway through its pages, and testing
+   catch-up against live AWS. The CSV and S3 adapters were removed: nothing used them. Importing from
+   either would need a store of its own, because imported records can't be production evidence.
 7. **LegacyLock secret-access events** as another source.
 
 ## Boundaries

@@ -143,7 +143,9 @@ In force. `critical` is only possible once `correlation` owns incidents.
 In force.
 
 - The daily file is the unit. While an `open` or `investigating` incident uses any event in it as
-  evidence, the file, its index rows and its processed marks are all kept.
+  evidence, the file, its index rows and its processed marks are all kept. A finding stores 200 event IDs. One
+  that reaches that number also keeps every file with an event of its AWS session, or of its agent, while it
+  lasted.
 - Removal is recorded in `log_retention_manifest` as `pending`, done, then marked `complete` together with
   dropping the checkpoint. A checkpointed file that is gone with no `pending` row is an integrity incident.
 - A session row stays while a stored cloud event names its `H`. Its proof is stored with it, so it can still
@@ -164,7 +166,8 @@ never stored, logged or shown; only their keyed digest is.
 
 In force. Same agent entity, and any part of the finding within `window_minutes` of the incident. The time limit
 does not apply when the two make the incident `critical` (section 7): one attack stays one incident however long
-it takes. A nearer incident at the same level is preferred. Then the first row that matches:
+it takes. That incident comes first, even when another is nearer; otherwise the better level wins, then the
+nearer incident. Then the first row that matches:
 
 | Situation | Result |
 |---|---|

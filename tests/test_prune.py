@@ -1,5 +1,6 @@
 """Audit #7: retention follows AI_TELEMETRY_DB_PATH and covers agent data."""
 
+import json
 import sqlite3
 
 from detection.store import DetectionStore
@@ -143,6 +144,53 @@ def test_active_incident_keeps_its_whole_file(tmp_path, monkeypatch):
     assert _rows(db, "SELECT COUNT(*) FROM findings") == [(0,)]
     s = run_detection(folder, db, alerts=False, full_verify=True)
     assert s["events_new"] == 0 and s["integrity_problems"] == []
+
+
+def test_agent_evidence_past_the_stored_ids_keeps_its_file(tmp_path, monkeypatch):
+    """Both days hold events of one finding, which stores the ID of the first only."""
+    from datetime import timedelta
+
+    from detection.store import DetectionStore
+    from ingestion.agent_events import EventLog, log_file_key
+    from tests.test_detection import T0, call
+
+    folder = tmp_path / "events"
+    days = {"2020-01-01": 0, "2020-01-02": 60, "2020-01-03": 7200}
+    store = DetectionStore(str(tmp_path / "d.db"))
+    with store.conn as c:
+        for day, t in days.items():
+            event, file = call("get_customer", t=t, ex=day), folder / f"{day}.jsonl"
+            EventLog(file).append(event)
+            store.index_events(
+                str(folder.resolve()), [(event, log_file_key(folder, file), 1)]
+            )
+            days[day] = event
+        first, last = (T0 + timedelta(seconds=s) for s in (0, 60))
+        c.execute(
+            "INSERT INTO findings(finding_id,domain,detector_id,detector_version,title,reason,"
+            "severity,confidence,entity_id,principal_entity_id,event_time,last_event_time,"
+            "detected_at,attribution_state,attributes,evidence_refs) "
+            "VALUES('f','agent','AGT-004','1','t','r','high','high',?,'',?,?,'x','resolved','{}',?)",
+            (
+                f"agent:{days['2020-01-01']['actor']['id']}",
+                first.isoformat(),
+                last.isoformat(),
+                json.dumps([{"event_id": days["2020-01-01"]["event_id"]}]),
+            ),
+        )
+        c.execute(
+            "INSERT INTO incidents(incident_id,entity_id,status,severity,title,opened_at,first_seen,"
+            "last_seen,computed_severity) VALUES('i','agent:a','open','high','t','x','x','x','high')"
+        )
+        c.execute(
+            "INSERT INTO incident_findings(finding_id,incident_id,rationale,host_session,move_count) "
+            "VALUES('f','i','','',0)"
+        )
+    monkeypatch.setattr(prune, "MAX_EVIDENCE", 1)
+    prune.prune_agent_logs(folder, "2021-01-01", store.conn)
+    store.close()
+    names = sorted(p.stem for p in folder.glob("*.jsonl"))
+    assert names == ["2020-01-01", "2020-01-02"]
 
 
 def test_killed_prune_is_finished_by_the_next_one(tmp_path, monkeypatch):

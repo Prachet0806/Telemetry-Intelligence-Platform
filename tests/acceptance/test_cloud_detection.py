@@ -9,6 +9,8 @@ from cloud_detection import run as cloud_run
 from cloud_detection.bindings import Bindings
 from cloud_detection.rules import evaluate
 from detection.blueprints import load_blueprints
+from correlation.owner import set_owner
+from ingestion.agent_events import log_file_key
 from ingestion.cloud_evidence import cloud_record
 from ingestion.log_keys import LogKey
 from reporting.db import connect
@@ -700,7 +702,6 @@ def test_command_reports_a_bad_blueprint(world, monkeypatch, capsys):
 
 
 def test_retention_keeps_what_an_active_incident_uses(world, tmp_path, monkeypatch):
-    from correlation.owner import set_owner
     from detection.incidents import set_status
     from scripts import prune
 
@@ -736,6 +737,43 @@ def test_retention_keeps_what_an_active_incident_uses(world, tmp_path, monkeypat
     ):
         assert w.rows(f"SELECT COUNT(*) FROM {table}") == [(0,)], table
     assert list(w.cloud_log.rglob("*.jsonl")) == []
+
+
+def test_retention_keeps_evidence_past_the_stored_ids(world, monkeypatch):
+    """A finding stores its first event IDs only; the files of its other events count too."""
+    from scripts import prune
+
+    monkeypatch.setattr(cloud_run, "MAX_EVIDENCE", 1)
+    monkeypatch.setattr(prune, "MAX_EVIDENCE", 1)
+    w = world()
+    set_owner("correlation", w.db)
+    w.session_start("H1")
+    files = {}
+    for n, kwargs in {
+        "first": {"role": OTHER_ROLE},
+        "later": {"role": OTHER_ROLE, "t": 90},
+        "other session": {"h": None, "role": f"{OTHER_ROLE}-x"},
+    }.items():
+        w.ingest(cloudtrail(n=len(files) + 1, **kwargs))
+        (file,) = set(w.cloud_log.rglob("*.jsonl")) - set(files.values())
+        files[n] = file.with_name(f"2020-01-0{len(files) + 1}.jsonl")
+        rename_log(w, file, files[n])
+    w.everything()
+    assert w.cld004() == ["role_not_bound"]
+    with closing(connect(w.db)) as conn:
+        prune.prune_agent_logs(w.cloud_log, "2021-01-01", conn, cloud=True)
+        prune.prune_agent_logs(w.cloud_log, "2021-01-01", conn, cloud=True)
+    assert [n for n, f in files.items() if f.exists()] == ["first", "later"]
+    assert w.rows("SELECT COUNT(*) FROM cloud_verified_events") == [(2,)]
+
+
+def rename_log(w, old, new):
+    """As if the file had been written on another day."""
+    keys = [log_file_key(w.cloud_log, f) for f in (new, old)]
+    for suffix in (".jsonl", ".chain"):
+        old.with_suffix(suffix).rename(new.with_suffix(suffix))
+    w.execute("UPDATE cloud_verified_events SET log_file=? WHERE log_file=?", keys)
+    w.execute("UPDATE agent_log_checkpoints SET file_path=? WHERE file_path=?", keys)
 
 
 def test_dashboard_shows_an_incident_about_a_role(tmp_path, monkeypatch):

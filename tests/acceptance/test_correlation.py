@@ -219,6 +219,19 @@ def test_attack_joins_an_older_incident_that_already_has_an_agent_finding(desk):
     assert desk.incident("c1")[1] == "critical"
 
 
+@pytest.mark.parametrize("late", ["a1", "c1"])
+def test_completing_an_attack_beats_a_nearer_incident(desk, late):
+    """The nearer incident holds only a medium finding, so joining it would miss the attack."""
+    early, near = ("c1", "a2") if late == "a1" else ("a1", "a2")
+    desk.add(early, sessions=["H1"])
+    desk.add(near, t=300, sessions=["H1"], severity="medium")
+    desk.run()
+    desk.add(late, t=310, sessions=["H1"])
+    desk.run()
+    assert desk.member(late) == desk.member(early) != desk.member(near)
+    assert desk.incident(late)[1] == "critical"
+
+
 def test_nearer_incident_of_the_session_is_preferred(desk):
     desk.add("a1", sessions=["H1"])
     desk.add("a2", t=600, sessions=["H1"])
@@ -502,6 +515,33 @@ def test_rehearsal_follows_what_people_do(desk):
     production = desk.sql(rows.format("incidents"))
     assert production == [(A, "false_positive", "high"), (B, "open", "low")]
     assert desk.sql(rows.format("shadow_incidents")) == production
+
+
+def test_rehearsal_repeats_triage_of_an_incident_it_had_not_seen(desk):
+    set_owner("detection", desk.db)
+    run_correlation(desk.db)
+    desk.add("a1")
+    desk.add("a2", B)
+    correlate_as("detection", desk.db, window_minutes=60)
+    set_status(desk.member("a1"), "false_positive", "ana", "expected", desk.db)
+    set_severity(desk.member("a2"), "low", "ana", "test", desk.db)
+    rows = (
+        "SELECT entity_id,status,severity,alerted_severity FROM {} ORDER BY entity_id"
+    )
+    triage = "SELECT COUNT(*) FROM shadow_incident_history WHERE actor='ana'"
+    for _ in range(2):
+        run_correlation(desk.db)
+        assert desk.sql(rows.format("shadow_incidents")) == [
+            (A, "false_positive", "high", "high"),
+            (B, "open", "low", "high"),
+        ]
+        assert desk.sql(triage) == [(2,)]  # once, however often it runs
+    assert desk.sql(rows.format("incidents")) == desk.sql(
+        rows.format("shadow_incidents")
+    )
+    # and it rehearsed the alerts that production sent
+    keys = desk.sql("SELECT alert_key FROM shadow_alert_keys ORDER BY alert_key")
+    assert keys == desk.sql("SELECT run_id FROM alert_outbox ORDER BY run_id")
 
 
 def test_rehearsal_matches_production_on_the_agent_corpus(db, tmp_path, monkeypatch):

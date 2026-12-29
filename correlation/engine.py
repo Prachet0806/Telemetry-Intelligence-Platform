@@ -213,7 +213,8 @@ class Engine:
         """The active incident this finding belongs in, if there is one.
 
         It must be near in time, or complete an attack in one session: then waiting an hour
-        doesn't split it, and the incident becomes critical, so the finding still alerts.
+        doesn't split it, and the incident becomes critical, so the finding still alerts. The
+        incident whose attack it completes comes first, even when another is nearer.
         """
         start, end, best = f["at"], parse_time(f["last_event_time"]), None
         for inc in self._active():
@@ -229,7 +230,8 @@ class Engine:
                 near = first <= latest and start <= last + self.window
             else:
                 near = first - self.window <= end and start <= last + self.window
-            if not near and not any(_attack(f, o) or _attack(o, f) for o in others):
+            attack = any(_attack(f, o) or _attack(o, f) for o in others)
+            if not near and not attack:
                 continue
             if f["domain"] == "cloud":
                 join = self._join(f, others)
@@ -240,7 +242,7 @@ class Engine:
                 known = {h for o in others for h in o["sessions"]}
                 if f["sessions"] and known and not known & set(f["sessions"]):
                     continue
-            key = (level, near, last, inc["incident_id"])
+            key = (attack, level, near, last, inc["incident_id"])
             if best is None or key > best[0]:
                 best = (key, inc)
         return best[1] if best else None

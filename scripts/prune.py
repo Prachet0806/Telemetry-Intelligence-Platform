@@ -18,6 +18,8 @@ if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
 from correlation.owner import lock_incidents  # noqa: E402
+from detection.blueprints import parse_time  # noqa: E402
+from detection.detectors import MAX_EVIDENCE  # noqa: E402
 from detection.store import MANIFEST_UPSERT  # noqa: E402
 from ingestion.agent_events import (  # noqa: E402
     events_path,
@@ -104,6 +106,32 @@ def _event_ids(file: Path) -> tuple[set[str], int]:
     return ids, lines
 
 
+def _files_during(conn, log: str, finding: list, cloud: bool) -> set[str]:
+    """Files with any event of the finding's AWS session, or of its agent, while it lasted."""
+    entity, first, last, *session = finding
+    if cloud:
+        table = "cloud_verified_events"
+        where, args = (
+            "recipient_account_id=? AND issuer_arn=? AND session_instance=?",
+            session,
+        )
+    else:
+        table = "agent_verified_events"
+        where, args = "log_path=? AND agent_id=?", [log, entity.removeprefix("agent:")]
+    times = [
+        parse_time(t).astimezone(timezone.utc).isoformat(timespec="microseconds")
+        for t in (first, last)
+    ]
+    return {
+        file
+        for (file,) in conn.execute(
+            f"SELECT DISTINCT log_file FROM {table} WHERE {where} "  # nosec B608
+            "AND event_time>=? AND event_time<=?",
+            (*args, *times),
+        ).fetchall()
+    }
+
+
 def _remove_log(file: Path) -> None:
     """The data file goes first, so a half-removed log is never mistaken for a whole one."""
     for path in (file, file.with_suffix(".chain"), file.with_suffix(".lock")):
@@ -131,22 +159,22 @@ def prune_agent_logs(path: Path, cutoff: str, conn=None, *, cloud: bool = False)
     log = str(path.resolve())
     with conn:
         conn.execute("UPDATE agent_detection_mutex SET id=1 WHERE id=1")
-        # shortcut: a finding stores at most MAX_EVIDENCE event IDs, so a file holding only
-        # evidence past that cap is not kept; store every ID if investigations need it.
-        evidence = {
-            ref["event_id"]
-            for (refs,) in conn.execute(
-                "SELECT evidence_refs FROM findings WHERE domain=? "
-                f"AND finding_id IN ({_ACTIVE_FINDINGS})",  # nosec B608
-                ("cloud" if cloud else "agent",),
-            ).fetchall()
-            for ref in json.loads(refs)
-        }
+        evidence, needed = set(), set()
+        for refs, *finding in conn.execute(
+            "SELECT evidence_refs,entity_id,event_time,last_event_time,recipient_account_id,"
+            "issuer_arn,session_instance FROM findings WHERE domain=? "
+            f"AND finding_id IN ({_ACTIVE_FINDINGS})",  # nosec B608
+            ("cloud" if cloud else "agent",),
+        ).fetchall():
+            ids = [ref["event_id"] for ref in json.loads(refs)]
+            evidence.update(ids)
+            if len(ids) >= MAX_EVIDENCE:  # it may rest on more events than it stores
+                needed |= _files_during(conn, log, finding, cloud)
         due = {}
         for file in old:
             ids, lines = _event_ids(file)
-            if ids.isdisjoint(evidence):
-                key = log_file_key(path, file)
+            key = log_file_key(path, file)
+            if key not in needed and ids.isdisjoint(evidence):
                 due[key] = file
                 conn.execute(
                     MANIFEST_UPSERT,
