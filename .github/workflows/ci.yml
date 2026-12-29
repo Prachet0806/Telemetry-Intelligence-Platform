@@ -55,7 +55,9 @@ jobs:
         run: bandit -q -r api cloud_detection common correlation dashboard decision detection ingestion ml processing reporting scripts scenarios demo -ll
 
       - name: Dependency vulnerabilities
-        run: pip-audit -r requirements.txt
+        # CVE-2026-137940: every Pillow is affected and none is fixed yet. It needs ImageMath, which TIP
+        # never calls. Remove the exception once a fixed Pillow is released.
+        run: pip-audit -r requirements.txt --ignore-vuln CVE-2026-137940
 
       - name: Config validation gate
         run: python -m decision.config_validation

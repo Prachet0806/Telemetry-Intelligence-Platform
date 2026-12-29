@@ -18,7 +18,7 @@ import json
 import sqlite3
 from datetime import datetime, timezone
 
-from reporting.db import connect, connect_readonly
+from reporting.db import connect, connect_readonly, rows_as_dicts
 
 RANK = {"low": 1, "medium": 2, "high": 3, "critical": 4}
 ACTIVE = ("open", "investigating")
@@ -59,8 +59,15 @@ def _now() -> str:
 
 
 def entity_of(name: str) -> str:
-    """The entity behind an agent ID; AWS principals already are entity IDs."""
-    prefixes = ("aws-role:", "aws-user:", "aws-root:", "aws-service:", "aws-other:")
+    """The entity behind an agent ID; entity IDs are returned as they are."""
+    prefixes = (
+        "agent:",
+        "aws-role:",
+        "aws-user:",
+        "aws-root:",
+        "aws-service:",
+        "aws-other:",
+    )
     return name if name.startswith(prefixes) else f"agent:{name}"
 
 
@@ -157,56 +164,201 @@ def set_severity(
         c.close()
 
 
-# -- read-only, for the dashboard ------------------------------------------------
+# -- read-only, for the dashboard and the API -------------------------------------
 
 
-def _rows(c, sql, args=()) -> list[dict]:
-    cur = c.execute(sql, args)
-    cols = [d[0] for d in cur.description]
-    return [dict(zip(cols, r)) for r in cur.fetchall()]
+def _not_created(exc: sqlite3.OperationalError) -> bool:
+    """Detection has not made its tables yet. Any other failure must not look like "no incidents"."""
+    return "no such" in str(exc) or "does not exist" in str(exc)
+
+
+def _select(db, sql: str, args=()) -> list[dict]:
+    """Rows, or none while there is no database or detection has not created its tables."""
+    c = connect_readonly(db)
+    if c is None:
+        return []
+    try:
+        return rows_as_dicts(c.execute(sql, args))
+    except sqlite3.OperationalError as exc:
+        if not _not_created(exc):
+            raise
+        return []
+    finally:
+        c.close()
+
+
+def _page(page: int, size: int) -> tuple[int, int]:
+    size = max(1, min(size, 500))
+    return size, max(0, page) * size
+
+
+def incident_owner(db=None) -> str:
+    """Who groups findings (correlation/owner.py)."""
+    rows = _select(db, "SELECT owner FROM incident_owner WHERE id=1")
+    return rows[0]["owner"] if rows else "detection"
 
 
 def open_incidents_by_agent(db=None) -> dict[str, int]:
-    c = connect_readonly(db)
-    if c is None:
-        return {}
-    try:
-        return {
-            name_of(entity): n
-            for entity, n in c.execute(
-                "SELECT entity_id, count(*) FROM incidents WHERE status IN (?,?) GROUP BY entity_id",
-                ACTIVE,
-            ).fetchall()
-        }
-    except sqlite3.OperationalError:
-        return {}
-    finally:
-        c.close()
+    return {
+        name_of(r["entity_id"]): r["n"]
+        for r in _select(
+            db,
+            "SELECT entity_id,COUNT(*) AS n FROM incidents WHERE status IN (?,?) GROUP BY entity_id",
+            ACTIVE,
+        )
+    }
 
 
 def list_incidents(
-    db=None, agent_id: str | None = None, *, page: int = 0, size: int | None = None
+    db=None,
+    agent_id: str | None = None,
+    *,
+    status: str | None = None,
+    page: int = 0,
+    size: int | None = None,
 ) -> list[dict]:
-    c = connect_readonly(db)
-    if c is None:
-        return []
-    try:
-        where, args = (
-            ("WHERE entity_id=? ", (entity_of(agent_id),)) if agent_id else ("", ())
+    """``status``: one of them, or "active" for the ones still being worked on."""
+    where: list[str] = []
+    args: list = []
+    if agent_id:
+        where.append("entity_id=?")
+        args.append(entity_of(agent_id))
+    if status:
+        wanted = ACTIVE if status == "active" else (status,)
+        where.append(f"status IN ({','.join('?' * len(wanted))})")
+        args.extend(wanted)
+    # SQL identifiers here are code constants; every value is a bound parameter.
+    sql = (
+        f"SELECT * FROM incidents {'WHERE ' if where else ''}{' AND '.join(where)} "  # nosec B608
+        "ORDER BY last_seen DESC, incident_id DESC"
+    )
+    if size is not None:
+        sql += " LIMIT ? OFFSET ?"
+        args.extend(_page(page, size))
+    return [{**r, "agent_id": name_of(r["entity_id"])} for r in _select(db, sql, args)]
+
+
+def list_entities(db=None) -> list[dict]:
+    """Every agent and AWS principal with a finding, the ones needing attention first."""
+    entities = {
+        r["entity_id"]: {**r, "active_incidents": 0, "worst_active_severity": None}
+        for r in _select(
+            db,
+            "SELECT entity_id,COUNT(*) AS findings,MIN(event_time) AS first_seen,"
+            "MAX(last_event_time) AS last_seen FROM findings WHERE retracted_at IS NULL "
+            "GROUP BY entity_id",
         )
-        # SQL identifiers here are code constants; every value is a bound parameter.
-        sql = (
-            f"SELECT * FROM incidents {where}ORDER BY last_seen DESC, incident_id DESC"  # nosec B608
+    }
+    for r in _select(
+        db,
+        "SELECT entity_id,severity,first_seen,last_seen FROM incidents WHERE status IN (?,?)",
+        ACTIVE,
+    ):
+        e = entities.setdefault(
+            r["entity_id"],
+            {  # its findings were attributed to someone else, and triage kept them here
+                "entity_id": r["entity_id"],
+                "findings": 0,
+                "first_seen": r["first_seen"],
+                "last_seen": r["last_seen"],
+                "active_incidents": 0,
+                "worst_active_severity": None,
+            },
         )
-        if size is not None:
-            size = max(1, min(size, 500))
-            sql += " LIMIT ? OFFSET ?"
-            args = (*args, size, max(0, page) * size)
-        return [{**r, "agent_id": name_of(r["entity_id"])} for r in _rows(c, sql, args)]
-    except sqlite3.OperationalError:  # detection has not created incidents yet
-        return []
-    finally:
-        c.close()
+        e["active_incidents"] += 1
+        e["worst_active_severity"] = max(
+            e["worst_active_severity"], r["severity"], key=lambda s: RANK.get(s, 0)
+        )
+    return sorted(
+        entities.values(),
+        key=lambda e: (-RANK.get(e["worst_active_severity"], 0), e["entity_id"]),
+    )
+
+
+_FINDING = (
+    "SELECT f.finding_id,f.domain,f.detector_id,f.detector_version,f.title,f.reason,f.severity,"
+    "f.confidence,f.entity_id,f.principal_entity_id,f.blueprint_version,f.event_time,"
+    "f.last_event_time,f.detected_at,f.attribution_state,f.attribution_reason,f.retracted_at,"
+    "f.retraction_reason,f.attributes,m.incident_id,m.level,m.rationale,m.matched_finding_id,"
+    "m.move_count,m.deferred_entity_id,m.deferred_reason,m.deferred_at "
+    "FROM findings f LEFT JOIN incident_findings m ON m.finding_id=f.finding_id"
+)
+
+
+def list_findings(
+    db=None, entity_id: str | None = None, *, page: int = 0, size: int = 100
+) -> list[dict]:
+    """Newest first, withdrawn ones and those outside any incident included."""
+    where, args = (
+        (" WHERE f.entity_id=?", [entity_of(entity_id)]) if entity_id else ("", [])
+    )
+    rows = _select(
+        db,
+        f"{_FINDING}{where} ORDER BY f.last_event_time DESC,f.finding_id LIMIT ? OFFSET ?",
+        (*args, *_page(page, size)),
+    )
+    return [{**r, "attributes": json.loads(r["attributes"])} for r in rows]
+
+
+def finding_detail(finding_id: str, db=None) -> dict | None:
+    """The finding, where it is grouped and why, and every change to its attribution."""
+    rows = _select(db, f"{_FINDING} WHERE f.finding_id=?", (finding_id,))
+    if not rows:
+        return None
+    history = _select(
+        db,
+        "SELECT field,old_value,new_value,actor,reason,changed_at FROM finding_history "
+        "WHERE finding_id=? ORDER BY id",
+        (finding_id,),
+    )
+    return {
+        **rows[0],
+        "attributes": json.loads(rows[0]["attributes"]),
+        "history": history,
+    }
+
+
+def finding_evidence(finding_id: str, log_path, db=None) -> dict | None:
+    """The stored events behind a finding. ``missing``: listed, but removed by retention or in
+    another log. ``total``: how many it rests on, which can be more than it lists."""
+    from detection.store import evidence_events
+
+    rows = _select(
+        db,
+        "SELECT f.domain,f.evidence_refs,f.attributes,e.evaluated_count FROM findings f "
+        "LEFT JOIN agent_finding_evidence_counts e ON e.finding_id=f.finding_id "
+        "WHERE f.finding_id=?",
+        (finding_id,),
+    )
+    if not rows:
+        return None
+    (f,) = rows
+    refs = json.loads(f["evidence_refs"])
+    if f["domain"] == "cloud":
+        found = [
+            r["payload"]
+            for ref in refs
+            for r in _select(
+                db,
+                "SELECT payload FROM cloud_verified_events "
+                "WHERE recipient_account_id=? AND event_id=?",
+                (ref["account"], ref["event_id"]),
+            )
+        ]
+        events = [json.loads(payload) for payload in found]
+        total = json.loads(f["attributes"]).get("event_count")
+    else:
+        events = evidence_events(log_path, [r["event_id"] for r in refs], db)
+        total = f["evaluated_count"]
+    return {
+        "events": events,
+        "missing": len(refs) - len(events),
+        "total": max(total or 0, len(refs)),
+    }
+
+
+def _select_on(c, sql, args=()) -> list[dict]:
+    return rows_as_dicts(c.execute(sql, args))
 
 
 def _cloud_events(c, refs: list[dict]) -> list[dict]:
@@ -232,20 +384,24 @@ def _cloud_events(c, refs: list[dict]) -> list[dict]:
 
 
 def incident_detail(incident_id: str, db=None) -> dict | None:
-    """The incident, its findings (with rule and blueprint versions) and its status history."""
+    """The incident, its findings (with rule and blueprint versions), what moved in or out of it,
+    and its status history."""
     c = connect_readonly(db)
     if c is None:
         return None
     try:
-        inc = _rows(c, "SELECT * FROM incidents WHERE incident_id=?", (incident_id,))
+        inc = _select_on(
+            c, "SELECT * FROM incidents WHERE incident_id=?", (incident_id,)
+        )
         if not inc:
             return None
-        findings = _rows(
+        findings = _select_on(
             c,
             "SELECT f.*, f.detector_id AS rule_id, f.detector_version AS rule_version, "
             "f.event_time AS first_seen, f.last_event_time AS last_seen, a.execution_ids, "
             "e.evaluated_count AS total_evidence_count, i.level, i.rationale, "
-            "i.deferred_entity_id FROM findings f "
+            "i.matched_finding_id, i.move_count, i.deferred_entity_id, i.deferred_reason, "
+            "i.deferred_at FROM findings f "
             "JOIN incident_findings i ON i.finding_id=f.finding_id "
             "LEFT JOIN agent_findings a ON a.finding_id=f.finding_id "
             "LEFT JOIN agent_finding_evidence_counts e ON e.finding_id=f.finding_id "
@@ -253,23 +409,39 @@ def incident_detail(incident_id: str, db=None) -> dict | None:
             (incident_id,),
         )
         for f in findings:
-            refs = json.loads(f["evidence_refs"])
+            refs = json.loads(f.pop("evidence_refs"))
+            f["attributes"] = json.loads(f["attributes"])
+            f["provenance"] = json.loads(f["provenance"])
             f["evidence_event_ids"] = [r["event_id"] for r in refs]
             f["execution_ids"] = json.loads(f["execution_ids"] or "[]")
             f["response"] = RESPONSE.get(f["rule_id"], "")
             f["cloud_events"] = _cloud_events(c, refs) if f["domain"] == "cloud" else []
-        history = _rows(
+            f["history"] = _select_on(
+                c,
+                "SELECT field,old_value,new_value,actor,reason,changed_at FROM finding_history "
+                "WHERE finding_id=? ORDER BY id",
+                (f["finding_id"],),
+            )
+        links = _select_on(
+            c,
+            "SELECT from_id,to_id,kind,finding_id,reason,actor,created_at FROM incident_links "
+            "WHERE from_id=? OR to_id=? ORDER BY created_at,finding_id",
+            (incident_id, incident_id),
+        )
+        history = _select_on(
             c,
             "SELECT * FROM incident_history WHERE incident_id=? ORDER BY id",
             (incident_id,),
         )
+        worst = inc[0][
+            "computed_severity"
+        ]  # an analyst's severity has no findings behind it
         confidence = min(
             (
                 f["confidence"]
                 for f in findings
                 if not f["retracted_at"]
-                and f["severity"]
-                == ("high" if inc[0]["severity"] == "critical" else inc[0]["severity"])
+                and f["severity"] == {"critical": "high"}.get(worst, worst)
             ),
             key=lambda value: {"low": 0, "medium": 1, "high": 2}.get(value, -1),
             default="unknown",
@@ -279,9 +451,12 @@ def incident_detail(incident_id: str, db=None) -> dict | None:
             "agent_id": name_of(inc[0]["entity_id"]),
             "confidence": confidence,
             "findings": findings,
+            "links": links,
             "history": history,
         }
-    except sqlite3.OperationalError:
+    except sqlite3.OperationalError as exc:
+        if not _not_created(exc):
+            raise
         return None
     finally:
         c.close()

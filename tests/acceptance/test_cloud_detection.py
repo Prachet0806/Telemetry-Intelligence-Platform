@@ -808,7 +808,7 @@ def test_dashboard_shows_an_incident_about_a_role(tmp_path, monkeypatch):
     app.run()
     day = T0.date()
     app.date_input[0].set_value((day, day)).run()
-    (agents,) = [s for s in app.selectbox if s.label == "Agent"]
+    (agents,) = [s for s in app.selectbox if s.label == "Agent or AWS principal"]
     assert ROLE_ENTITY in agents.options
     agents.set_value(ROLE_ENTITY).run()
     assert not app.exception

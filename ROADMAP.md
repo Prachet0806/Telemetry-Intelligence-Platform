@@ -46,8 +46,9 @@ In order of value:
    assumptions are [confirmed on a real account](docs/g0-results.md) (G0), and the groundwork (G1) is built:
    migrations, crash-safe logs, whole-file retention, a critical severity. Durable cloud
    evidence (G2), one signing key per agent with a session registry (G3), attribution and cloud rules (G4) and
-   joined incidents with a rehearsal mode (G5) are built too. Open: a real export from GenAI IAM Governance in
-   the new blueprint format, measured firing rates for the cloud rules, and the API and dashboard work (G6).
+   joined incidents with a rehearsal mode (G5), and the API and dashboard for them (G6), are built too. Open: a
+   real export from GenAI IAM Governance in the new blueprint format, and measured firing rates for the cloud
+   rules.
    It doesn't displace items 1, 2 and 4.
 6. **Cloud track leftovers.** Resuming a CloudWatch fetch partway through its pages, and testing
    catch-up against live AWS. The CSV and S3 adapters were removed: nothing used them. Importing from

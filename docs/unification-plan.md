@@ -948,8 +948,12 @@ so "no duplicate alerts" is shown on synthetic data. The owner stays `detection`
   retractions, move history and deferred moves.
 
 **Gate**
-- [ ] Every endpoint is tested with each scope. Read and export tokens get 403 on every mutation.
-- [ ] A browser walkthrough follows one cross-domain incident from alert to evidence.
+- [x] Every endpoint is tested with each scope. Read and export tokens get 403 on every mutation.
+- [x] A browser walkthrough follows one cross-domain incident from alert to evidence.
+
+**Done 2026-12-29.** `tests/acceptance/test_api.py` fails when a route is added without a scope. The
+walkthrough used made-up data and read the alert from the outbox, because no webhook was set up. Added while
+building: a shared `API_KEY` can't triage, since the history has to name a person.
 
 ### Later
 

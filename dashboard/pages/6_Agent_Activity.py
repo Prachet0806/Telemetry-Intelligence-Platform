@@ -1,5 +1,6 @@
 """Agent Security workspace (M4): agents, incidents with their evidence chain, activity."""
 
+import json
 import sys
 from datetime import datetime, time, timedelta, timezone
 from pathlib import Path
@@ -12,13 +13,20 @@ PROJECT_ROOT = Path(__file__).resolve().parents[2]
 if str(PROJECT_ROOT) not in sys.path:
     sys.path.insert(0, str(PROJECT_ROOT))
 
-from dashboard.auth import require_page
+from dashboard.auth import has_scope, require_page
 from detection.blueprints import load_blueprints, version_at
 from detection.incidents import (
+    ACTIVE,
+    RANK,
     TRANSITIONS,
+    finding_evidence,
     incident_detail,
+    incident_owner,
+    list_entities,
     list_incidents,
+    name_of,
     open_incidents_by_agent,
+    set_severity,
     set_status,
 )
 from detection.store import (
@@ -37,6 +45,11 @@ st.caption(
     f"Events: `{log_path}` (from `python -m ingestion.mcp_proxy`). "
     "Findings and incidents: `python -m detection.run`."
 )
+if incident_owner() == "detection":
+    st.caption(
+        "AWS findings are not in these incidents yet: joining them is still being rehearsed "
+        "(`python -m correlation.owner`)."
+    )
 if st.button("Refresh"):
     st.rerun()
 integrity = integrity_incidents(log_path)
@@ -65,11 +78,13 @@ calls = event_page(
     event_type="agent.tool.invoked",
     page=page - 1,
 )
+# With closed incidents too, so one closed by mistake can be found and reopened.
+with_findings = {name_of(e["entity_id"]): e["findings"] for e in list_entities()}
 if not calls:
     st.info(
         "No verified tool calls on this page. Change the activity filters or run detection to index new events."
     )
-    if not agent_filter and not open_incidents_by_agent():
+    if not agent_filter and not with_findings:
         st.stop()
 
 df = pd.DataFrame(
@@ -121,9 +136,11 @@ st.dataframe(
 )
 
 agents = (
-    {agent_filter} if agent_filter else set(df["agent"].unique()) | open_by_agent.keys()
+    [agent_filter]
+    if agent_filter
+    else [*with_findings, *sorted(set(df["agent"]) - with_findings.keys())]
 )
-agent = st.selectbox("Agent", sorted(agents))
+agent = st.selectbox("Agent or AWS principal", agents)
 view = df[df["agent"] == agent]
 incident_page = int(st.number_input("Incident page", min_value=1, step=1))
 incidents = list_incidents(agent_id=agent, page=incident_page - 1, size=100)
@@ -135,16 +152,70 @@ c1, c2, c3, c4 = st.columns(4)
 c1.metric("Tool calls", len(view))
 c2.metric("Executions", view["execution"].nunique())
 c3.metric("Open incidents", open_by_agent.get(agent, 0))
-c4.metric("Findings", len(findings))
+c4.metric("Findings", with_findings.get(agent, 0))
 
 # -- incidents and evidence chain -----------------------------------------------------
+JOINED = {  # correlation/engine.py
+    "same_session": "same session as the agent's own activity",
+    "same_principal": "same AWS principal, no agent proven",
+    "exclusive_binding": "only this agent may use the role; its session is not proven",
+    "no_known_session": "same agent, but nothing else here has a known session",
+    "boundary_violation": "same session, used outside the agent's approved role",
+}
+
+
+def table(rows: list[dict], columns: list[str]) -> None:
+    st.dataframe(pd.DataFrame(rows)[columns], use_container_width=True, hide_index=True)
+
+
+def joining(f: dict, rules: dict[str, str]) -> None:
+    """Who the finding is about, why it is in this incident, and what changed since."""
+    who = f"About **{f['entity_id']}**"
+    if f["principal_entity_id"]:
+        who += f", done as **{f['principal_entity_id']}**"
+    st.markdown(who)
+    if f["domain"] == "cloud":
+        reason = f" ({f['attribution_reason']})" if f["attribution_reason"] else ""
+        st.caption(f"Attribution: {f['attribution_state']}{reason}")
+    if f["rationale"]:
+        level = f"level {f['level']}, " if f["level"] else ""
+        matched = (
+            f", matched with {rules[f['matched_finding_id']]}"
+            if f["matched_finding_id"] in rules
+            else ""
+        )
+        why = JOINED.get(f["rationale"], f["rationale"])
+        st.caption(f"Joined: {level}{why}{matched}")
+    if f["move_count"]:
+        st.caption(f"Moved between incidents {f['move_count']} time(s).")
+    if f["deferred_entity_id"]:
+        st.warning(
+            f"Now attributed to {f['deferred_entity_id']}, but kept here because someone has "
+            f"triaged this incident (since {f['deferred_at'][:19]} UTC)."
+        )
+    if f["retracted_at"]:
+        st.warning(
+            f"Withdrawn {f['retracted_at'][:19]} UTC: {f['retraction_reason']}. "
+            "It no longer counts towards the severity."
+        )
+    if f["history"]:
+        st.caption("Changes to this finding")
+        table(
+            f["history"],
+            ["changed_at", "field", "old_value", "new_value", "actor", "reason"],
+        )
+
+
 st.subheader("Incidents")
 if not incidents:
     st.caption("No incidents for this agent.")
 else:
     st.dataframe(
         pd.DataFrame(incidents)[
-            ["incident_id", "status", "severity", "title", "first_seen", "last_seen"]
+            [
+                *("incident_id", "status", "severity", "computed_severity", "title"),
+                *("first_seen", "last_seen"),
+            ]
         ],
         use_container_width=True,
         hide_index=True,
@@ -163,13 +234,33 @@ else:
         st.warning("This incident is no longer available. Refresh the activity page.")
         st.stop()
     st.markdown(
-        f"**{detail['title']}** — severity **{detail['severity']}**, status **{detail['status']}**, "
+        f"**{detail['title']}** — about **{detail['entity_id']}**, severity **{detail['severity']}** "
+        f"(from its findings: **{detail['computed_severity']}**), status **{detail['status']}**, "
         f"confidence **{detail['confidence']}**, activity {detail['first_seen'][:19]} → {detail['last_seen'][:19]} UTC"
     )
 
     st.markdown(
         "**Evidence chain:** finding → rule version → blueprint version in force → events and their hashes"
     )
+    if detail["links"]:
+        st.markdown("**Linked incidents**")
+        table(
+            [
+                {
+                    **link,
+                    "link": (
+                        "moved to" if link["from_id"] == chosen else "moved here from"
+                    )
+                    if link["kind"] == "re_attributed_to"
+                    else "related to",
+                    "incident": link["to_id"]
+                    if link["from_id"] == chosen
+                    else link["from_id"],
+                }
+                for link in detail["links"]
+            ],
+            ["link", "incident", "finding_id", "reason", "created_at"],
+        )
     for f in detail["findings"]:
         bp = (
             f"blueprint v{f['blueprint_version']}"
@@ -182,21 +273,8 @@ else:
         ):
             st.write(f"{f['reason']} · {bp} · confidence {f['confidence']}")
             st.caption(f"First response: {f['response']}")
+            joining(f, {o["finding_id"]: o["rule_id"] for o in detail["findings"]})
             if f["domain"] == "cloud":
-                st.caption(
-                    f"AWS activity by {f['principal_entity_id']}. "
-                    f"Attribution: {f['attribution_state']}"
-                    + (
-                        f" ({f['attribution_reason']})"
-                        if f["attribution_reason"]
-                        else ""
-                    )
-                    + (
-                        ". Withdrawn: " + f["retraction_reason"]
-                        if f["retracted_at"]
-                        else ""
-                    )
-                )
                 st.dataframe(
                     pd.DataFrame(f["cloud_events"]),
                     use_container_width=True,
@@ -259,20 +337,42 @@ else:
         hide_index=True,
     )
 
-    with st.form(f"triage-{chosen}"):
-        new_status = st.selectbox("Move to", sorted(TRANSITIONS[detail["status"]]))
-        reason = st.text_input("Reason (required to resolve or mark false positive)")
-        if st.form_submit_button("Update status"):
-            try:
-                set_status(
-                    chosen,
-                    new_status,
-                    st.session_state.get("username", "unknown"),
-                    reason,
+    if has_scope(st, "tip:export"):
+        if st.button("Prepare export"):  # reads every stored event, so only on request
+            for f in detail["findings"]:
+                f["evidence"] = finding_evidence(f["finding_id"], log_path)
+            st.download_button(
+                "Download incident and evidence",
+                json.dumps(detail, indent=2),
+                file_name=f"{chosen}.json",
+                mime="application/json",
+            )
+
+    def triage(change, value: str, reason: str) -> None:
+        try:
+            change(chosen, value, st.session_state.get("username", "unknown"), reason)
+            st.rerun()
+        except (ValueError, KeyError) as exc:
+            st.error(str(exc))
+
+    if not has_scope(st, "tip:triage"):
+        st.caption("Your role can read incidents but not change them.")
+    else:
+        with st.form(f"triage-{chosen}"):
+            new_status = st.selectbox("Move to", sorted(TRANSITIONS[detail["status"]]))
+            reason = st.text_input(
+                "Reason (required to resolve or mark false positive)"
+            )
+            if st.form_submit_button("Update status"):
+                triage(set_status, new_status, reason)
+        if detail["status"] in ACTIVE:
+            with st.form(f"severity-{chosen}"):
+                severity = st.selectbox(
+                    "Severity", list(RANK), index=list(RANK).index(detail["severity"])
                 )
-                st.rerun()
-            except (ValueError, KeyError) as exc:
-                st.error(str(exc))
+                why = st.text_input("Reason for the new severity")
+                if st.form_submit_button("Change severity"):
+                    triage(set_severity, severity, why)
 
 context = [f for f in findings if f["severity"] == "low"]
 if context:

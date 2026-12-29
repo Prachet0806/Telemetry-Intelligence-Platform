@@ -121,6 +121,12 @@ def allowed_pages(role: str) -> list[str]:
     return [p for p, roles in pages.items() if role in (roles or [])]
 
 
+def has_scope(st, scope: str) -> bool:
+    """Whether the signed-in role may do this (``scopes`` in roles.yaml); no entry means nobody."""
+    allowed = (load_roles().get("scopes") or {}).get(scope) or []
+    return st.session_state.get("role") in allowed
+
+
 def require_page(st, page: str) -> bool:
     """Streamlit guard: returns True if current session role may view page."""
     if oidc_configured(st) and not st.user.get(

@@ -246,8 +246,10 @@ and switch over. Until then, cloud findings are stored but do not appear on the 
 
 The **Agent Activity** page is the workspace: agents with their blueprint and open
 incidents; per incident, the evidence chain from each finding (rule version, blueprint
-version) to the exact events and digests; triage and history; then the tool-call timeline,
-executions, traces and tool catalogue.
+version) to the exact events and digests; for AWS findings, the principal, the attribution and why the
+finding was joined; moves, postponed moves and withdrawn findings; triage, export and history; then the
+tool-call timeline, executions, traces and tool catalogue. The [API](operations.md#api) serves the same
+incidents.
 
 ## 6. Evaluation
 

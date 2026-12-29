@@ -13,6 +13,11 @@ pages:
   Technical: [admin, analyst]
   History: [operator, analyst, executive, admin]
   Agent Activity: [analyst, admin]
+# What a role may do with incidents on the pages it can open. API callers need the same scope in
+# their token.
+scopes:
+  tip:export: [analyst, admin]
+  tip:triage: [analyst, admin]
 # OIDC (when .streamlit/secrets.toml has an [auth] section): role from an ID-token claim.
 # First match wins, so list the most privileged group first. Unmapped users get no access.
 oidc:

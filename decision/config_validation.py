@@ -439,19 +439,22 @@ def _validate_retention_and_roles() -> None:
                 f"roles.yaml: {username} requires role",
             )
             defined_roles.add(user["role"])
-        for page, allowed in pages.items():
-            _require(
-                isinstance(page, str) and isinstance(allowed, list),
-                "roles.yaml: page access must be a list of roles",
-            )
-            _require(
-                all(isinstance(role, str) for role in allowed),
-                f"roles.yaml: page {page!r} role entries must be strings",
-            )
-            _require(
-                set(allowed) <= defined_roles,
-                f"roles.yaml: page {page!r} references an undefined role",
-            )
+        scopes = data.get("scopes") or {}
+        _require(isinstance(scopes, dict), "roles.yaml: scopes must be a mapping")
+        for kind, grants in (("page", pages), ("scope", scopes)):
+            for name, allowed in grants.items():
+                _require(
+                    isinstance(name, str) and isinstance(allowed, list),
+                    f"roles.yaml: {kind} access must be a list of roles",
+                )
+                _require(
+                    all(isinstance(role, str) for role in allowed),
+                    f"roles.yaml: {kind} {name!r} role entries must be strings",
+                )
+                _require(
+                    set(allowed) <= defined_roles,
+                    f"roles.yaml: {kind} {name!r} references an undefined role",
+                )
 
 
 def _validate_severity_weights() -> None:

@@ -1,5 +1,5 @@
 # api/main.py
-"""FastAPI service (#16): briefs, runs, health, export."""
+"""FastAPI service (#16): briefs, runs, health, export; incidents, findings and their triage."""
 
 from __future__ import annotations
 
@@ -9,10 +9,12 @@ import logging
 import os
 from functools import lru_cache
 from pathlib import Path
+from typing import Literal
 
 from common.env import is_development
 from fastapi import Depends, FastAPI, HTTPException, Query, Response
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
+from pydantic import BaseModel, Field
 
 PROJECT_ROOT = Path(__file__).resolve().parents[1]
 
@@ -105,19 +107,26 @@ def _verify_jwt(token: str, scope: str) -> dict:
 
 def require_scope(scope: str):
     """Data-route guard. With OIDC_ISSUER set, a JWT from that issuer carrying ``scope``;
-    otherwise the legacy shared API_KEY (fail closed unless APP_ENV=development)."""
+    otherwise the legacy shared API_KEY (fail closed unless APP_ENV=development).
+
+    The guard returns who is asking, for the incident history. A shared key can't say who, so it
+    never opens triage.
+    """
 
     def dependency(
         creds: HTTPAuthorizationCredentials | None = Depends(_bearer),
-    ) -> None:
+    ) -> str:
         token = (creds.credentials if creds else "").strip()
         if os.getenv("OIDC_ISSUER", "").strip():
             if not token:
                 raise HTTPException(401, "Missing bearer token")
             claims = _verify_jwt(token, scope)
             logger.info("access sub=%s scope=%s", claims.get("sub"), scope)
-            return
+            return f"api:{claims['sub']}"
         _require_api_key(token)
+        if scope == "tip:triage" and os.getenv("API_KEY", "").strip():
+            raise HTTPException(403, "Triage needs an OIDC token, not a shared key")
+        return "api:development"
 
     return dependency
 
@@ -215,3 +224,130 @@ def export_pdf():
         media_type="application/pdf",
         headers={"Content-Disposition": "attachment; filename=brief.pdf"},
     )
+
+
+# -- incidents and findings -----------------------------------------------------------
+
+_READ = [Depends(require_scope("tip:read"))]
+_PAGE = Query(default=0, ge=0, le=100_000)
+_SIZE = Query(default=100, ge=1, le=500)
+
+
+def _found(value, what: str):
+    if value is None:
+        raise HTTPException(404, f"{what} not found")
+    return value
+
+
+@app.get("/entities", dependencies=_READ)
+def entities():
+    from detection.incidents import list_entities
+
+    return list_entities()
+
+
+@app.get("/incidents", dependencies=_READ)
+def incidents(
+    entity: str | None = None,
+    status: Literal["active", "open", "investigating", "resolved", "false_positive"]
+    | None = None,
+    page: int = _PAGE,
+    size: int = _SIZE,
+):
+    from detection.incidents import list_incidents
+
+    return list_incidents(agent_id=entity, status=status, page=page, size=size)
+
+
+@app.get("/incidents/{incident_id}", dependencies=_READ)
+def incident(incident_id: str):
+    from detection.incidents import incident_detail
+
+    return _found(incident_detail(incident_id), f"incident {incident_id}")
+
+
+@app.get("/findings", dependencies=_READ)
+def findings(entity: str | None = None, page: int = _PAGE, size: int = _SIZE):
+    from detection.incidents import list_findings
+
+    return list_findings(entity_id=entity, page=page, size=size)
+
+
+@app.get("/findings/{finding_id}", dependencies=_READ)
+def finding(finding_id: str):
+    from detection.incidents import finding_detail
+
+    return _found(finding_detail(finding_id), f"finding {finding_id}")
+
+
+@app.get("/findings/{finding_id}/evidence", dependencies=_READ)
+def evidence(finding_id: str):
+    from detection.incidents import finding_evidence
+    from ingestion.agent_events import events_path
+
+    return _found(finding_evidence(finding_id, events_path()), f"finding {finding_id}")
+
+
+@app.get(
+    "/export/incidents/{incident_id}",
+    dependencies=[Depends(require_scope("tip:export"))],
+)
+def export_incident(incident_id: str):
+    """One file with the incident and every stored event behind it."""
+    from detection.incidents import finding_evidence, incident_detail
+    from ingestion.agent_events import events_path
+
+    detail = _found(incident_detail(incident_id), f"incident {incident_id}")
+    for f in detail["findings"]:
+        f["evidence"] = finding_evidence(f["finding_id"], events_path())
+    return Response(
+        json.dumps(detail, indent=2),
+        media_type="application/json",
+        headers={
+            "Content-Disposition": f"attachment; filename={detail['incident_id']}.json"
+        },
+    )
+
+
+class StatusChange(BaseModel):
+    status: Literal["open", "investigating", "resolved", "false_positive"]
+    reason: str = Field(default="", max_length=1000)
+
+
+class SeverityChange(BaseModel):
+    severity: Literal["low", "medium", "high", "critical"]
+    reason: str = Field(min_length=1, max_length=900)
+
+
+def _triage(change, incident_id: str, value: str, actor: str, reason: str) -> dict:
+    from detection.incidents import incident_detail
+
+    try:
+        change(incident_id, value, actor, reason)
+    except KeyError as exc:
+        raise HTTPException(404, f"incident {incident_id} not found") from exc
+    except ValueError as exc:  # not allowed from its current status, or no reason given
+        raise HTTPException(409, str(exc)) from exc
+    return _found(incident_detail(incident_id), f"incident {incident_id}")
+
+
+@app.post("/incidents/{incident_id}/status")
+def change_status(
+    incident_id: str,
+    body: StatusChange,
+    actor: str = Depends(require_scope("tip:triage")),
+):
+    from detection.incidents import set_status
+
+    return _triage(set_status, incident_id, body.status, actor, body.reason)
+
+
+@app.post("/incidents/{incident_id}/severity")
+def change_severity(
+    incident_id: str,
+    body: SeverityChange,
+    actor: str = Depends(require_scope("tip:triage")),
+):
+    from detection.incidents import set_severity
+
+    return _triage(set_severity, incident_id, body.severity, actor, body.reason)

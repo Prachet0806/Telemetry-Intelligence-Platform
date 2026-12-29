@@ -77,6 +77,9 @@ streamlit run dashboard/app.py
 | Security, Technical, Agent Activity | analyst, admin |
 | Executive | executive, admin |
 
+Within Agent Activity, the `scopes` block of `config/roles.yaml` says which roles may export an incident
+(`tip:export`) or triage it (`tip:triage`): analyst and admin. Other roles only read.
+
 **Passwords.** Users are `operator`, `analyst`, `executive` and `admin`. With
 `APP_ENV=development` and no password set, each is `<user>123`.
 
@@ -105,11 +108,19 @@ uvicorn api.main:app --host 127.0.0.1 --port 8000
 |---|---|
 | `GET /health` | Public. 503 until there is a completed run and a working database |
 | `GET /brief/latest`, `GET /brief/{run_id}`, `GET /runs?limit=1..200` | `tip:read` |
-| `GET /export/csv`, `GET /export/pdf` | `tip:export` |
+| `GET /entities`: agents and AWS principals with findings, worst first | `tip:read` |
+| `GET /incidents?entity=&status=&page=&size=`, `GET /incidents/{id}` | `tip:read` |
+| `GET /findings?entity=&page=&size=`, `GET /findings/{id}`, `GET /findings/{id}/evidence` | `tip:read` |
+| `GET /export/csv`, `GET /export/pdf`, `GET /export/incidents/{id}` | `tip:export` |
+| `POST /incidents/{id}/status` with `{"status", "reason"}` | `tip:triage` |
+| `POST /incidents/{id}/severity` with `{"severity", "reason"}` | `tip:triage` |
+
+`status` can also be `active`: open or investigating. Pages start at 0 and hold up to 500 rows. A change that
+isn't allowed from the incident's current status, or lacks its reason, returns 409.
 
 Send `Authorization: Bearer <token>`. With OIDC, the token must carry the route's scope. With
-only `API_KEY`, the one key opens every route. With neither, production returns 503 and
-development is open. The API serves cloud briefs; agent incidents are only on the dashboard.
+only `API_KEY`, the one key opens every route except triage: the history has to record who made a
+change, and a shared key can't say. With neither, production returns 503 and development is open.
 
 ## PostgreSQL
 
