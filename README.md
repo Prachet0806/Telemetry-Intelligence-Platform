@@ -38,8 +38,8 @@ production traffic.
 | | Live Claude sessions ([report](docs/real-agent-results.md)) | Scripted week ([report](docs/eval-results.md)) |
 |---|---|---|
 | Traffic | 160 sessions, 553 tool calls in a few minutes | 7 simulated days, 2,497 tool calls |
-| Attacks the rules target, caught | 30 of 30 | 21 of 21 |
-| Known gap | 25-customer bulk read: 0 of 10 (needs days of history) | 12 records read over an hour: 1 of 3 |
+| Attacks the rules target, caught | 30 of 30 | 24 of 24 |
+| Known gap | 25-customer bulk read: 0 of 10 (needs days of history) | A slow harvest that adds a harmless call to each task: only the day's total can show it |
 | False alarms on ordinary calls | 0 in 162 | 1 in 1,946 |
 | Median time to detect | Not measured | 22–49 min, with hourly runs |
 

@@ -38,7 +38,7 @@ agent  ──JSON-RPC──▶  tip-mcp-proxy  ──JSON-RPC──▶  MCP serv
 
 | Threat | Example | What TIP does | Gap |
 |---|---|---|---|
-| Prompt injection → exfiltration | A record tells the agent to export all customers and email them | AGT-005 (sensitive read then external write), AGT-001 (unapproved tools), AGT-008 (unusual number of records read) | A few records an hour through *approved* tools during business hours (`slow_harvest`) is inside normal variation |
+| Prompt injection → exfiltration | A record tells the agent to export all customers and email them | AGT-005 (sensitive read then external write), AGT-001 (unapproved tools), AGT-008 (unusual number of records read) | A few records an hour through *approved* tools, when each task also does something harmless, or the client names no tasks: only the day's total can show it |
 | Tool poisoning / "rug pull" | A server adds hidden instructions to a tool description after approval | AGT-002 (definition hash differs from the pinned hash, or from the first one seen) | Only for unpinned tools: a server poisoned *before* its first listing is trusted as is |
 | Over-privilege, stale authority | Agent calls a tool outside its blueprint, or after its delegation expired | AGT-001, AGT-003, judged against the blueprint version in force at event time | — |
 | Probing | Repeated calls to tools that do not exist or are denied | AGT-004 (failure burst) | Probing slower than the window, or spread across many sessions |

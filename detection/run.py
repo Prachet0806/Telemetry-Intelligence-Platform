@@ -68,6 +68,7 @@ _THRESHOLD_SPEC: dict[str, dict[str, tuple[type, float]]] = {
     "sensitive_reads": {
         "z_threshold": (float, 0.1),
         "min_records": (int, 0),
+        "min_day_records": (int, 0),
         "min_bulk_records": (int, 0),
         "min_bulk_calls": (int, 0),
     },

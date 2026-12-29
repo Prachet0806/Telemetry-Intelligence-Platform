@@ -37,6 +37,7 @@ from reporting.db import connect, connect_readonly, table_names  # noqa: E402
 _AGENT_TABLES = {
     "agent_rate_buckets": "bucket_start",
     "agent_read_buckets": "bucket_start",
+    "agent_lookup_buckets": "bucket_start",
     "agent_bulk_call_buckets": "bucket_start",
     "agent_bulk_record_buckets": "bucket_start",
     "agent_baseline_audit": "run_at",

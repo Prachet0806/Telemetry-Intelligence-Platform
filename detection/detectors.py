@@ -21,6 +21,7 @@ from datetime import datetime, timedelta, timezone
 from math import sqrt
 from statistics import mean, pstdev
 
+from collections.abc import Set as AbstractSet
 from typing import TYPE_CHECKING
 
 from detection.blueprints import BlueprintVersion, parse_time, version_at
@@ -490,6 +491,23 @@ def time_slot(bucket: str) -> tuple[int, bool]:
     return t.hour, t.weekday() >= 5
 
 
+def _far_above(
+    total: int, history: list[int], z: float, minimum: int, per_arrival: float = 1.0
+) -> tuple[str, str] | None:
+    """The usual level and the limit as text when ``total`` is far above it, else None.
+
+    The spread never counts as tighter than counting noise: tasks arrive roughly as a
+    Poisson process and each brings ``per_arrival`` units on average, so the variance
+    is at least mean x per_arrival. With only a few past values, the sample spread alone
+    would make an ordinary busy hour look extreme.
+    """
+    mu, sd = mean(history), pstdev(history)
+    limit = mu + z * max(sd, sqrt(mu * per_arrival), 1.0)
+    if total < minimum or total <= limit:
+        return None
+    return f"mean {mu:.1f}, sd {sd:.1f} over {len(history)}", f"threshold {limit:.1f}"
+
+
 def _seasonal_spike(
     ctx: Context,
     metric: str,
@@ -502,13 +520,7 @@ def _seasonal_spike(
     per_arrival: float = 1.0,
 ) -> str | None:
     """Reason text when ``current`` is far above this agent's past buckets of the same
-    hour and day type, else None. Silent until ``warmup`` such buckets exist.
-
-    The spread never counts as tighter than counting noise: tasks arrive roughly as a
-    Poisson process and each brings ``per_arrival`` units on average, so the variance
-    is at least mean x per_arrival. With only a few past hours, the sample spread alone
-    would make an ordinary busy hour look extreme.
-    """
+    hour and day type, else None. Silent until ``warmup`` such buckets exist."""
     slot = time_slot(bucket)
     history = [
         v
@@ -518,9 +530,8 @@ def _seasonal_spike(
     if len(history) < max(1, warmup):
         return None
     total = ctx.store.bucket_value(metric, agent, bucket) + current
-    mu, sd = mean(history), pstdev(history)
-    limit = mu + z * max(sd, sqrt(mu * per_arrival), 1.0)
-    if total < minimum or total <= limit:
+    usual = _far_above(total, history, z, minimum, per_arrival)
+    if not usual:
         return None
     day = "weekend" if slot[1] else "weekday"
     units = {"bulk_records": "returned records", "bulk_calls": "bulk calls"}.get(
@@ -528,7 +539,44 @@ def _seasonal_spike(
     )
     return (
         f"{total} {units} in the bucket from {bucket}; usual for {day} {slot[0]:02d}:00 UTC: "
-        f"mean {mu:.1f}, sd {sd:.1f} over {len(history)} buckets (threshold {limit:.1f})"
+        f"{usual[0]} buckets ({usual[1]})"
+    )
+
+
+def _day_spike(
+    ctx: Context,
+    metric: str,
+    agent: str,
+    bucket: str,
+    volumes: dict[str, int],
+    warmup: int,
+    z: float,
+    minimum: int,
+) -> str | None:
+    """Like _seasonal_spike, for the whole UTC day up to and including ``bucket``: a few
+    records an hour never stand out in any one hour. ``volumes`` are this run's buckets."""
+    now = datetime.fromisoformat(bucket)
+    days: Counter = Counter()
+    for b, v in ctx.store.bucket_history(metric, agent, bucket):
+        t = datetime.fromisoformat(b)
+        if t.date() <= now.date() and (t.weekday() >= 5) == (now.weekday() >= 5):
+            days[t.date()] += v if t.time() <= now.time() else 0
+    total = days.pop(now.date(), 0) + ctx.store.bucket_value(metric, agent, bucket)
+    total += sum(v for b, v in volumes.items() if b[:10] == bucket[:10] and b <= bucket)
+    if len(days) < max(1, warmup):
+        return None
+    usual = _far_above(total, list(days.values()), z, minimum)
+    if not usual:
+        return None
+    what = (
+        "records read by tasks that did nothing else"
+        if metric == "lookups"
+        else "records"
+    )
+    day = "weekend" if now.weekday() >= 5 else "weekday"
+    return (
+        f"{total} {what} on {now.date()} by the hour from {now:%H:%M} UTC; usual for a {day} "
+        f"by then: {usual[0]} days ({usual[1]})"
     )
 
 
@@ -581,8 +629,33 @@ class SensitiveReads:
         return self.returned_records + len(self.point_reads)
 
 
-def sensitive_reads(events, tool_classes: dict, minutes: int) -> dict:
-    """Keep point-read, bulk-record, and unmeasured bulk-call baselines independent."""
+def lookup_only(events, tool_classes: dict, store) -> set[str]:
+    """Events of tasks that read sensitive data and use no other kind of tool.
+
+    Harvesting looks like this, and work usually doesn't: it does something with the record.
+    shortcut: of a task's earlier runs only the last tool is known, and a harvester that adds a
+    harmless call to each task is not counted; the plain day total still covers it.
+    """
+    sensitive = {
+        "{}:{}".format(*t) for t, c in tool_classes.items() if "sensitive_read" in c
+    }
+    found: set[str] = set()
+    for (agent, scope, ex), calls in executions(events).items():
+        if session_level(calls[0]) or any(
+            "{}:{}".format(*tool_of(c)) not in sensitive for c in calls
+        ):
+            continue
+        before = store.exec_state(agent, scope, ex) if store else None
+        if not before or not before["last_tool"] or before["last_tool"] in sensitive:
+            found.update(c["event_id"] for c in calls)
+    return found
+
+
+def sensitive_reads(
+    events, tool_classes: dict, minutes: int, lookups: AbstractSet[str] = frozenset()
+) -> dict:
+    """Keep point-read, bulk-record, and unmeasured bulk-call baselines independent. Point
+    reads by the events in ``lookups`` are also counted on their own."""
     out: dict = defaultdict(SensitiveReads)
     for e in invoked(events):
         classes = tool_classes.get(tool_of(e), ())
@@ -594,17 +667,22 @@ def sensitive_reads(events, tool_classes: dict, minutes: int) -> dict:
         metric = (
             ("bulk_calls" if volume is None else "bulk_records") if bulk else "records"
         )
-        reads = out[(metric, e["actor"]["id"], bucket_start(when(e), minutes))]
-        reads.events.append(e)
-        if bulk:
-            reads.returned_records += 1 if volume is None else volume
-        else:
-            reads.point_reads.add((*tool_of(e), evidence["arguments_sha256"]))
+        metrics = [metric]
+        if metric == "records" and e["event_id"] in lookups:
+            metrics.append("lookups")
+        for metric in metrics:
+            reads = out[(metric, e["actor"]["id"], bucket_start(when(e), minutes))]
+            reads.events.append(e)
+            if bulk:
+                reads.returned_records += 1 if volume is None else volume
+            else:
+                reads.point_reads.add((*tool_of(e), evidence["arguments_sha256"]))
     return out
 
 
 def sensitive_read_volume(events, ctx: Context) -> list[Finding]:
-    """AGT-008: detect spikes in measured sensitive records or unknown-volume bulk calls."""
+    """AGT-008: detect spikes in measured sensitive records or unknown-volume bulk calls, in
+    one hour or, for harvesting slow enough to look normal every hour, over the day so far."""
     minutes = int(ctx.cfg("call_rate", "bucket_minutes", 60))
     warmup = int(ctx.cfg("call_rate", "warmup_buckets", 3))
     z = float(ctx.cfg("sensitive_reads", "z_threshold", 3.0))
@@ -614,18 +692,29 @@ def sensitive_read_volume(events, ctx: Context) -> list[Finding]:
         "bulk_calls": int(ctx.cfg("sensitive_reads", "min_bulk_calls", 10)),
     }
     out = []
-    for (metric, agent, bucket), reads in sensitive_reads(
-        events, ctx.tool_classes, minutes
-    ).items():
+    found = sensitive_reads(
+        events,
+        ctx.tool_classes,
+        minutes,
+        lookup_only(events, ctx.tool_classes, ctx.store),
+    )
+    reported = (
+        set()
+    )  # (agent, day): one finding says it, the day's total would repeat it
+    for (metric, agent, bucket), reads in found.items():
+        if metric == "lookups":
+            continue
         reason = _seasonal_spike(
             ctx, metric, agent, bucket, reads.volume, warmup, z, minimums[metric]
         )
         if reason:
+            if metric == "records":
+                reported.add((agent, bucket[:10]))
             measured = metric != "bulk_calls"
             out.append(
                 _finding(
                     "AGT-008",
-                    "2",
+                    "3",
                     "Unusual volume of sensitive records read"
                     if measured
                     else "Unusual number of sensitive bulk calls",
@@ -640,6 +729,42 @@ def sensitive_read_volume(events, ctx: Context) -> list[Finding]:
                     reads.events,
                 )
             )
+    # Lookups first: they are the clearer sign, and their evidence is only the harvest.
+    hours: dict = defaultdict(dict)
+    for (metric, agent, bucket), reads in found.items():
+        hours[(metric, agent)][bucket] = reads.volume
+    day_minimums = {
+        "lookups": minimums["records"],
+        "records": int(ctx.cfg("sensitive_reads", "min_day_records", 20)),
+    }
+    for metric, minimum in day_minimums.items():
+        for _, agent, bucket in sorted(k for k in found if k[0] == metric):
+            day = bucket[:10]
+            if (agent, day) in reported:
+                continue
+            volumes = hours[(metric, agent)]
+            reason = _day_spike(
+                *(ctx, metric, agent, bucket, volumes, warmup, z, minimum)
+            )
+            if reason:
+                reported.add((agent, day))
+                out.append(
+                    _finding(
+                        "AGT-008",
+                        "3",
+                        "Unusual volume of sensitive records read over the day",
+                        "medium",
+                        "medium",
+                        f"{agent}|{bucket}|{metric}|day",
+                        reason,
+                        [
+                            e
+                            for b in sorted(volumes)
+                            if b[:10] == day and b <= bucket
+                            for e in found[(metric, agent, b)].events
+                        ],
+                    )
+                )
     return out
 
 
@@ -715,8 +840,11 @@ def baseline_updates(
             rate[(e["actor"]["id"], bucket_start(when(e), minutes))] += 1
     reads: Counter = Counter()
     clean = (e for e in events if e["event_id"] not in flagged)
-    for key, volume in sensitive_reads(clean, tool_classes, minutes).items():
+    lookups = lookup_only(events, tool_classes, store)
+    for key, volume in sensitive_reads(clean, tool_classes, minutes, lookups).items():
         reads[key] = volume.volume
+    for key in rate:  # an hour with work but no lookups is a measured zero
+        reads.setdefault(("lookups", *key), 0)
     bigrams: Counter = Counter()
     execs: set = set()
     exec_rows: list = []

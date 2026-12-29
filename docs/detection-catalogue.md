@@ -15,7 +15,7 @@ Measured results: [live Claude sessions](real-agent-results.md) and [scripted we
 | AGT-005 | Sensitive read followed by external write | deterministic | high | A successful `sensitive_read`, then a **successful** `external_write`: in the same execution (high confidence), or in another execution of the same session within `correlation.window_minutes` (medium: a task split to evade correlation). A failed write is a separate medium "attempted" finding. Session-level correlation (no task context from the client) lowers confidence and says so |
 | AGT-006 | Unusual call volume | behavioral | medium | Calls in an hour ≥ `min_calls` and above mean + z·max(sd, √(mean·calls per execution), 1) of the agent's past buckets at the same hour and day type, after `warmup_buckets` such buckets |
 | AGT-007 | Never-seen tool sequence | behavioral | low | An execution contains a tool transition the agent never made before, after `warmup_executions` |
-| AGT-008 | Unusual volume of sensitive records read | behavioral | medium | Successful point reads (deduplicated by tool and argument digest), or returned-record counts from classified bulk tools ≥ `min_records` and above mean + z·max(sd, √mean, 1) of the same-hour baseline, even when every tool used is approved |
+| AGT-008 | Unusual volume of sensitive records read | behavioral | medium | Successful point reads (deduplicated by tool and argument digest), or returned-record counts from classified bulk tools ≥ `min_records` and above mean + z·max(sd, √mean, 1) of the same-hour baseline, even when every tool used is approved. Version 3 also compares the UTC day so far with the same part of earlier days: point reads by tasks that did nothing else (≥ `min_records`), and all point reads (≥ `min_day_records`) |
 
 ### Cloud rules
 
@@ -113,8 +113,11 @@ check them against the latest releases before quoting externally.
   without task context a "sequence" would mix unrelated tasks. Claude Code sends no task
   id, so AGT-007 is silent for it.
 - Baselines can be reset, not rolled back to an earlier version.
-- Harvesting a few records an hour through an approved tool during business hours
-  stays inside normal variation (`slow_harvest`: 1 of 3 caught, at a quiet hour).
+- Slow harvesting through an approved tool is caught by tasks that read records and do nothing else.
+  A harvester that adds a harmless call to each task, or a client that sends no task id, leaves only the
+  day's total: on simulated traffic, 4 extra records an hour for a working day stood out on 89% of days, and 3 on 48%.
+  Reading under 10 records a day this way is not reported, and is learned as normal. After an upgrade, counting tasks
+  that did nothing else starts from zero and needs a few days.
 - An unpinned tool is trusted on first use, so a server already poisoned when it
   is first seen is caught only if that tool is pinned.
 - A resolved incident reopens when one of its findings recurs; a false positive

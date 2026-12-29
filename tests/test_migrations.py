@@ -112,6 +112,7 @@ def test_parallel_first_use_builds_the_schema_once(db):
     assert _version(db) == HEAD
 
 
+# agent_lookup_buckets is not here: past hours were never counted, so it starts at the upgrade.
 _LEARNED = (
     "agent_rate_buckets",
     "agent_read_buckets",
@@ -149,7 +150,7 @@ def _undo_migrations(conn):
         *("agent_sessions", "findings", "finding_history", "cloud_sessions"),
         *("incident_links", "incident_owner", "correlation_runs", "shadow_state"),
         *("shadow_incidents", "shadow_incident_findings", "shadow_incident_history"),
-        *("shadow_incident_links", "shadow_alert_keys"),
+        *("shadow_incident_links", "shadow_alert_keys", "agent_lookup_buckets"),
     ):
         run_ddl(conn, f"DROP TABLE {table}")
     run_ddl(conn, "DROP INDEX incident_findings_by_incident")

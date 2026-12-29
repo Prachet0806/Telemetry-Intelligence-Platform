@@ -271,7 +271,7 @@ Results: [eval-results.md](eval-results.md). `--check`, which CI runs, fails whe
 | Targeted scenario caught by every rule expected to catch it | 100% of instances |
 | False alarms per 1,000 benign calls | 2.0 over the week, 1.0 in the attack window |
 | Time to detect | Median 90 min, worst 120 min |
-| Precision per rule | 100% for AGT-001 to 005; 50% for AGT-006; 40% for AGT-008 |
+| Precision per rule | 100% for AGT-001 to 005; 50% for AGT-006; 60% for AGT-008 |
 
 The seed is fixed, so the report only changes when detection does.
 

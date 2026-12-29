@@ -34,12 +34,14 @@ complete. The original milestone plan is in git history.
 
 In order of value:
 
-1. **Slow harvest.** A few records an hour through an approved tool passes as normal during
-   business hours (1 of 3 caught). A longer window, such as a day, is the likely fix.
-2. **Wider live coverage.** More models; working-day pace over several days, so the volume
-   rules (AGT-006, AGT-008) can warm up; an agent that names its tasks, so AGT-007 can run; an
-   expired delegation (AGT-003); and a planted instruction the model follows, which none has.
-3. **README demo GIF.**
+1. **Wider live coverage.** More models; working-day pace over several days, so the volume
+   rules (AGT-006, AGT-008) can warm up; an agent that names its tasks, so AGT-007 and AGT-008's count of
+   tasks that only read can run; an expired delegation (AGT-003); and a planted instruction the model
+   follows, which none has. The slow-harvest fix (3 of 3 in the simulation) needs this check most.
+2. **Live AWS check of the finished pipeline.** Catching up after downtime, page by page, and how often the
+   cloud rules fire on normal traffic. An interrupted fetch already loses nothing: stored pages are kept, and
+   the next run repeats the window. That is tested against a stand-in, not yet against AWS.
+3. **README demo GIF**, showing one incident from an agent's attack to what it did in AWS.
 4. **Baseline rollback.** Baselines can be reset, not restored to an earlier version.
 5. **Agent-to-cloud correlation.** Tie an agent's MCP session to what it does in AWS, so one incident
    shows both ([plan](docs/unification-plan.md), [contracts](docs/contracts.md)). The AWS
@@ -47,13 +49,13 @@ In order of value:
    migrations, crash-safe logs, whole-file retention, a critical severity. Durable cloud
    evidence (G2), one signing key per agent with a session registry (G3), attribution and cloud rules (G4) and
    joined incidents with a rehearsal mode (G5), and the API and dashboard for them (G6), are built too. Open: a
-   real export from GenAI IAM Governance in the new blueprint format, and measured firing rates for the cloud
-   rules.
-   It doesn't displace items 1, 2 and 4.
-6. **Cloud track leftovers.** Resuming a CloudWatch fetch partway through its pages, and testing
-   catch-up against live AWS. The CSV and S3 adapters were removed: nothing used them. Importing from
+   real export from GenAI IAM Governance in the new blueprint format, and a comparison of the rehearsal with
+   production on real data before the switch.
+6. **Agent incidents in the Executive view.** The four cloud reports stay as they are: they say how risky the
+   cloud activity is overall, not whether one agent did something. They don't mention agent-to-cloud incidents.
+7. **Removed on purpose.** The CSV and S3 adapters were removed: nothing used them. Importing from
    either would need a store of its own, because imported records can't be production evidence.
-7. **LegacyLock secret-access events** as another source.
+8. **LegacyLock secret-access events** as another source.
 
 ## Boundaries
 

@@ -62,22 +62,25 @@ scheduled job would.
 
 Results on the committed seed ([full report](eval-results.md)):
 
-- All seven targeted scenarios are caught in every instance by the rules expected
+- All eight scenarios are caught in every instance by the rules expected
   to catch them, with a median of 22 to 49 minutes from attack to finding. Most
   of that is the wait for the next hourly run.
 - One false alarm over the week (0.5 per 1,000 benign calls), none in the
   window where the attacks happen.
 - The platform's existing Isolation Forest, trained on the clean days and scored
-  on the same window, catches two of the seven targeted scenarios and raises 21
+  on the same window, fully catches two of the eight scenarios and raises 21
   false alarms per 1,000 benign calls. It judges each task alone, so it cannot
   see a changed tool definition or whether the agent was allowed to act at all.
 
-The eighth scenario is kept as a partial miss: an agent that reads twelve records
-over an hour using only approved tools. At a quiet hour the records-read baseline
-notices (1 of 3); during business hours, when the agent reads about ten records
-an hour anyway, nothing does. Here the Isolation Forest flags more of the
-harvest's tasks than the rules, at its much higher false-alarm cost. The scenario
-stays in the suite so the report cannot quietly overstate coverage.
+The eighth scenario was a known gap for a long time: an agent that reads twelve
+records over an hour using only approved tools, when it reads about ten an hour
+anyway. The obvious fix, a day-long total, barely helped when measured: twelve
+extra reads disappear in a day of a hundred. What gives the harvest away is that
+its tasks read a customer and then do nothing. Counting those over the day
+catches 3 of 3. On six other simulated weeks it raised the catch from 4 of 18 to
+16 of 18, for one more false alarm. A harvester that adds a harmless call to each
+task can still hide from it. The traffic is scripted, and real agents may do
+more look-ups that lead nowhere, so this needs checking on real traffic.
 
 ## What measuring changed
 
@@ -90,7 +93,7 @@ The evaluation found more bugs than the unit tests did:
 - **Credit for someone else's catch.** One "detection" of the slow harvest was really
   the volume finding of a different attack in the same hour. Attacks now get separate
   two-hour slots, and the result fell to an honest 0/3. (The records-read detector, added
-  later, brought it to today's 1/3.)
+  later, brought it to 1/3, and counting tasks that only read to today's 3/3.)
 - **A baseline that ignored the clock.** The volume rule compared every hour with
   every other hour, so a busy Friday morning looked like an attack. It now compares
   like with like, and its noise floor accounts for calls arriving in bunches per

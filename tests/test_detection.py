@@ -1,6 +1,7 @@
 """M2: blueprints, the seven agent detectors, baselines and idempotent reruns."""
 
 import sqlite3
+from contextlib import closing
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
@@ -361,6 +362,72 @@ def test_agt008_many_distinct_records_with_approved_tools(tmp_path):
         and len(f["evidence_event_ids"]) == 25
     )
     assert env.findings("AGT-001") == []  # every tool used was approved
+
+
+def _workday(day, lookups=0, finished=4):
+    """09:00 to 17:00: tasks that open a ticket about the customer, and tasks that only look."""
+    out = []
+    for h in range(8):
+        for i in range(finished + lookups):
+            t, ex = day * DAY + h * 3600 + i * 60, f"d{day}-{h}-{i}"
+            out.append(call("get_customer", t=t, ex=ex, record=ex))
+            if i < finished:
+                out.append(call("create_ticket", "ticketing", t=t + 5, ex=ex))
+    return out
+
+
+def _hourly(env, events):
+    for h in range(8):
+        env.run([e for e in events if int(e["event_time"][11:13]) == 9 + h])
+
+
+def test_agt008_two_records_an_hour_add_up_over_the_day(tmp_path):
+    """No single hour stands out; a day of tasks that only read customers does."""
+    env = Env(tmp_path)
+    env.run([e for d in range(4) for e in _workday(d)])  # Tue-Fri
+    _hourly(env, _workday(6, finished=6))  # a busier Monday, the work gets done
+    assert env.findings("AGT-008") == []
+    _hourly(env, _workday(7, lookups=2))
+    found = env.findings("AGT-008")  # one for each hour since it stood out
+    assert len(found) == 4
+    assert (
+        "10 records read by tasks that did nothing else on 2026-12-08"
+        in found[-1]["reason"]
+    )
+    tasks = {ex for f in found for ex in f["execution_ids"]}
+    assert tasks == {
+        f"d7-{h}-{i}" for h in range(4, 8) for i in (4, 5)
+    }  # no normal task
+
+
+def test_agt008_day_total_covers_clients_that_name_no_tasks(tmp_path):
+    env = Env(tmp_path)
+
+    def reads(day, per_hour):
+        return [
+            call(
+                "get_customer", t=day * DAY + h * 3600 + i * 60, ex=None, record=f"{i}"
+            )
+            for h in range(8)
+            for i in range(per_hour)
+        ]
+
+    env.run([e for d in range(4) for e in reads(d, 4)])
+    _hourly(env, reads(6, 5))
+    assert env.findings("AGT-008") == []
+    _hourly(env, reads(7, 7))  # 56 in the day against 32: each hour is within its limit
+    found = env.findings("AGT-008")
+    assert found and all("records on 2026-12-08" in f["reason"] for f in found)
+
+
+def test_agt008_agent_that_only_looks_things_up_is_normal(tmp_path):
+    """Also right after an upgrade, when the days before it have no such count."""
+    env = Env(tmp_path)
+    env.run([e for d in range(4) for e in _workday(d, lookups=3, finished=0)])
+    with closing(sqlite3.connect(env.db)) as c, c:
+        c.execute("DELETE FROM agent_lookup_buckets WHERE bucket_start<'2026-12-04'")
+    _hourly(env, _workday(6, lookups=3, finished=0))
+    assert env.findings("AGT-008") == []
 
 
 def test_agt008_counts_distinct_records_not_calls(tmp_path):

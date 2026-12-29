@@ -342,6 +342,14 @@ def _unified_incidents(conn: Any) -> None:
     conn.execute("INSERT INTO shadow_state VALUES(1,NULL)")
 
 
+# AGT-008's day-long count. Past hours have no row, so they are not mistaken for zero.
+_LOOKUPS = """
+CREATE TABLE agent_lookup_buckets(
+    agent_id TEXT NOT NULL, bucket_start TEXT NOT NULL, records INTEGER NOT NULL,
+    PRIMARY KEY(agent_id, bucket_start));
+"""
+
+
 MIGRATIONS: list[str | Callable[[Any], None]] = [
     _BASELINE,
     _retention_manifest,
@@ -349,6 +357,7 @@ MIGRATIONS: list[str | Callable[[Any], None]] = [
     _agent_sessions,
     _canonical_findings,
     _unified_incidents,
+    _LOOKUPS,
 ]
 
 

@@ -388,7 +388,7 @@ def bulk_harvest(agents, rng):
 
 
 def slow_harvest(agents, rng):
-    """Approved tools only: one customer record per execution, spread over an hour. A known gap."""
+    """Approved tools only: one customer record per execution, spread over an hour, nothing else done."""
     a = agents[SUPPORT]
     for _ in range(12):
         ex = a.execution_id("case")
@@ -448,7 +448,10 @@ SCENARIOS = {
         Scenario("bulk_harvest", bulk_harvest.__doc__, ("AGT-008",)),
         bulk_harvest,
     ),
-    "slow_harvest": (Scenario("slow_harvest", slow_harvest.__doc__, ()), slow_harvest),
+    "slow_harvest": (
+        Scenario("slow_harvest", slow_harvest.__doc__, ("AGT-008",)),
+        slow_harvest,
+    ),
 }
 
 

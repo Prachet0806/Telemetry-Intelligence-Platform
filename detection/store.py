@@ -231,6 +231,7 @@ class DetectionStore:
     _BUCKETS = {
         "calls": ("agent_rate_buckets", "calls"),
         "records": ("agent_read_buckets", "records"),
+        "lookups": ("agent_lookup_buckets", "records"),
         "bulk_calls": ("agent_bulk_call_buckets", "calls"),
         "bulk_records": ("agent_bulk_record_buckets", "records"),
     }
@@ -326,6 +327,7 @@ class DetectionStore:
     _BASELINE_TABLES = (
         "agent_rate_buckets",
         "agent_read_buckets",
+        "agent_lookup_buckets",
         "agent_bulk_call_buckets",
         "agent_bulk_record_buckets",
         "agent_bigrams",
