@@ -10,6 +10,7 @@ from cloud_detection.bindings import Bindings
 from cloud_detection.rules import evaluate
 from detection.blueprints import load_blueprints
 from ingestion.cloud_evidence import cloud_record
+from ingestion.log_keys import LogKey
 from reporting.db import connect
 from tests.acceptance.world import (
     ACCOUNT,
@@ -517,6 +518,17 @@ def test_iam_rules(name, kwargs, bound, expected):
     assert evaluate(refused, bound, 25) == []
 
 
+def test_iam_write_in_an_agents_session_counts_on_any_role(world):
+    w = world()
+    w.ingest(iam_write(role=OTHER_ROLE))
+    w.detect_cloud()
+    assert w.rows("SELECT COUNT(*) FROM findings") == [(0,)]  # whose session is unknown
+    claim(w)
+    w.detect_cloud()
+    assert w.cloud_finding()[2:] == (AGENT_ENTITY, "boundary_violation")
+    assert w.cld004() == ["role_not_bound"]
+
+
 def test_resource_count_rule():
     event = cloud_record(cloudtrail(), "cloudtrail_cwl", {})
     for count, rules in ((25, []), (26, ["CLD-001"])):
@@ -628,13 +640,48 @@ def test_exclusive_role_of_two_agents_is_refused_unless_the_times_differ(tmp_pat
     ] == ["b"]
 
 
-def test_bound_agent_needs_its_own_active_key(tmp_path):
+def test_bound_agent_without_an_active_key_is_named(tmp_path):
     found, now = bindings(tmp_path), datetime(2026, 2, 1, tzinfo=timezone.utc)
-    with pytest.raises(ValueError, match="no active key"):
-        found.check_log_keys({}, now)
-    found.check_log_keys(
-        {}, datetime(2026, 7, 1, tzinfo=timezone.utc)
-    )  # no longer bound
+    assert found.without_key({}, now) == ["a"]
+    assert found.without_key({"k": LogKey("k", "a", "retired")}, now) == ["a"]
+    assert found.without_key({"k": LogKey("k", "a", "active")}, now) == []
+    later = datetime(2026, 7, 1, tzinfo=timezone.utc)  # no longer bound
+    assert found.without_key({}, later) == []
+
+
+@pytest.mark.parametrize(
+    "status,expected",
+    [
+        (None, ["missing_source_identity"]),  # its sessions could never be proven
+        ("retired", ["missing_source_identity", "unmapped_at_expiry"]),
+    ],
+)
+def test_agent_without_a_key_does_not_stop_the_others(
+    world, monkeypatch, capsys, status, expected
+):
+    w = world()
+    (w.blueprints / "b.yaml").write_text(
+        BLUEPRINT.replace(ROLE, OTHER_ROLE).replace(AGENT, "agent-b"), encoding="utf-8"
+    )
+    keys = {"agent-key": LogKey("agent-key", AGENT, "active")}
+    if status:
+        keys["b"] = LogKey("b", "agent-b", status)
+    monkeypatch.setattr(cloud_run, "load_log_keys", lambda: keys)
+    w.session_start("H1")
+    w.detect_agents()
+    w.ingest(
+        iam_write(),
+        cloudtrail(role=OTHER_ROLE, h=None, n=2),
+        cloudtrail(role=OTHER_ROLE, h="H9", n=3),
+    )
+    assert w.detect_cloud()["agents_without_key"] == ["agent-b"]
+    expire(w)
+    assert w.cloud_finding()[2:] == (AGENT_ENTITY, "resolved")
+    assert sorted(w.cld004()) == expected
+    found = load_blueprints(w.blueprints)
+    monkeypatch.setattr(cloud_run, "load_blueprints", lambda d: found)
+    assert cloud_run.main(["--db", str(w.db)]) == 1
+    assert "agent-b" in capsys.readouterr().out
 
 
 def test_command_reports_a_bad_blueprint(world, monkeypatch, capsys):

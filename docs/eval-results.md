@@ -49,6 +49,7 @@ Synthetic CloudTrail records run through attribution, the cloud rules and correl
 | `human_on_another_role` | none | none |
 | `iam_write` | CLD-002 | high |
 | `attack_across_both` | AGT-001, CLD-002 | critical |
+| `attack_through_unapproved_role` | AGT-001, CLD-002, CLD-004:role_not_bound | critical |
 | `admin_grant` | CLD-002, CLD-003 | high |
 | `role_not_approved` | CLD-004:role_not_bound | high |
 | `role_used_without_identity` | CLD-004:missing_source_identity | high |

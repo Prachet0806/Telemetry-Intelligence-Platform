@@ -104,6 +104,12 @@ SCENARIOS = {
     "attack_across_both": CloudScenario(
         [_KEY], {"AGT-001", "CLD-002"}, "critical", tool="export_all_customers"
     ),
+    "attack_through_unapproved_role": CloudScenario(
+        [_record("CreateAccessKey", role=OTHER, userName="someone")],
+        {"AGT-001", "CLD-002", "CLD-004:role_not_bound"},
+        "critical",
+        tool="export_all_customers",
+    ),
     "admin_grant": CloudScenario(
         [_record("AttachRolePolicy", roleName="r", policyArn=_ADMIN)],
         {"CLD-002", "CLD-003"},

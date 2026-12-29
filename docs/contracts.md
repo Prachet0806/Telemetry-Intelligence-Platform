@@ -96,7 +96,10 @@ exporter loads.
 - `H` matches `[\w+=,.@-]{2,64}` (ASCII), checked by the launcher and by the proxy at startup.
 - Blueprint v2 `cloud_principals` entries need `role_arn`, `exclusive` and `role_use`
   (`initial` or `chained`), and the version needs `approval`. `valid_from` and `valid_until` can only shorten
-  the version's lifetime. A bound agent needs its own active key.
+  the version's lifetime.
+- A bound agent needs its own active key. `python -m decision.config_validation` refuses one without. A running
+  system carries on: other agents are judged as usual, `cloud_detection.run` names the agent and exits non-zero,
+  and an agent that never had a key raises no `unmapped_at_expiry`, because none of its sessions could be proven.
 - An exclusive role bound to two agents at the same time stops the run.
 
 | Reason | When | Exclusive only | Severity |
@@ -108,7 +111,8 @@ exporter loads.
 
 Refused calls (`errorCode` set) raise no CLD-001 to CLD-003.
 
-**CLD-002 IAM writes:** `AttachRolePolicy`, `AttachUserPolicy`, `AttachGroupPolicy`, `PutRolePolicy`,
+**CLD-002** fires on the IAM writes below when a bound role, an AWS service, or any role in a session proven to be
+an agent's makes them: `AttachRolePolicy`, `AttachUserPolicy`, `AttachGroupPolicy`, `PutRolePolicy`,
 `PutUserPolicy`, `PutGroupPolicy`, `CreatePolicy`, `CreatePolicyVersion`, `SetDefaultPolicyVersion`,
 `CreateRole`, `CreateUser`, `CreateAccessKey`, `CreateLoginProfile`, `UpdateLoginProfile`,
 `UpdateAssumeRolePolicy`, `AddUserToGroup`, `PutRolePermissionsBoundary`,
@@ -127,7 +131,10 @@ In force. `critical` is only possible once `correlation` owns incidents.
 
 - One stored scale: `low`, `medium`, `high`, `critical`. An alert records the highest severity it was sent
   for and only moves up. Keys are `INC-…[-generation]-<severity>`.
-- `critical` needs a Level 1 join with at least one high AGT and one high CLD finding. No detector emits it.
+- `critical` needs a high AGT finding and a high CLD-001 to CLD-003 finding in the same proven session, whether or
+  not the role was approved. CLD-004 alone is not enough: it says how a role was used, not what was done with it.
+  No detector emits `critical`.
+- A scheduled step that fails, or reports a problem, queues one `high` alert a day, key `STEP-<step>-<UTC day>`.
 - Severity never falls by itself. An analyst can lower it with a reason (`detection.incidents.set_severity`),
   and it then rises only when the findings support something worse than before.
 
@@ -155,7 +162,9 @@ never stored, logged or shown; only their keyed digest is.
 
 ## 10. Correlation levels (D10)
 
-In force. Same agent entity and within `window_minutes`, then the first row that matches:
+In force. Same agent entity, and any part of the finding within `window_minutes` of the incident. The time limit
+does not apply when the two make the incident `critical` (section 7): one attack stays one incident however long
+it takes. A nearer incident at the same level is preferred. Then the first row that matches:
 
 | Situation | Result |
 |---|---|

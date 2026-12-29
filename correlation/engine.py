@@ -52,6 +52,18 @@ def _strength(f: dict) -> tuple:
     return _rank(f["severity"]), f["at"], f["finding_id"]
 
 
+def _attack(a: dict, c: dict) -> bool:
+    """A high agent finding, and a high cloud finding in the same proven session. The role need
+    not be approved. CLD-004 says how a role was used, not that harm was done, so it isn't enough.
+    """
+    return (
+        (a["domain"], c["domain"]) == ("agent", "cloud")
+        and min(_rank(a["severity"]), _rank(c["severity"])) >= RANK["high"]
+        and c["detector_id"] != "CLD-004"
+        and bool(set(a["sessions"]) & set(c["sessions"]))
+    )
+
+
 class Engine:
     """``cross``: also correlate cloud findings. ``shadow``: write the shadow tables instead."""
 
@@ -198,32 +210,37 @@ class Engine:
         return 2, "boundary_violation", matched
 
     def _candidate(self, f: dict, exclude: str | None = None) -> dict | None:
-        """The active incident this finding belongs in, if there is one."""
-        start, best = f["at"], None
+        """The active incident this finding belongs in, if there is one.
+
+        It must be near in time, or complete an attack in one session: then waiting an hour
+        doesn't split it, and the incident becomes critical, so the finding still alerts.
+        """
+        start, end, best = f["at"], parse_time(f["last_event_time"]), None
         for inc in self._active():
             if inc["entity_id"] != f["entity_id"] or inc["incident_id"] == exclude:
                 continue
             first, last = parse_time(inc["first_seen"]), parse_time(inc["last_seen"])
             others = self._in(inc["incident_id"])
             level = 0
-            if f["domain"] == "agent" and any(o["domain"] == "agent" for o in others):
+            with_agent = any(o["domain"] == "agent" for o in others)
+            if f["domain"] == "agent" and with_agent:
                 # Low context can precede the opening finding within its correlation window.
                 latest = start + self.window if f["severity"] == "low" else start
-                if not (first <= latest and start <= last + self.window):
-                    continue
+                near = first <= latest and start <= last + self.window
             else:
-                if not first - self.window <= start <= last + self.window:
+                near = first - self.window <= end and start <= last + self.window
+            if not near and not any(_attack(f, o) or _attack(o, f) for o in others):
+                continue
+            if f["domain"] == "cloud":
+                join = self._join(f, others)
+                if join is None:
                     continue
-                if f["domain"] == "agent":  # only cloud findings so far
-                    known = {h for o in others for h in o["sessions"]}
-                    if f["sessions"] and known and not known & set(f["sessions"]):
-                        continue
-                else:
-                    join = self._join(f, others)
-                    if join is None:
-                        continue
-                    level = -(join[0] or 3)
-            key = (level, last, inc["incident_id"])
+                level = -(join[0] or 3)
+            elif not with_agent:
+                known = {h for o in others for h in o["sessions"]}
+                if f["sessions"] and known and not known & set(f["sessions"]):
+                    continue
+            key = (level, near, last, inc["incident_id"])
             if best is None or key > best[0]:
                 best = (key, inc)
         return best[1] if best else None
@@ -470,13 +487,11 @@ class Engine:
             self._update_incident(inc, *changed)
 
     def _cross_domain_attack(self, live: list[dict]) -> str | None:
-        """Critical needs a high agent finding and a high cloud finding in one proven session."""
-        high = [f for f in live if _rank(f["severity"]) >= RANK["high"]]
-        for c in high:
-            if c["domain"] != "cloud" or self.members[c["finding_id"]]["level"] != 1:
+        for c in live:
+            if c["domain"] != "cloud" or self.members[c["finding_id"]]["level"] is None:
                 continue
-            for a in high:
-                if a["domain"] == "agent" and set(a["sessions"]) & set(c["sessions"]):
+            for a in live:
+                if _attack(a, c):
                     return (
                         f"critical: {a['detector_id']} and {c['detector_id']} in session "
                         f"{c['sessions'][0]}"

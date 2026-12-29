@@ -488,15 +488,16 @@ and could drift, so it is not added.
 |---|---|
 | AGT rules | As emitted today |
 | CLD-001 high resource count | medium |
-| CLD-002 IAM change by a governance-bound agent role | high |
+| CLD-002 IAM change by a governance-bound agent role, or in an agent's proven session on any role | high |
 | CLD-002 IAM change by an AWS service or service-linked role | medium until its firing rate is measured |
 | CLD-003 admin-scope IAM change | high |
 | CLD-004, any reason except `unmapped_at_expiry` | high |
 | CLD-004 `unmapped_at_expiry` | medium |
 
 1. Base severity is the highest among the incident's findings that aren't retracted.
-2. `critical` only when a Level 1 join has at least one high AGT and one high CLD finding. Every other
-   combination stays at the base. No detector emits `critical`.
+2. `critical` only when a high AGT and a high CLD-001 to CLD-003 finding share a proven session. Every other
+   combination stays at the base. No detector emits `critical`. **Changed 2026-12-28:** this first required
+   Level 1, so an attack through an unapproved role, the worst case, could never be `critical`.
 3. Severity never falls automatically while an incident is active. Only an analyst can lower it, with a
    recorded reason.
 4. A move alerts only if it raises the target's severity, and that alert names the source incident.
@@ -556,7 +557,9 @@ in `attributes` when the finding is written, because the stored evidence list is
 (`MAX_EVIDENCE`). AGT-002, AGT-006 and AGT-008 are always treated as having none.
 
 To join a cloud finding to an incident, both must have the same agent `entity_id` and be within
-`window_minutes` (default 60). The first matching row then decides. An incident's sessions are all the
+`window_minutes` (default 60), counting the finding's whole duration. **Changed 2026-12-28:** two findings that
+make an incident `critical` (D7) join whatever the time between them, or an attacker only has to wait. The first
+matching row then decides. An incident's sessions are all the
 known sessions of its findings.
 
 | # | Situation | Result |
@@ -655,7 +658,7 @@ regardless of path, which G0 checks. The issuer ARN includes the path either way
 - **Parquet check:** compare schema, row order and values with `assert_frame_equal`, plus bytes under
   the pinned library versions.
 - **CLD-002 condition:** an IAM write (exact `eventName` list in the contracts) by a role bound to an
-  agent, an AWS service or a service-linked role. The old `service` label is unusable here: it covers
+  agent, any role in a session proven to be an agent's, an AWS service or a service-linked role. The old `service` label is unusable here: it covers
   every assumed role, including people signed in through SSO.
 
 ---
@@ -820,7 +823,8 @@ Until then, only per-agent keys, session-start events and the indexing split may
 - [ ] Resolver tests cover unbound, expired delegation, revoked, superseded version, narrowed window,
       ambiguous, and a future `valid_until` on a revoked version.
 - [ ] Missing `exclusive` or `role_use`, `cloud_principals` in v1, or a bound agent without its own key
-      is refused.
+      is refused. (Since 2026-12-28 the key is only required by `decision.config_validation`. At run time a missing
+      key is reported and no longer stops the others.)
 
 ### G4 — Canonical findings, attribution and cloud detection
 
@@ -901,7 +905,7 @@ findings starting at the same instant now have a fixed order.
       deferral once, and returning to the original entity clears it.
 - [ ] The D4 invariant holds after every correlation test.
 - [ ] Each D10 row has a test, including a boundary violation from a different session (no join) and a
-      mapped `H` with an invalid binding (Level 2, never `critical`).
+      mapped `H` with an invalid binding (Level 2).
 - [ ] Every D7 rule has a test, including high → critical giving exactly one new alert key.
 - [ ] A finding that loses its attribution moves back to a principal incident, or is deferred if the agent
       incident was triaged. Its earlier alerts are still there.

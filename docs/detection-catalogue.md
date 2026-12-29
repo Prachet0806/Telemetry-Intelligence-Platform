@@ -26,7 +26,7 @@ track's risk label, and ignore refused calls except in CLD-004.
 | Rule | Title | Severity | Fires when |
 |---|---|---|---|
 | CLD-001 | One AWS call touched many resources | medium | A call lists more than `high_resource_count` resources. The limit is provisional |
-| CLD-002 | IAM changed by an agent's role or an AWS service | high; medium for a service | A role bound to an agent, an AWS service or a service-linked role makes one of the [listed IAM writes](contracts.md#6-bindings-and-cld-004-d6) |
+| CLD-002 | IAM changed by an agent's role or session, or by an AWS service | high; medium for a service | A role bound to an agent, any role in an agent's proven session, an AWS service or a service-linked role makes one of the [listed IAM writes](contracts.md#6-bindings-and-cld-004-d6) |
 | CLD-003 | Full or IAM-wide admin rights granted | high | Anyone attaches `AdministratorAccess` or `IAMFullAccess`, or writes a policy allowing every action, or every IAM action, on everything, or everything except a few exclusions |
 | CLD-004 | Agent role used in a way that was not approved | high; medium for `unmapped_at_expiry` | One per session, reason and UTC day: `role_not_bound`, `session_name_mismatch`, `missing_source_identity`, `unmapped_at_expiry` |
 

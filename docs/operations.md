@@ -159,7 +159,8 @@ python -m detection.run --log data/cloud_evidence --acknowledge-missing cloud/20
 ## Scheduler
 
 `python scripts/scheduler.py` runs the pipeline, agent detection, cloud detection and correlation, in that
-order, every `interval_hours`. One failing does not skip the others. Configure it in
+order, every `interval_hours`. One failing does not skip the others, and sends one alert a day for as long as it
+fails. Configure it in
 `config/scheduler.yaml`: it ships with `enabled: false` and `interval_hours: 6`. Agent
 findings appear only when detection runs, so set it to 1 to match the published detection
 times.

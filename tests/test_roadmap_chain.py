@@ -224,6 +224,7 @@ def test_scheduler_runs_pipeline_then_detection_even_if_first_fails(monkeypatch)
         return types.SimpleNamespace(returncode=1 if len(calls) == 1 else 0)
 
     monkeypatch.setattr(scheduler.subprocess, "run", fake_run)
+    monkeypatch.setattr(scheduler, "_alert_failures", lambda failed: None)
     assert scheduler.run_once() == 1
     assert calls[0][-1].endswith("run_pipeline.py")
     assert [c[-1] for c in calls[1:]] == [
@@ -231,6 +232,40 @@ def test_scheduler_runs_pipeline_then_detection_even_if_first_fails(monkeypatch)
         "cloud_detection.run",
         "correlation.run",
     ]
+
+
+def test_scheduler_alerts_once_a_day_for_a_step_that_keeps_failing(monkeypatch):
+    import types
+
+    from scripts import scheduler
+    from tests.test_incidents import _alert_config
+
+    sent = []
+    _alert_config(monkeypatch, "High")
+
+    def send(brief, idempotency_key=None):
+        sent.append((idempotency_key, brief["Executive Summary"]))
+        return True
+
+    monkeypatch.setattr("reporting.alert_outbox.send_severity_alert", send)
+    monkeypatch.setattr("reporting.notifications.send_severity_alert", send)
+    monkeypatch.setattr(
+        scheduler.subprocess,
+        "run",
+        lambda cmd, cwd: types.SimpleNamespace(
+            returncode=int(cmd[-1] == "cloud_detection.run")
+        ),
+    )
+    assert scheduler.run_once() == scheduler.run_once() == 1
+    ((key, summary),) = sent
+    assert key.startswith("STEP-cloud-detection-20") and "cloud detection" in summary
+
+    # Without the database the alert still goes out, and the schedule goes on.
+    def no_database(*a, **kw):
+        raise OSError("database is down")
+
+    monkeypatch.setattr("reporting.alert_outbox.enqueue_alert", no_database)
+    assert scheduler.run_once() == 1 and len(sent) == 2
 
 
 def test_scheduler_file_makes_the_project_importable(tmp_path):

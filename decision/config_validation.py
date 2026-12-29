@@ -32,13 +32,23 @@ def _validate_bindings() -> None:
     from cloud_detection.bindings import Bindings
     from cloud_detection.run import load_settings
     from detection.blueprints import load_blueprints
-    from ingestion.log_keys import load_log_keys
 
     try:
-        Bindings(load_blueprints()).check_log_keys(load_log_keys())
+        Bindings(load_blueprints())
         load_settings()
     except (ValueError, yaml.YAMLError) as exc:
         raise ValueError(f"[CONFIG] {exc}") from exc
+
+
+def _require_agent_keys() -> None:
+    """Only this command refuses a bound agent without a key. A running system goes on: one
+    retired key must not stop AWS events from being stored and checked for everyone."""
+    from cloud_detection.bindings import NO_KEY, Bindings
+    from detection.blueprints import load_blueprints
+    from ingestion.log_keys import load_log_keys
+
+    missing = Bindings(load_blueprints()).without_key(load_log_keys())
+    _require(not missing, f"{', '.join(missing)}: {NO_KEY}")
 
 
 def _is_number(value) -> bool:
@@ -528,4 +538,5 @@ def _validate_optional(relative_path: str, expected_key: str) -> None:
 
 
 if __name__ == "__main__":
+    _require_agent_keys()
     print(f"[CONFIG] Validated: {', '.join(validate_configs())}")

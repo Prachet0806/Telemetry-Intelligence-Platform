@@ -11,6 +11,7 @@ from __future__ import annotations
 import subprocess
 import sys
 import time
+from datetime import datetime, timezone
 from pathlib import Path
 
 import yaml
@@ -33,14 +34,49 @@ def _cfg() -> dict:
 
 
 def run_once() -> int:
-    """Run every step; one failing does not skip the others. Returns the worst exit code."""
-    worst = 0
+    """Run every step; one failing does not skip the others. Returns the first failure's exit code."""
+    failed = {}
     for name, cmd in STEPS.items():
         r = subprocess.run(cmd, cwd=str(PROJECT_ROOT))
         if r.returncode:
             print(f"[SCHEDULER] {name} failed with exit code {r.returncode}")
-            worst = worst or r.returncode
-    return worst
+            failed[name] = r.returncode
+    if failed:
+        _alert_failures(failed)
+    return next(iter(failed.values()), 0)
+
+
+def _alert_failures(failed: dict[str, int]) -> None:
+    """One alert per step and day: while a step fails, what it covers may be unmonitored."""
+    from reporting import alert_outbox, notifications
+
+    day = datetime.now(timezone.utc).date().isoformat()
+    for name, code in failed.items():
+        key = f"STEP-{name.replace(' ', '-')}-{day}"
+        brief = {
+            "Severity": "High",
+            "Executive Summary": f"Scheduled step '{name}' reported a problem (exit code {code}). "
+            "What it covers may be unmonitored.",
+            "Recommended Actions": [
+                "Read the scheduler's output for the reason, then fix it and run the step again."
+            ],
+            "Confidence Level": "High",
+            "Estimated Financial Exposure": "N/A (monitoring problem)",
+            "Signal Summary": {"step": name, "exit_code": code},
+        }
+        try:
+            alert_outbox.enqueue_alert(key, brief)
+            alert_outbox.dispatch_pending()
+        except (
+            Exception
+        ) as exc:  # the database may be what failed; the schedule must go on
+            print(
+                f"[SCHEDULER] alert for {name} not queued ({exc}); sending it directly"
+            )
+            try:
+                notifications.send_severity_alert(brief, idempotency_key=key)
+            except Exception as again:
+                print(f"[SCHEDULER] alert for {name} not sent: {again}")
 
 
 def main() -> int:

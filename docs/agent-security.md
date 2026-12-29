@@ -241,7 +241,8 @@ and switch over. Until then, cloud findings are stored but do not appear on the 
   needs a reason, and every change records who made it.
 - A resolved incident reopens if one of its findings recurs. A false positive stays closed.
 - Once correlation is switched on, an incident is about an agent or an AWS principal. It can hold both agent and
-  cloud findings, and becomes `critical` when a high finding of each kind comes from one session.
+  cloud findings, and becomes `critical` when a high agent finding and a high CLD-001 to CLD-003 finding come from
+  one session, however far apart.
 
 The **Agent Activity** page is the workspace: agents with their blueprint and open
 incidents; per incident, the evidence chain from each finding (rule version, blueprint

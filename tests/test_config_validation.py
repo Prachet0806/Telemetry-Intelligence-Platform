@@ -159,3 +159,16 @@ def test_monotonic_severity_thresholds_enforced(tmp_path):
     _write(tmp_path, "config/severity_thresholds.yaml", data)
     with pytest.raises(ValueError, match="must not increase"):
         _run_on(tmp_path)
+
+
+def test_agent_without_a_key_is_refused_by_the_command_only(tmp_path, monkeypatch):
+    from detection.blueprints import load_blueprints
+    from tests.acceptance.world import AGENT, BLUEPRINT
+
+    (tmp_path / "a.yaml").write_text(BLUEPRINT, encoding="utf-8")
+    found = load_blueprints(tmp_path)
+    monkeypatch.setattr("detection.blueprints.load_blueprints", lambda: found)
+    monkeypatch.setattr("ingestion.log_keys.load_log_keys", dict)
+    cv.validate_configs()  # the pipeline and scheduler go on
+    with pytest.raises(ValueError, match=f"{AGENT}: .*no active key"):
+        cv._require_agent_keys()

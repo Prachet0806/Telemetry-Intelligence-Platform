@@ -12,6 +12,7 @@ from dataclasses import dataclass
 from datetime import datetime, timezone
 
 _ALWAYS = datetime.max.replace(tzinfo=timezone.utc)
+NO_KEY = "bound to an AWS role but has no active key in config/log_keys.yaml"
 
 
 @dataclass(frozen=True)
@@ -25,13 +26,16 @@ class Binding:
     )
     start: datetime
     end: datetime
+    has_key: bool  # or had one: without any, no session of the agent can ever be proven
 
     def holds(self, when: datetime) -> bool:
         return self.start <= when < self.end
 
 
 class Bindings:
-    def __init__(self, blueprints: dict):
+    def __init__(self, blueprints: dict, registry: dict | None = None):
+        """``registry``: the log keys. Without it every agent counts as having one."""
+        keyed = None if registry is None else {k.agent_id for k in registry.values()}
         self._by_role: dict[str, list[Binding]] = defaultdict(list)
         for agent, versions in sorted(blueprints.items()):
             following = [v.effective_from for v in versions[1:]] + [_ALWAYS]
@@ -55,6 +59,7 @@ class Bindings:
                                 p.role_use,
                                 start,
                                 end,
+                                keyed is None or agent in keyed,
                             )
                         )
         for role, bindings in self._by_role.items():
@@ -87,15 +92,9 @@ class Bindings:
             for b in self._by_role.get(role_arn, ())
         ]
 
-    def check_log_keys(self, registry: dict, now: datetime | None = None) -> None:
-        """A bound agent needs its own key. Without one its sessions could never be proven, and
-        every one of them would be reported."""
+    def without_key(self, registry: dict, now: datetime | None = None) -> list[str]:
+        """Bound agents without an active key: no new session of theirs can be proven."""
         now = now or datetime.now(timezone.utc)
         keyed = {k.agent_id for k in registry.values() if k.status == "active"}
         bound = {b.agent_id for bs in self._by_role.values() for b in bs if b.end > now}
-        missing = sorted(bound - keyed)
-        if missing:
-            raise ValueError(
-                f"{', '.join(missing)}: bound to an AWS role but has no active key in "
-                "config/log_keys.yaml"
-            )
+        return sorted(bound - keyed)

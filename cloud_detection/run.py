@@ -22,7 +22,7 @@ from typing import Any
 
 import yaml
 
-from cloud_detection.bindings import Binding, Bindings
+from cloud_detection.bindings import NO_KEY, Binding, Bindings
 from cloud_detection.rules import RULES, VERSION, Hit, evaluate
 from detection.blueprints import BLUEPRINT_DIR, load_blueprints, parse_time
 from detection.detectors import MAX_EVIDENCE
@@ -110,7 +110,7 @@ def judge(
         )
     if mapping == "pending":
         return Judgement("pending")
-    if mapping == "unmapped" and exclusive:
+    if mapping == "unmapped" and exclusive and exclusive.has_key:
         return Judgement("unresolved", None, "unmapped_at_expiry", exclusive.version)
     return Judgement("unresolved")
 
@@ -337,7 +337,7 @@ class _Run:
                 self._rule_findings(
                     event,
                     verdict,
-                    bool(holding),
+                    bool(holding) or agent is not None,
                     host if agent else "",
                     new_state,
                     filed,
@@ -363,7 +363,7 @@ class _Run:
         self,
         event: dict,
         verdict: Judgement,
-        bound: bool,
+        by_agent: bool,
         host: str,
         mapping: str = "none",
         filed: Collection[str] = (),
@@ -372,7 +372,7 @@ class _Run:
         a changed binding means that the rule would not fire today."""
         limit = int(self.settings["high_resource_count"])
         account = event["recipient_account_id"]
-        hits = {h.detector_id: h for h in evaluate(event, bound, limit)}
+        hits = {h.detector_id: h for h in evaluate(event, by_agent, limit)}
         for detector in RULES:
             finding_id = _finding_id(detector, account, event["event_id"])
             if detector not in hits and finding_id not in filed:
@@ -581,15 +581,19 @@ def run_cloud_detection(
 
     now = now or datetime.now(timezone.utc)
     settings = load_settings()
-    bindings = Bindings(load_blueprints(blueprint_dir))
-    bindings.check_log_keys(load_log_keys(), now)
+    keys = load_log_keys()
+    bindings = Bindings(load_blueprints(blueprint_dir), keys)
     conn = connect(db)
     try:
         run = _Run(conn, bindings, settings, now)
         while run.file_new_events():
             pass
         run.judge_sessions((now - timedelta(days=history_days())).isoformat())
-        return {**run.stats, **run.session_metrics()}
+        return {
+            **run.stats,
+            **run.session_metrics(),
+            "agents_without_key": bindings.without_key(keys, now),
+        }
     finally:
         conn.close()
 
@@ -622,7 +626,9 @@ def main(argv: list[str] | None = None) -> int:
         print(
             f"[CLOUD] {s['slow_deliveries']} event(s) arrived later than delivery_delay_seconds"
         )
-    return 0
+    for agent in s["agents_without_key"]:
+        print(f"[CLOUD] {agent}: {NO_KEY}")
+    return int(bool(s["agents_without_key"]))
 
 
 if __name__ == "__main__":

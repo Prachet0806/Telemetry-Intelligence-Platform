@@ -159,7 +159,7 @@ def desk(db, monkeypatch):
     "agent_sessions,cloud_sessions,state,level,rationale,severity",
     [
         (["H1"], ["H1"], "resolved", 1, "same_session", "critical"),
-        (["H1"], ["H1"], "boundary_violation", 2, "boundary_violation", "high"),
+        (["H1"], ["H1"], "boundary_violation", 2, "boundary_violation", "critical"),
         ([], ["H1"], "resolved", 2, "no_known_session", "high"),
         (["H1"], [], "boundary_violation", 2, "exclusive_binding", "high"),
     ],
@@ -188,10 +188,69 @@ def test_same_session_is_preferred_and_the_window_applies(desk):
     desk.add("a1", sessions=["H1"])
     desk.add("a2", t=90, sessions=[])  # nearer, but its session is unknown
     desk.add("c1", t=55, sessions=["H1"])
-    desk.add("c2", t=300, sessions=["H1"])
+    desk.add("c2", t=300, sessions=["H1"], severity="medium")
     desk.run()
     assert desk.member("c1") == desk.member("a1") != desk.member("a2")
     assert desk.member("c2") not in (desk.member("a1"), desk.member("a2"))
+
+
+@pytest.mark.parametrize("first,second", [("a1", "c1"), ("c1", "a1")])
+@pytest.mark.parametrize("runs_between", [0, 1])
+def test_attack_in_one_session_joins_however_far_apart(
+    desk, first, second, runs_between
+):
+    desk.add(first, sessions=["H1"])
+    if runs_between:
+        desk.run()
+    desk.add(second, t=600, sessions=["H1"])
+    desk.run()
+    assert desk.member("a1") == desk.member("c1")
+    assert desk.incident("a1")[1] == "critical"
+    assert desk.sent[-1][0] == f"{desk.member('a1')}-critical"
+
+
+def test_attack_joins_an_older_incident_that_already_has_an_agent_finding(desk):
+    desk.add("a1", sessions=["H1"], severity="medium")
+    desk.add("c1", t=10, sessions=["H1"])
+    desk.run()
+    desk.add("a2", t=600, sessions=["H1"])
+    desk.run()
+    assert desk.member("a2") == desk.member("c1")
+    assert desk.incident("c1")[1] == "critical"
+
+
+def test_nearer_incident_of_the_session_is_preferred(desk):
+    desk.add("a1", sessions=["H1"])
+    desk.add("a2", t=600, sessions=["H1"])
+    desk.add("c1", t=5, sessions=["H1"])
+    desk.run()
+    assert desk.member("c1") == desk.member("a1") != desk.member("a2")
+
+
+@pytest.mark.parametrize(
+    "extra",
+    [
+        {"rule": "CLD-004", "state": "boundary_violation"},
+        {"sessions": ["H2"]},
+        {"sessions": []},
+    ],
+)
+def test_other_late_findings_get_their_own_incident_and_alert(desk, extra):
+    desk.add("a1", sessions=["H1"])
+    desk.run()
+    desk.add("c1", **{"t": 600, "sessions": ["H1"], **extra})
+    desk.run()
+    assert desk.member("c1") != desk.member("a1") and len(desk.sent) == 2
+
+
+@pytest.mark.parametrize("start,joins", [(-180, True), (-300, False)])
+def test_finding_joins_when_any_part_of_it_is_in_the_window(desk, start, joins):
+    desk.add("a1", sessions=["H1"])
+    desk.add("c1", t=start, sessions=["H1"], rule="CLD-004", state="boundary_violation")
+    end = (T0 + timedelta(minutes=start + 150)).isoformat()
+    desk.sql("UPDATE findings SET last_event_time=? WHERE finding_id='c1'", (end,))
+    desk.run()
+    assert (desk.member("c1") == desk.member("a1")) is joins
 
 
 def test_principals_group_by_principal(desk):
@@ -213,6 +272,9 @@ def test_level_is_worked_out_again_when_the_judgement_changes(desk):
     desk.run()
     assert desk.incident("a1")[1] == "critical"
     desk.attribute("c1", A, ["H1"], "boundary_violation")
+    desk.run()
+    assert desk.member("c1", "level,rationale") == (2, "boundary_violation")
+    desk.attribute("c1", A, [], "boundary_violation")  # its session is no longer proven
     desk.run(3)
     assert desk.member("c1", "level") == 2
     assert desk.incident("a1")[1] == "critical"  # it never falls by itself
@@ -238,6 +300,13 @@ def test_critical_needs_two_high_findings_in_one_session(desk):
     assert [k for k, _ in desk.sent] == [f"{incident}-high", f"{incident}-critical"]
     reason = "SELECT reason FROM incident_history WHERE reason LIKE 'critical:%'"
     assert desk.sql(reason) == [("critical: AGT-001 and CLD-002 in session H1",)]
+
+
+def test_unapproved_role_alone_is_not_critical(desk):
+    desk.add("a1", sessions=["H1"])
+    desk.add("c1", sessions=["H1"], rule="CLD-004", state="boundary_violation")
+    desk.run()
+    assert desk.member("c1") == desk.member("a1") and desk.incident("a1")[1] == "high"
 
 
 def test_severity_lowered_by_an_analyst_rises_only_for_something_new(desk):

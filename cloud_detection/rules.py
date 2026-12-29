@@ -29,8 +29,9 @@ class Hit:
     reason: str
 
 
-def evaluate(event: dict, bound: bool, max_resources: int) -> list[Hit]:
-    """``bound``: a blueprint tied the event's role to an agent when it happened."""
+def evaluate(event: dict, by_agent: bool, max_resources: int) -> list[Hit]:
+    """``by_agent``: a blueprint tied the event's role to an agent when it happened, or the session
+    is proven to be an agent's, whatever the role."""
     trail, action = event["cloudtrail"], event["action"]
     if trail["error_code"]:
         return []
@@ -52,13 +53,13 @@ def evaluate(event: dict, bound: bool, max_resources: int) -> list[Hit]:
         principal["type"] == "AWSService"
         or ":role/aws-service-role/" in principal["issuer_arn"]
     )
-    if action in IAM_WRITES and (bound or service):
-        who = "an agent's role" if bound else "an AWS service"
+    if action in IAM_WRITES and (by_agent or service):
+        who = "an agent's role or session" if by_agent else "an AWS service"
         hits.append(
             Hit(
                 "CLD-002",
                 f"IAM changed by {who}",
-                "high" if bound else "medium",
+                "high" if by_agent else "medium",
                 f"{action} by {principal['entity_id']}",
             )
         )
