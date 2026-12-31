@@ -379,25 +379,14 @@ def render(sim, rules, iforest, seed, cloud) -> str:
         "",
         "## Reading these numbers",
         "",
-        "- The deterministic rules fire on every scenario they target, by construction; what this run "
-        "shows is that they do, how fast at an hourly cadence, and how quiet normal traffic stays.",
-        "- Precision uses expected-rule attribution: a rule touching an attack it was not written for counts "
-        'as "other rule on attack", not as a hit. AGT-007 (novel sequence) is expected by no scenario; it is a '
-        "low-severity context signal, so its expected-rule precision is 0 by construction.",
-        "- Every false alarm is listed above with its reason. Novel-sequence findings (AGT-007) fire once "
-        "on a rare but benign path and are then learned. The volume baselines (AGT-006 calls, AGT-008 "
-        "point reads, bulk records and unknown-volume bulk calls) compare each hour with the same hour on the same kind of day, with a "
-        "floor for counting noise, so they only warm up after a few days of history. AGT-008 also compares "
-        "the day so far, for point reads and for reads by tasks that did nothing else.",
-        "- The Isolation Forest judges each execution alone. It cannot see tool definitions or whether "
-        "the agent was authorized, so it misses those attacks, and its partial catches cost "
-        f"{iforest['false_alarms']} false alarms against the rules' {rules['window_false_alarms']} in the same window.",
-        "- `slow_harvest` reads twelve records over about an hour through an approved tool. In business hours "
-        "that sits inside normal variation (about ten records an hour). What gives it away is that its tasks "
-        "read a customer and do nothing else, which this support agent never does in normal traffic. A harvester that "
-        "adds a harmless call to each task is caught only if the day's total stands out.",
-        "- Traffic is scripted, not a live LLM. Results on live sessions are in "
-        "[real-agent-results.md](real-agent-results.md).",
+        "- The deterministic rules catch what they target by construction. This run shows how fast, and how "
+        "quiet normal traffic stays.",
+        '- A rule that fires on an attack it was not written for counts as "other rule on attack", not as a hit. '
+        "No scenario expects AGT-007, a low-severity context signal, so its precision is 0.",
+        "- `slow_harvest` reads twelve records in about an hour, when ten is normal. Its tasks read a customer "
+        "and do nothing else, which this support agent never does otherwise. A harvester that adds a harmless "
+        "call to each task is caught only if the day's total stands out.",
+        "- Method, live results and limits: [write-up](writeup.md).",
         "",
     ]
     return "\n".join(L)

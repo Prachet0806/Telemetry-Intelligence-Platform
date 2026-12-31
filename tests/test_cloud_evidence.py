@@ -1,4 +1,4 @@
-"""G2: the cloud evidence log, its index, and how the pipeline fills it."""
+"""The cloud evidence log, its index, and how the pipeline fills it."""
 
 import json
 import sqlite3

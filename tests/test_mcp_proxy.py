@@ -301,7 +301,6 @@ def test_proxy_requires_server_command_and_agent_id(monkeypatch):
 def test_host_session_must_be_a_valid_aws_session_name(
     tmp_path, monkeypatch, capsys, value, ok, source
 ):
-    """Acceptance 13."""
     import ingestion.mcp_proxy as proxy
 
     started = []

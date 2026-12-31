@@ -80,7 +80,7 @@ def test_raw_retention_keeps_the_live_cache(tmp_path):
     assert prune.prune_raw(tmp_path / "missing", 90) == 0
 
 
-# -- G1: the log file is the unit of retention ------------------------------------------
+# -- the log file is the unit of retention --
 
 
 def _aged_log(tmp_path, monkeypatch):

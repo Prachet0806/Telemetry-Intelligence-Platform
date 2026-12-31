@@ -1,6 +1,6 @@
 """The required behaviours of the unified platform (docs/contracts.md), one test each.
 
-Test numbers follow the acceptance list. 13 is already met: see
+The rule for host session names is tested in
 tests/test_mcp_proxy.py::test_host_session_must_be_a_valid_aws_session_name.
 """
 
@@ -34,7 +34,7 @@ def test_the_acceptance_records_are_readable():
     assert issuer["sourceIdentity"] == "H1" and issuer["sessionIssuer"]["arn"] == ROLE
 
 
-# -- G2: durable cloud evidence -----------------------------------------------------------
+# -- durable cloud evidence --
 
 
 def test_16_mock_and_local_events_never_enter_production_evidence(
@@ -85,11 +85,11 @@ def test_21_original_field_hash_is_preserved(tmp_path):
     assert digest == GOLDEN_HASH
 
 
-# The digest of iam_write() from the normalizer as it was at G1.
+# The digest of iam_write() from the normalizer as it was before the evidence log.
 GOLDEN_HASH = "ce760c3b856773dbbfc52941a9894dcc6342bc9d97db4b3d055c2a9090fb3447"
 
 
-# -- G3: sessions -------------------------------------------------------------------------
+# -- sessions --
 
 
 def test_09_session_without_tool_calls_is_mapped(tmp_path):
@@ -101,7 +101,7 @@ def test_09_session_without_tool_calls_is_mapped(tmp_path):
     ]
 
 
-# -- G4: attribution and cloud detection --------------------------------------------------
+# -- attribution and cloud detection --
 
 
 def test_04_changed_session_name_is_attributed_and_flagged(tmp_path):
@@ -172,7 +172,7 @@ def test_14_attach_role_policy_by_an_aws_service(tmp_path):
     ) == [("medium", "aws-service:cloudformation.amazonaws.com")]
 
 
-# -- G5a: correlation ---------------------------------------------------------------------
+# -- correlation --
 
 
 def test_01_same_session_joins_at_level_1(tmp_path):
@@ -302,7 +302,7 @@ def test_20_severity_is_the_highest_finding_unless_the_escalation_applies(tmp_pa
         assert w.incident(w.agent_incident())[1] == expected
 
 
-# -- G5b: cutover -------------------------------------------------------------------------
+# -- cutover --
 
 
 def test_19_first_correlation_after_cutover_queues_no_duplicate_alert(tmp_path):

@@ -1,10 +1,8 @@
-# AWS deployer guide: tying an agent to its AWS session
+# AWS deployer guide
 
-What whoever launches agents must set up so that TIP can say which agent made a CloudTrail call.
-
-The role and SourceIdentity behaviour below was confirmed on real AWS ([results](g0-results.md)). TIP reads
-it with `python -m cloud_detection.run`, once a blueprint
-[lists the role](agent-security.md#3-declare-what-the-agent-may-do).
+What whoever launches agents must set up so that TIP can say which agent made a CloudTrail call. The behaviour below
+was [confirmed on real AWS](aws-test-results.md). TIP also needs the role
+[listed in a blueprint](agent-security.md#3-declare-what-the-agent-may-do).
 
 ## Who does what
 
@@ -46,7 +44,7 @@ For a role assumed **from** that role, use `aws:SourceIdentity` in the condition
 is needed there too, in the trust policy and in the calling role's own permissions. The identity carries
 over by itself, and the caller can pick a new session name.
 
-## Check it against real AWS (G0)
+## Check it against real AWS
 
 `scripts/aws_spike.py` creates a small, separate set of resources, makes allowed and denied calls, and
 records what CloudTrail delivered.
@@ -56,7 +54,7 @@ records what CloudTrail delivered.
    `exercise --account <id>`.
 3. `console-url --account <id>` prints a one-time sign-in link. Open it, view the S3 bucket list, sign out.
    Anyone with the link can use that limited role for an hour, so don't share it.
-4. After about 20 minutes, `collect` writes redacted fixtures and `docs/g0-results.md`. Read both before
+4. After about 20 minutes, `collect` writes redacted fixtures and `docs/aws-test-results.md`. Read both before
    committing.
 5. For delivery delay, leave `tick --account <id> --hours 50` running, then use `delays`. It reports p99
    only with enough independent samples. `delays --log-group <name>` reads an existing log group instead

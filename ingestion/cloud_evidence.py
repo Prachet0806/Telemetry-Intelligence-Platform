@@ -36,7 +36,7 @@ WATERMARK = "cloudtrail_evidence"
 # Mock, fixture, local, CSV and S3 records are never evidence, in any environment.
 SOURCE_CLASSES = ("cloudtrail_cwl", "cloudtrail_cwl_data")
 
-# What an event held before G2. input_events_sha256 covers exactly these, so it stays comparable.
+# What an event held before the evidence log existed. input_events_sha256 covers exactly these, so it stays comparable.
 ORIGINAL_FIELDS = (
     "event_id",
     "timestamp",

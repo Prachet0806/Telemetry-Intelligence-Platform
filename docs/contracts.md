@@ -1,16 +1,9 @@
 # Contracts: linking agent sessions to cloud activity
 
-The rules that code for the [unification plan](unification-plan.md) must follow. The plan explains why;
-this page says what. Each section names the plan decision it comes from and its status:
+The rules the code follows. Everything here is implemented and tested. **Provisional** marks a value still to be
+checked against real traffic. `H` is a host session: one ID per agent launch.
 
-- **In force:** implemented and tested.
-- **Provisional:** a value to use for now and check against real traffic.
-
-`H` is a host session: one ID per agent launch.
-
-## 1. Trusted sources (D1)
-
-In force.
+## 1. Trusted sources
 
 - One key ID belongs to one agent, listed in `config/log_keys.yaml`. Files live in `<root>/<key_id>/YYYY-MM-DD.jsonl`; files at the root
   are always `legacy`.
@@ -37,9 +30,9 @@ Under a retired key, a line past the boundary, a different link at the boundary,
 an integrity incident and creates no mapping. After a compromise, the boundary is the last line still
 trusted, not the last one written.
 
-## 2. Cloud session identity (D2)
+## 2. Cloud session identity
 
-In force. The CloudTrail fields it relies on were confirmed by [G0](g0-results.md).
+The CloudTrail fields it relies on were [confirmed on real AWS](aws-test-results.md).
 
 - Key: `(recipient_account_id, issuer_arn, session_instance)`.
 - `session_instance` is `principalId`, `creationDate` and `sourceIdentity` (empty when absent) together. Never
@@ -49,6 +42,20 @@ In force. The CloudTrail fields it relies on were confirmed by [G0](g0-results.m
 - `mapping_state`: `none`, `pending`, `mapped`, `unmapped`, `ambiguous`. Two agents claiming one `H` is
   `ambiguous` and maps to neither.
 - Every event is judged against the binding in force at its own event time.
+- The mapping says who acted; the binding says whether they were allowed to:
+
+| Mapping | Binding at the event time | Attribution | Entity | CLD-004 reason |
+|---|---|---|---|---|
+| `mapped` | Valid, name accepted | `resolved` | Agent | None |
+| `mapped` | None valid for this role | `boundary_violation` | Agent | `role_not_bound` |
+| `mapped` | Valid, wrong name on an `initial` role | `boundary_violation` | Agent | `session_name_mismatch` |
+| `none` | Valid and exclusive | `boundary_violation` | Agent, through the binding | `missing_source_identity` |
+| `pending` | Any | `pending` | Principal | None yet |
+| `unmapped` | Valid and exclusive | `unresolved` | Principal | `unmapped_at_expiry` |
+| Anything else | | `unresolved` | Principal | None |
+
+- When a mapping or binding changes, the session is judged again. A CLD-004 that no longer holds is retracted, and
+  restored under the same ID if it becomes true again. A changed reason is a new finding.
 - `cloud_detection.run` is the only writer of attribution and retractions. Each transition is one
   transaction and does nothing when repeated.
 - A session waits `pending_deadline_hours` (`config/cloud_detection.yaml`) for its agent. It becomes
@@ -56,9 +63,7 @@ In force. The CloudTrail fields it relies on were confirmed by [G0](g0-results.m
 - Sessions whose last event is older than `history_days` are final.
 - Events without a session are judged when they arrive, and not again if a binding changes later.
 
-## 3. Append, recovery and dedup (D3)
-
-In force.
+## 3. Append, recovery and dedup
 
 - Data is fsynced before its links. Bytes past the last linked line are a crash remnant, moved to
   `<file>.torn-<time>` before the next append or detection run and reported as a warning.
@@ -68,9 +73,9 @@ In force.
 - Cloud events dedupe on `(recipient_account_id, event_id)`, unchanged from CloudTrail. A record missing
   either is rejected and counted.
 
-## 4. Incidents, moves and links (D4)
+## 4. Incidents, moves and links
 
-In force once `correlation` owns incidents (section 12).
+Applies once `correlation` owns incidents (section 12).
 
 - One finding, one owning incident; one incident, one primary entity.
 - A move goes to an eligible active incident of the new entity, otherwise to a new one with ID
@@ -80,17 +85,15 @@ In force once `correlation` owns incidents (section 12).
 - An incident created by a move starts with its source's `alerted_severity`, so only a higher severity alerts.
 - Findings that start at the same instant are handled in order of finding ID.
 
-## 5. Indexing and detection (D5)
-
-In force.
+## 5. Indexing and detection
 
 - Indexing commits first, in its own transaction. Detection then reads events that are indexed but have no
   processed mark, and commits the marks together with findings and baselines.
 - `--index-only` stops after the first step and writes no marks.
 
-## 6. Bindings and CLD-004 (D6)
+## 6. Bindings and CLD-004
 
-In force. **Blueprint v2 is provisional** until GenAI IAM Governance agrees it and a file from its real
+**Blueprint v2 is provisional** until GenAI IAM Governance agrees it and a file from its real
 exporter loads.
 
 - `H` matches `[\w+=,.@-]{2,64}` (ASCII), checked by the launcher and by the proxy at startup.
@@ -125,9 +128,9 @@ writing a policy that allows `*`, `*:*` or `iam:*` on every resource. "Everythin
 **Provisional:** CLD-001 fires above 25 resources in one call, counting EC2's nested lists
 (`instancesSet.items`). No real traffic has been measured yet.
 
-## 7. Severity and alerts (D7)
+## 7. Severity and alerts
 
-In force. `critical` is only possible once `correlation` owns incidents.
+`critical` is only possible once `correlation` owns incidents.
 
 - One stored scale: `low`, `medium`, `high`, `critical`. An alert records the highest severity it was sent
   for and only moves up. Keys are `INC-…[-generation]-<severity>`.
@@ -138,9 +141,7 @@ In force. `critical` is only possible once `correlation` owns incidents.
 - Severity never falls by itself. An analyst can lower it with a reason (`detection.incidents.set_severity`),
   and it then rises only when the findings support something worse than before.
 
-## 8. Retention (D8)
-
-In force.
+## 8. Retention
 
 - The daily file is the unit. While an `open` or `investigating` incident uses any event in it as
   evidence, the file, its index rows and its processed marks are all kept. A finding stores 200 event IDs. One
@@ -152,9 +153,9 @@ In force.
   be checked after its log file is gone.
 - An operator accepts a lost file with `python -m detection.run --acknowledge-missing FILE REASON`.
 
-## 9. Evidence sources (D9)
+## 9. Evidence sources
 
-In force. Only `cloudtrail_cwl` and, when configured, `cloudtrail_cwl_data` reach the production cloud
+Only `cloudtrail_cwl` and, when configured, `cloudtrail_cwl_data` reach the production cloud
 evidence log. `csv_import`, `s3_export`, `mock`, `fixture` and `local` never do. Raw access-key IDs are
 never stored, logged or shown; only their keyed digest is.
 
@@ -162,9 +163,9 @@ never stored, logged or shown; only their keyed digest is.
 `actor_id`, `source_ip`, `region`, `resource_type`, `action`, `risk_level` and `metadata`, serialized as
 `_hash_events` does now. `input_events_sha256_v2` covers every field.
 
-## 10. Correlation levels (D10)
+## 10. Correlation levels
 
-In force. Same agent entity, and any part of the finding within `window_minutes` of the incident. The time limit
+To join: the same agent entity, and any part of the finding within `window_minutes` of the incident. The time limit
 does not apply when the two make the incident `critical` (section 7): one attack stays one incident however long
 it takes. That incident comes first, even when another is nearer; otherwise the better level wins, then the
 nearer incident. Then the first row that matches:
@@ -178,20 +179,18 @@ nearer incident. Then the first row that matches:
 
 The level is worked out again on every run. A finding whose move was deferred has none.
 
-**Provisional:** the delivery-delay allowance is 317 seconds, the longest delay [G0](g0-results.md) saw, and
+**Provisional:** the delivery-delay allowance is 317 seconds, the longest delay [seen on AWS](aws-test-results.md), and
 the pending deadline is 13 hours: two 6-hour intervals between detection runs, plus one. There is no
 `correlation_lookback`: every run reads all findings that are kept.
 
-## 11. Entities (D11)
+## 11. Entities
 
-In force. `agent:<id>`, `aws-role:<issuer role ARN with path>`, `aws-user:<ARN>`,
+`agent:<id>`, `aws-role:<issuer role ARN with path>`, `aws-user:<ARN>`,
 `aws-root:<partition>:<account>`, `aws-service:<invokedBy>`,
 `aws-other:<type>:<account or ->:<principalId or ->`. `principal_entity_id` never changes. Attribution is
 not authorization: read `attribution_state` to know whether an action was allowed.
 
-## 12. Schema ownership (D12)
-
-In force.
+## 12. Schema ownership
 
 - Only `reporting/migrations.py` creates tables. Released migrations are never edited.
 - An empty database is built at the latest version. Code refuses to write to one that is behind or ahead
@@ -205,5 +204,5 @@ In force.
 
 ## Acceptance tests
 
-`tests/acceptance/test_unification.py` holds one test per required behaviour. The files beside it hold the
-gate tests: every attribution state, join level, move, kill point and owner switch, on SQLite and PostgreSQL.
+`tests/acceptance/test_unification.py` holds one test per required behaviour. The files beside it cover every attribution
+state, join level, move, kill point and owner switch, on SQLite and PostgreSQL.

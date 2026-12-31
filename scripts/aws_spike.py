@@ -1,11 +1,11 @@
-"""G0: find out what CloudTrail really records about an agent's AWS session.
+"""Find out what CloudTrail really records about an agent's AWS session.
 
     python scripts/aws_spike.py plan                       # what it would create; no AWS calls
     python scripts/aws_spike.py setup    --account ID      # create the resources
     python scripts/aws_spike.py exercise --account ID      # allowed and denied AssumeRole cases
     python scripts/aws_spike.py console-url --account ID   # one-time link to a console session
     python scripts/aws_spike.py tick     --account ID --hours 50   # one sample per class per interval
-    python scripts/aws_spike.py collect                    # redacted fixtures and docs/g0-results.md
+    python scripts/aws_spike.py collect                    # redacted fixtures and docs/aws-test-results.md
     python scripts/aws_spike.py delays [--log-group NAME]  # delivery delay per event class
     python scripts/aws_spike.py teardown --account ID      # delete everything setup created
 
@@ -28,7 +28,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 STATE = ROOT / "data" / "g0" / "state.json"
 FIXTURES = ROOT / "tests" / "fixtures" / "cloudtrail"
-RESULTS = ROOT / "docs" / "g0-results.md"
+RESULTS = ROOT / "docs" / "aws-test-results.md"
 REGION = "us-east-1"
 PATH = "/tip-g0/"
 LOG_GROUP = "/tip-g0/cloudtrail"
@@ -74,7 +74,7 @@ def _confirm(account: str) -> str:
     """The caller's ARN, or an exit if the credentials belong to another account."""
     caller = _client("sts").get_caller_identity()
     if caller["Account"] != account:
-        sys.exit(f"[G0] these credentials are not for account {account}; nothing done")
+        sys.exit(f"[AWS] these credentials are not for account {account}; nothing done")
     return caller["Arn"]
 
 
@@ -113,7 +113,7 @@ def _trust(principal: str, condition_key: str, actions: list[str]) -> str:
 
 def setup(account: str) -> None:
     if _state():
-        sys.exit("[G0] already set up; run teardown first")
+        sys.exit("[AWS] already set up; run teardown first")
     user = _confirm(account)
     bucket = f"tip-g0-{uuid.uuid4().hex[:12]}"
     state = {"account": account, "user": user, "bucket": bucket, "calls": []}
@@ -273,7 +273,9 @@ def setup(account: str) -> None:
     trail.start_logging(Name=TRAIL)
     _save(state)
     # A new trail missed management events for its first one to two minutes.
-    print("[G0] ready. Wait 5 minutes for the trail to start recording, then exercise.")
+    print(
+        "[AWS] ready. Wait 5 minutes for the trail to start recording, then exercise."
+    )
 
 
 def _assume(role, name, identity=None, credentials=None):
@@ -296,7 +298,7 @@ def exercise(account: str) -> None:
 
     user, state = _confirm(account), _state()
     if not state.get("roles"):
-        sys.exit("[G0] run setup first")
+        sys.exit("[AWS] run setup first")
     initial, chained, chained_no_set = state["roles"]
     h = f"tip-g0-{uuid.uuid4()}"
     first = _retry(lambda: _assume(initial, h, h))
@@ -313,10 +315,10 @@ def exercise(account: str) -> None:
             refusals = ("AccessDenied", "EntityAlreadyExists", "ValidationError")
             result = f"denied ({code})" if code in refusals else f"error: {code}"
         outcomes.append({"case": name, "expected": expected, "result": result, "h": h})
-        print(f"[G0] {name}: {result} (expected {expected})")
+        print(f"[AWS] {name}: {result} (expected {expected})")
         return detail
 
-    print(f"[G0] session {h} as {user.split('/')[-1]}")
+    print(f"[AWS] session {h} as {user.split('/')[-1]}")
     case("initial: SourceIdentity set", "allowed", lambda: first)
     case("initial: no SourceIdentity", "denied", lambda: _assume(initial, h))
     case("initial: wrong SourceIdentity", "denied", lambda: _assume(initial, h, "x-1"))
@@ -353,7 +355,7 @@ def exercise(account: str) -> None:
         _activity(same_name, state["bucket"])
     state["calls"] += outcomes
     _save(state)
-    print("[G0] done. Wait about 20 minutes, then run collect.")
+    print("[AWS] done. Wait about 20 minutes, then run collect.")
 
 
 def console_url(account: str) -> None:
@@ -394,7 +396,7 @@ def tick(account: str, hours: float, minutes: float) -> None:
         try:
             _activity(_assume(state["roles"][0], h, h), state["bucket"])
         except Exception as exc:  # a dropped connection must not end a two-day run
-            print(f"[G0] sample skipped: {type(exc).__name__}")
+            print(f"[AWS] sample skipped: {type(exc).__name__}")
         if time.monotonic() + minutes * 60 > end:
             return
         time.sleep(minutes * 60)
@@ -407,7 +409,7 @@ def teardown(account: str) -> None:
     _confirm(account)
     state = _state()
     if state.get("account") != account:
-        sys.exit("[G0] no state for this account; nothing deleted")
+        sys.exit("[AWS] no state for this account; nothing deleted")
     bucket, failed = state["bucket"], []
 
     def attempt(what, action):
@@ -440,9 +442,9 @@ def teardown(account: str) -> None:
     )
     attempt("bucket", empty_bucket)
     if failed:
-        sys.exit("[G0] not deleted, run teardown again: " + "; ".join(failed))
+        sys.exit("[AWS] not deleted, run teardown again: " + "; ".join(failed))
     STATE.unlink()
-    print("[G0] everything setup created is gone")
+    print("[AWS] everything setup created is gone")
 
 
 # -- reading and redacting ----------------------------------------------------------------
@@ -571,7 +573,7 @@ def field_table(events: list[dict]) -> str:
 def collect() -> None:
     state = _state()
     if not state:
-        sys.exit("[G0] run setup and exercise first")
+        sys.exit("[AWS] run setup and exercise first")
     start = datetime.now(timezone.utc) - timedelta(days=13)
     ours = [
         e
@@ -589,7 +591,7 @@ def collect() -> None:
         v for v in (state["account"], state["bucket"], *redactor.ids) if v in text
     ]
     if leaked:
-        sys.exit("[G0] redaction missed an identifier; nothing written")
+        sys.exit("[AWS] redaction missed an identifier; nothing written")
     FIXTURES.mkdir(parents=True, exist_ok=True)
     for name, events in captured.items():
         file = FIXTURES / f"{name.lower().replace(' ', '-')}.json"
@@ -599,14 +601,14 @@ def collect() -> None:
         f"| {c['case']} | {c['expected']} | {c['result']} |" for c in state["calls"]
     )
     RESULTS.write_text(
-        "# G0 results\n\nWritten by `scripts/aws_spike.py collect` from real calls and captured "
+        "# AWS test results\n\nWritten by `scripts/aws_spike.py collect` from real calls and captured "
         f"events.\n\n## Trust-policy cases\n\n| Case | Expected | Result |\n|---|---|---|\n{cases}\n\n"
         "## Fields present, by event class\n\nEach cell is how many of that class's events carry "
         f"the field.\n\n{field_table(ours)}\n",
         encoding="utf-8",
     )
     print(field_table(ours))
-    print(f"[G0] {len(ours)} events. Read {FIXTURES} yourself before committing it.")
+    print(f"[AWS] {len(ours)} events. Read {FIXTURES} yourself before committing it.")
 
 
 # -- delivery delay -----------------------------------------------------------------------

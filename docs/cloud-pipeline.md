@@ -1,8 +1,7 @@
 # Cloud telemetry pipeline
 
-The original half of TIP. It turns cloud activity logs into one decision (a severity, an
-estimated exposure and a runbook) shown four ways, for Operations, Security, Executive and
-Engineering. Rules and YAML make the decision; ML supports it; nothing is auto-enforced.
+Turns cloud activity logs into one decision (a severity, an estimated exposure and a runbook), shown for Operations,
+Security, Executive and Engineering. Rules make the decision, ML supports it, and nothing is auto-enforced.
 
 ```mermaid
 flowchart LR
@@ -31,9 +30,8 @@ python scripts/run_pipeline.py --offline  # skip CloudWatch
 | `--output-dir` | Write artifacts somewhere other than `data/processed` |
 | `--json-logs` | Structured logs |
 
-Only one run per database at a time. A second one prints `[BUSY]` and exits with code 75. A
-running pipeline renews its lease every 5 minutes; a crashed one frees it within 15. A run
-that loses its lease publishes nothing.
+Only one run per database at a time. A second one prints `[BUSY]` and exits with code 75. A crashed run frees its
+lease within 15 minutes, and a run that loses its lease publishes nothing.
 
 ## Data sources
 
@@ -48,8 +46,7 @@ one that returns no events, stops the run instead of substituting other data. Di
 CloudWatch with `enabled: false` in `config/cloudwatch.yaml`. The dashboard labels every page
 with the source in use.
 
-Ingestion fails loudly: invalid time windows, malformed watermarks and unreadable state raise
-errors. When more than `max_events` new events wait, a run takes the oldest part, says so, and
+Invalid time windows, malformed watermarks and unreadable state raise errors. When more than `max_events` new events wait, a run takes the oldest part, says so, and
 the next run continues from there; raise the limit if that keeps happening. Every CloudWatch record ends up
 accepted, rejected with a reason, or counted as a duplicate. Fetches resume from a saved
 watermark with a 10-minute overlap, and event ids already processed are skipped.
@@ -109,8 +106,8 @@ CloudTrail records are normalized to this shape; local files must already use it
 
 **Exposure** (`config/impact_model.yaml`) multiplies a base incident cost by factors for
 high-risk share, anomaly rate, volume and admin activity, then caps the result per severity
-so a Low run cannot headline a large loss. It comes with a ±25% range. The multipliers are
-heuristics, not calibrated losses.
+so a Low run cannot show a large loss. The ±25% range obeys the same cap. The multipliers are heuristics, not
+calibrated losses.
 
 **Actions** come from `config/playbooks.yaml` by severity. Operators mark each one done or
 skipped on the Operations page.
@@ -123,8 +120,7 @@ skipped on the Operations page.
 - Rules and classifier are scored on the same chronological held-out split.
 - Labels come from rules or the mock generator and are not independently reviewed, so the
   brief reports *agreement with supplied labels*, not detection accuracy, and its confidence
-  stays "Provisional". The agent track is where detection is
-  [measured against ground truth](eval-results.md).
+  stays "Provisional".
 - Drift (PSI, KS, label rate) is checked against a saved reference.
 
 ## Outputs
@@ -139,8 +135,6 @@ through it. Each run is an immutable directory, `runs/<run_id>/`:
 | `manifest.json` | Run identity, source, config and input hashes, SHA-256 of every artifact |
 | `supervised_model.joblib` | Risk classifier, when the labels have enough variety |
 | `unsupervised_model.joblib` | Isolation Forest |
-
-The exposure point estimate and upper end of its sensitivity range obey the same severity cap.
 
 Schema-invalid events go to `data/processed/rejected_events.json`.
 

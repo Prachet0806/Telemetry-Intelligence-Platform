@@ -1,4 +1,4 @@
-# G0 results: what CloudTrail records
+# AWS test results: what CloudTrail records
 
 Two runs in us-east-1, on 2026-12-22 and 2026-12-24, with
 [`scripts/aws_spike.py`](../scripts/aws_spike.py). Everything they created was deleted afterwards. The numbers below are
@@ -41,7 +41,8 @@ Each cell is how many of that class's events carry the field. `AssumeRole` event
 2. **The issuer ARN includes the role's path** and equals the role's ARN exactly.
 3. **An access key does not identify a session.** One console session used five. A call S3 made to KMS for a session
    used another. `principalId`, `creationDate` and SourceIdentity stayed the same each time, and still told
-   apart two sessions with the same name, so D2 uses those three.
+   apart two sessions with the same name, so TIP
+   identifies a session by those three.
 4. **A console session carries SourceIdentity**, on the sign-in event and on what follows. Not every console call
    is marked `sessionCredentialFromConsole`: listing the S3 buckets wasn't.
 5. **An attempt to change the identity is never recorded.** It was missing in both runs, from the trail and from
@@ -64,7 +65,7 @@ From the event to CloudWatch Logs. Events of a class within one minute count as 
 | management | 13 | 10 | 94 s | 134 s | too few | 134 s (longest seen, provisional) |
 | through another service | 1 | 1 | 35 s | 35 s | too few | 35 s (longest seen, provisional) |
 
-The longest is 317 seconds, for data events. A published p99 needs 299 samples, so the plan uses 317 seconds as a
-provisional allowance. G0 was closed on that basis on 2026-12-24.
+The longest is 317 seconds, for data events. A published p99 needs 299 samples, so TIP uses 317 seconds as a
+provisional allowance.
 
 Redacted events from the second run: `tests/fixtures/cloudtrail/`.

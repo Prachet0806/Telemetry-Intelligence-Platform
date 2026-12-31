@@ -1,4 +1,4 @@
-"""G4: role bindings, attribution of AWS sessions, and the cloud rules (contracts 2 and 6)."""
+"""Role bindings, attribution of AWS sessions, and the cloud rules (contracts 2 and 6)."""
 
 from contextlib import closing
 from datetime import datetime, timedelta, timezone

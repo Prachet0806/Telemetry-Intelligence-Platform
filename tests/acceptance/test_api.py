@@ -1,4 +1,4 @@
-"""G6: every API route with every scope, and one cross-domain incident on the dashboard."""
+"""Every API route with every scope, and one cross-domain incident on the dashboard."""
 
 import sqlite3
 import time

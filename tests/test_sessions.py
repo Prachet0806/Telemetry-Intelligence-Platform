@@ -1,4 +1,4 @@
-"""G3: per-agent keys, the session registry, and indexing split from detection."""
+"""Per-agent keys, the session registry, and indexing split from detection."""
 
 import json
 import shutil

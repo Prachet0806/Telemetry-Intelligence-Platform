@@ -1,4 +1,4 @@
-"""G5: joining findings, moving them, the rehearsal, and handing incidents over (contracts 4, 7,
+"""Joining findings, moving them, the rehearsal, and handing incidents over (contracts 4, 7,
 10 and 12). Findings are written straight into the table; attribution has its own tests."""
 
 import json
@@ -790,7 +790,7 @@ def test_commands(desk, capsys):
 
 
 def test_code_from_before_the_cutover_is_refused(desk, monkeypatch):
-    """What G1 to G4 processes do on their next connection: they write nothing, create nothing."""
+    """On their next connection, processes from before it write nothing and create nothing."""
     from reporting import migrations
 
     monkeypatch.setattr(migrations, "MIGRATIONS", migrations.MIGRATIONS[:5])

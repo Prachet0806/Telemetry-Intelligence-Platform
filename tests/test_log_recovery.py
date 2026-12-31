@@ -1,4 +1,4 @@
-"""G1: a crash while writing a log is recovered; damage and missing files are contained."""
+"""A crash while writing a log is recovered; damage and missing files are contained."""
 
 import json
 import sqlite3

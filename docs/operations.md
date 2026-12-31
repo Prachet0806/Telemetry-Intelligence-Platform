@@ -1,7 +1,5 @@
 # Operations
 
-Configuration, deployment, access and upkeep.
-
 ## Configuration
 
 Policy lives in `config/*.yaml`, with no secrets. Check it with
@@ -9,16 +7,8 @@ Policy lives in `config/*.yaml`, with no secrets. Check it with
 variables.
 
 **Who reads `.env`:** Docker Compose services (except the demo) and `scripts/run_pipeline.py`.
-The dashboard, API, detection and proxy do not load it when you start them yourself, so set
-variables in the shell first:
-
-```powershell
-$env:APP_ENV = "development"
-```
-
-```bash
-export APP_ENV=development
-```
+The dashboard, API, detection and proxy do not load it when you start them yourself, so set variables in the shell:
+`export APP_ENV=development`, or `$env:APP_ENV = "development"` in PowerShell.
 
 | Variable | Used by | Purpose |
 |---|---|---|
@@ -170,11 +160,9 @@ python -m detection.run --log data/cloud_evidence --acknowledge-missing cloud/20
 ## Scheduler
 
 `python scripts/scheduler.py` runs the pipeline, agent detection, cloud detection and correlation, in that
-order, every `interval_hours`. One failing does not skip the others, and sends one alert a day for as long as it
-fails. Configure it in
-`config/scheduler.yaml`: it ships with `enabled: false` and `interval_hours: 6`. Agent
-findings appear only when detection runs, so set it to 1 to match the published detection
-times.
+order, every `interval_hours`. One failing does not skip the others, and sends one alert a day while it fails.
+`config/scheduler.yaml` ships with `enabled: false` and `interval_hours: 6`. Set it to 1 to match the published
+detection times.
 
 If you make the interval longer than 6 hours, raise `pending_deadline_hours` in `config/cloud_detection.yaml` to
 at least twice the interval, or slow agent logs will look like unknown sessions.
@@ -214,14 +202,12 @@ Run `python scripts/prune.py` on a schedule; nothing prunes automatically. Limit
 | `processed_days` | 60 | Old run directories, never the latest |
 | `raw_days` | 90 | Old files in `data/raw`, never the current cache |
 
-Delivered alerts expire after `sent_alert_days` (90 by default). A failed alert is retried in every
-cycle for 7 days, then marked `exhausted` with a warning in the log. Pending, failed,
-and exhausted deliveries are retained for audit. Detection drains the outbox even
-when no incident changes. A delivery can be retried after an interrupted attempt.
-Webhook receivers should honor its idempotency key.
+Delivered alerts expire after `sent_alert_days` (90 by default). A failed alert is retried every cycle for 7 days, then
+marked `exhausted` with a warning. Undelivered ones are kept. An interrupted delivery can be sent twice, so webhook
+receivers should honor its idempotency key.
 
-Closed incidents and their status history expire after `history_days`. Active
-incidents and their findings, learned tool hashes, and tool sequences are retained.
+Closed incidents expire after `history_days`. Active incidents with their findings, learned tool hashes and tool
+sequences are kept.
 
 A daily agent log is kept or removed as a whole, together with its indexed events. It stays while an
 open or investigating incident uses any of its events. Removals are recorded, so detection reports any
@@ -234,15 +220,6 @@ python -m detection.run --acknowledge-missing 2026-12-01.jsonl "moved to cold st
 
 Agent sessions expire too, unless a stored cloud event still names one.
 
-The activity page shows pages from the detector's
-indexed events for the selected agent and UTC interval. Run detection to index
-new activity. Current shards are reverified each run, and the detector resumes parsing after the trusted checkpoint. Closed shards with unchanged
-file metadata are reverified daily, or immediately with `python -m detection.run --full-verify`.
-
-To enforce repository checks on `main`, configure a GitHub ruleset requiring
-the `test` and `windows-agent` jobs. Worktree changes alone cannot turn on a
-hosted ruleset.
-
 ## Routine checks
 
 | Check | Command |
@@ -251,8 +228,13 @@ hosted ruleset.
 | Pipeline works, nothing written | `python scripts/run_pipeline.py --offline --dry-run --skip-alerts` (development, with a local file) |
 | Database is up to date | `python -m reporting.migrations` (does nothing if it is) |
 | Agent log is intact | `python -m ingestion.agent_events verify` |
+| Recheck every log file now, not just today's | `python -m detection.run --full-verify` |
 | Index new events without running the detectors | `python -m detection.run --index-only` |
 | API is ready | `curl http://localhost:8000/health` |
+
+Closed log files that haven't changed are rechecked once a day. The activity page shows only events that detection has
+indexed. To block merges to `main` on failing checks, add a GitHub ruleset requiring the `test` and `windows-agent`
+jobs.
 
 | Symptom | Cause |
 |---|---|

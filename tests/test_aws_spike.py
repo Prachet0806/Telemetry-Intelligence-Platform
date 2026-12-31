@@ -1,4 +1,4 @@
-"""The G0 capture kit, offline: nothing real survives redaction, and the statistics are right."""
+"""The AWS capture kit, offline: nothing real survives redaction, and the statistics are right."""
 
 import json
 
@@ -110,7 +110,7 @@ def test_commands_that_change_aws_refuse_the_wrong_account(monkeypatch, tmp_path
 
 
 def test_captured_sessions_are_identified_without_the_access_key():
-    """The D2 rule on real events: two same-named sessions stay apart, and a call S3 made for
+    """Contracts section 2 on real events: two same-named sessions stay apart, and a call S3 made for
     one of them stays with it."""
     events = [
         e
