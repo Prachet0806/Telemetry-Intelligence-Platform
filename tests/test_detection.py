@@ -388,16 +388,68 @@ def test_agt008_two_records_an_hour_add_up_over_the_day(tmp_path):
     _hourly(env, _workday(6, finished=6))  # a busier Monday, the work gets done
     assert env.findings("AGT-008") == []
     _hourly(env, _workday(7, lookups=2))
-    found = env.findings("AGT-008")  # one for each hour since it stood out
-    assert len(found) == 4
-    assert (
-        "10 records read by tasks that did nothing else on 2026-12-08"
-        in found[-1]["reason"]
-    )
-    tasks = {ex for f in found for ex in f["execution_ids"]}
-    assert tasks == {
+    (f,) = env.findings("AGT-008")  # one for the day, updated every hour
+    assert "16 reads of sensitive records by tasks that did nothing else" in f["reason"]
+    # from the hour it stood out, and no normal task
+    assert set(f["execution_ids"]) == {
         f"d7-{h}-{i}" for h in range(4, 8) for i in (4, 5)
-    }  # no normal task
+    }
+    assert len(f["evidence_event_ids"]) == 8
+
+
+def test_agt008_one_run_for_the_whole_day_learns_none_of_the_harvest(tmp_path):
+    env = Env(tmp_path)
+    env.run([e for d in range(4) for e in _workday(d)])
+    env.run(_workday(7, lookups=2))
+    (f,) = env.findings("AGT-008")
+    assert len(f["evidence_event_ids"]) == 16
+    with closing(sqlite3.connect(env.db)) as c:
+        learned = "SELECT SUM(records) FROM agent_lookup_buckets WHERE bucket_start>'2026-12-08'"
+        assert c.execute(learned).fetchone() == (0,)
+
+
+def test_agt008_a_loop_does_not_hide_later_reads_from_the_evidence(tmp_path):
+    env = Env(tmp_path)
+    env.run([e for d in range(4) for e in _workday(d)])
+
+    def hour(h, calls, records):
+        return [
+            call(
+                "get_customer",
+                t=7 * DAY + h * 3600 + i,
+                ex=f"{h}-{i}",
+                record=f"{h}-{i % records}",
+            )
+            for i in range(calls)
+        ]
+
+    late = hour(2, 3, 3)
+    _hourly(env, hour(0, 8, 8) + hour(1, 260, 5) + late)  # the loop makes 260 calls
+    (f,) = env.findings("AGT-008")
+    assert {e["event_id"] for e in late} <= set(f["evidence_event_ids"])
+    assert len(f["evidence_event_ids"]) == 5 + 3
+
+
+@pytest.mark.parametrize("flagged", [False, True])
+def test_agt008_a_task_that_did_other_work_in_an_earlier_run_is_not_a_lookup(
+    tmp_path, flagged
+):
+    """The last tool of the earlier run is a sensitive read; the one before it was not."""
+    env = Env(tmp_path)
+    other = "delete_ticket" if flagged else "create_ticket"  # unapproved, or approved
+    env.run(
+        [
+            call(other, "ticketing", t=0, ex="task"),
+            call("get_customer", t=5, ex="task", record="a"),
+        ]
+    )
+    assert bool(env.findings("AGT-001")) == flagged
+    env.run([call("get_customer", t=3600, ex="task", record="b")])
+    env.run([call("get_customer", t=7200, ex="task", record="c")])
+    env.run([call("get_customer", t=7300, ex="only-reads", record="d")])
+    with closing(sqlite3.connect(env.db)) as c:
+        total = c.execute("SELECT SUM(records) FROM agent_lookup_buckets").fetchone()
+    assert total == (1,)
 
 
 def test_agt008_day_total_covers_clients_that_name_no_tasks(tmp_path):
@@ -416,8 +468,8 @@ def test_agt008_day_total_covers_clients_that_name_no_tasks(tmp_path):
     _hourly(env, reads(6, 5))
     assert env.findings("AGT-008") == []
     _hourly(env, reads(7, 7))  # 56 in the day against 32: each hour is within its limit
-    found = env.findings("AGT-008")
-    assert found and all("records on 2026-12-08" in f["reason"] for f in found)
+    (f,) = env.findings("AGT-008")
+    assert "reads of sensitive records on 2026-12-08" in f["reason"]
 
 
 def test_agt008_agent_that_only_looks_things_up_is_normal(tmp_path):

@@ -9,8 +9,8 @@ call_rate:
   min_calls: 20          # ignore spikes smaller than this
 sensitive_reads:        # AGT-008: separate seasonal baselines for point reads, bulk rows and bulk calls
   z_threshold: 3.0
-  min_records: 10        # in an hour, or in a day by tasks that did nothing else
-  min_day_records: 20    # in a day by any task
+  min_records: 10        # different records in an hour, or reads in a day by tasks that did nothing else
+  min_day_records: 20    # reads in a day by any task
   min_bulk_records: 25
   min_bulk_calls: 10
 novel_sequence:

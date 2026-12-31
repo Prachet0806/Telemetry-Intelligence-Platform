@@ -350,6 +350,13 @@ CREATE TABLE agent_lookup_buckets(
 """
 
 
+# Whether a task has called anything but sensitive reads. Unknown for tasks under way at the
+# upgrade, so they count as if they had.
+_TASK_HISTORY = """
+ALTER TABLE agent_exec_state ADD COLUMN other_tools INTEGER NOT NULL DEFAULT 1;
+"""
+
+
 MIGRATIONS: list[str | Callable[[Any], None]] = [
     _BASELINE,
     _retention_manifest,
@@ -358,6 +365,7 @@ MIGRATIONS: list[str | Callable[[Any], None]] = [
     _canonical_findings,
     _unified_incidents,
     _LOOKUPS,
+    _TASK_HISTORY,
 ]
 
 

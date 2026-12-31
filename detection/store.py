@@ -276,14 +276,27 @@ class DetectionStore:
     # -- correlation state carried between runs (event ids, times, tool names; never payloads)
     def exec_state(self, agent_id: str, scope: str, execution_id: str) -> dict | None:
         r = self.conn.execute(
-            "SELECT last_tool, last_time, reads FROM agent_exec_state WHERE agent_id=? AND scope=? AND execution_id=?",
+            "SELECT last_tool, last_time, reads, other_tools FROM agent_exec_state WHERE agent_id=? AND scope=? AND execution_id=?",
             (agent_id, scope, execution_id),
         ).fetchone()
         return (
-            {"last_tool": r[0], "last_time": r[1], "reads": json.loads(r[2])}
+            {
+                "last_tool": r[0],
+                "last_time": r[1],
+                "reads": json.loads(r[2]),
+                "other_tools": bool(r[3]),
+            }
             if r
             else None
         )
+
+    def evidence_count(self, finding_id: str) -> int:
+        """How many events a stored finding lists; 0 when there is no such finding."""
+        r = self.conn.execute(
+            "SELECT evidence_event_ids FROM agent_findings WHERE finding_id=?",
+            (finding_id,),
+        ).fetchone()
+        return len(json.loads(r[0])) if r else 0
 
     def scope_reads(
         self, agent_id: str, scope: str, since: str
@@ -456,7 +469,7 @@ class DetectionStore:
         state: dict | None = None,
         audit: dict | None = None,
     ) -> None:
-        """``state``: {"executions": [(agent, scope, ex, last_tool, last_time, reads_json)],
+        """``state``: {"executions": [(agent, scope, ex, last_tool, last_time, reads_json, other_tools)],
         "failures": [(event_id, agent, time, server, tool, scope, ex)], "expire_before": iso}."""
         state = state or {}
         now = datetime.now(timezone.utc).isoformat()
@@ -496,8 +509,9 @@ class DetectionStore:
                 list(executions),
             )
             self.conn.executemany(
-                "INSERT INTO agent_exec_state VALUES(?,?,?,?,?,?) ON CONFLICT(agent_id, scope, execution_id) "
-                "DO UPDATE SET last_tool=excluded.last_tool, last_time=excluded.last_time, reads=excluded.reads",
+                "INSERT INTO agent_exec_state VALUES(?,?,?,?,?,?,?) ON CONFLICT(agent_id, scope, execution_id) "
+                "DO UPDATE SET last_tool=excluded.last_tool, last_time=excluded.last_time, reads=excluded.reads, "
+                "other_tools=excluded.other_tools",
                 state.get("executions", []),
             )
             self.conn.executemany(

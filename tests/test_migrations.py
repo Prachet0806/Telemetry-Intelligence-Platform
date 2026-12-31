@@ -1,4 +1,4 @@
-"""G1: one place owns the schema, on SQLite and (when TIP_TEST_DB_URL is set) PostgreSQL."""
+"""One place owns the schema, on SQLite and (when TIP_TEST_DB_URL is set) PostgreSQL."""
 
 import re
 from pathlib import Path
@@ -170,6 +170,7 @@ def _undo_migrations(conn):
     run_ddl(conn, "ALTER TABLE incidents RENAME COLUMN entity_id TO agent_id")
     for table in ("incidents", "incident_findings", "incident_history"):
         run_ddl(conn, f"ALTER TABLE {table} RENAME TO agent_{table}")
+    run_ddl(conn, "ALTER TABLE agent_exec_state DROP COLUMN other_tools")
     for column in ("log_file", "line_number"):
         run_ddl(conn, f"ALTER TABLE agent_verified_events DROP COLUMN {column}")
 
@@ -251,7 +252,7 @@ def test_only_migrations_create_tables():
 def test_cutover_keeps_incidents_and_alerts_nothing_twice(
     db, tmp_path, monkeypatch, owner
 ):
-    """Acceptance 19 on a database written before the incident tables were unified."""
+    """On a database written before the incident tables were unified."""
     from correlation.owner import set_owner
     from correlation.run import run_correlation
     from detection.incidents import list_incidents, set_status

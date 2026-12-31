@@ -35,6 +35,10 @@ MAX_EVIDENCE = (
 FAILED = {"tool_error", "rpc_error"}
 
 
+def finding_id(rule_id: str, key: str) -> str:
+    return hashlib.sha256(f"{rule_id}|{key}".encode()).hexdigest()[:24]
+
+
 @dataclass
 class Finding:
     rule_id: str
@@ -63,7 +67,7 @@ class Finding:
 
     @property
     def finding_id(self) -> str:
-        return hashlib.sha256(f"{self.rule_id}|{self.key}".encode()).hexdigest()[:24]
+        return finding_id(self.rule_id, self.key)
 
 
 @dataclass
@@ -549,12 +553,16 @@ def _day_spike(
     agent: str,
     bucket: str,
     volumes: dict[str, int],
+    flagged: int,
     warmup: int,
     z: float,
     minimum: int,
 ) -> str | None:
     """Like _seasonal_spike, for the whole UTC day up to and including ``bucket``: a few
-    records an hour never stand out in any one hour. ``volumes`` are this run's buckets."""
+    records an hour never stand out in any one hour. ``volumes`` are this run's buckets,
+    ``flagged`` the reads already reported today, which the baseline left out.
+
+    It counts reads: a record read again in another hour, or by a later run, counts again."""
     now = datetime.fromisoformat(bucket)
     days: Counter = Counter()
     for b, v in ctx.store.bucket_history(metric, agent, bucket):
@@ -569,13 +577,13 @@ def _day_spike(
     if not usual:
         return None
     what = (
-        "records read by tasks that did nothing else"
+        "reads of sensitive records by tasks that did nothing else"
         if metric == "lookups"
-        else "records"
+        else "reads of sensitive records"
     )
     day = "weekend" if now.weekday() >= 5 else "weekday"
     return (
-        f"{total} {what} on {now.date()} by the hour from {now:%H:%M} UTC; usual for a {day} "
+        f"{total + flagged} {what} on {now.date()} by the hour from {now:%H:%M} UTC; usual for a {day} "
         f"by then: {usual[0]} days ({usual[1]})"
     )
 
@@ -621,7 +629,7 @@ def call_rate_deviation(events, ctx: Context) -> list[Finding]:
 @dataclass
 class SensitiveReads:
     events: list[dict] = field(default_factory=list)
-    point_reads: set[tuple] = field(default_factory=set)
+    point_reads: dict[tuple, dict] = field(default_factory=dict)  # record -> first read
     returned_records: int = 0
 
     @property
@@ -629,24 +637,26 @@ class SensitiveReads:
         return self.returned_records + len(self.point_reads)
 
 
+def used_other_tools(calls, tool_classes: dict, before: dict | None) -> bool:
+    """Whether a task has called anything but sensitive reads, in this run or an earlier one."""
+    return bool(before and before["other_tools"]) or any(
+        "sensitive_read" not in tool_classes.get(tool_of(c), ()) for c in calls
+    )
+
+
 def lookup_only(events, tool_classes: dict, store) -> set[str]:
-    """Events of tasks that read sensitive data and use no other kind of tool.
+    """Events of tasks that read sensitive data and have used no other kind of tool so far.
 
     Harvesting looks like this, and work usually doesn't: it does something with the record.
-    shortcut: of a task's earlier runs only the last tool is known, and a harvester that adds a
-    harmless call to each task is not counted; the plain day total still covers it.
+    shortcut: a harvester that adds a harmless call to each task is not counted; the plain day
+    total still covers it.
     """
-    sensitive = {
-        "{}:{}".format(*t) for t, c in tool_classes.items() if "sensitive_read" in c
-    }
     found: set[str] = set()
     for (agent, scope, ex), calls in executions(events).items():
-        if session_level(calls[0]) or any(
-            "{}:{}".format(*tool_of(c)) not in sensitive for c in calls
-        ):
+        if session_level(calls[0]):
             continue
         before = store.exec_state(agent, scope, ex) if store else None
-        if not before or not before["last_tool"] or before["last_tool"] in sensitive:
+        if not used_other_tools(calls, tool_classes, before):
             found.update(c["event_id"] for c in calls)
     return found
 
@@ -676,7 +686,8 @@ def sensitive_reads(
             if bulk:
                 reads.returned_records += 1 if volume is None else volume
             else:
-                reads.point_reads.add((*tool_of(e), evidence["arguments_sha256"]))
+                record = (*tool_of(e), evidence["arguments_sha256"])
+                reads.point_reads.setdefault(record, e)
     return out
 
 
@@ -714,7 +725,7 @@ def sensitive_read_volume(events, ctx: Context) -> list[Finding]:
             out.append(
                 _finding(
                     "AGT-008",
-                    "3",
+                    "4",
                     "Unusual volume of sensitive records read"
                     if measured
                     else "Unusual number of sensitive bulk calls",
@@ -738,33 +749,42 @@ def sensitive_read_volume(events, ctx: Context) -> list[Finding]:
         "records": int(ctx.cfg("sensitive_reads", "min_day_records", 20)),
     }
     for metric, minimum in day_minimums.items():
-        for _, agent, bucket in sorted(k for k in found if k[0] == metric):
+        # Latest hour first, so one finding holds everything this run saw of the day.
+        for _, agent, bucket in sorted(
+            (k for k in found if k[0] == metric), reverse=True
+        ):
             day = bucket[:10]
             if (agent, day) in reported:
                 continue
             volumes = hours[(metric, agent)]
+            key = f"{agent}|{day}|{metric}|day"
+            flagged = ctx.store.evidence_count(finding_id("AGT-008", key))
             reason = _day_spike(
-                *(ctx, metric, agent, bucket, volumes, warmup, z, minimum)
+                *(ctx, metric, agent, bucket, volumes, flagged, warmup, z, minimum)
             )
             if reason:
                 reported.add((agent, day))
-                out.append(
-                    _finding(
-                        "AGT-008",
-                        "3",
-                        "Unusual volume of sensitive records read over the day",
-                        "medium",
-                        "medium",
-                        f"{agent}|{bucket}|{metric}|day",
-                        reason,
-                        [
-                            e
-                            for b in sorted(volumes)
-                            if b[:10] == day and b <= bucket
-                            for e in found[(metric, agent, b)].events
-                        ],
-                    )
+                seen = [
+                    found[(metric, agent, b)]
+                    for b in sorted(volumes)
+                    if b[:10] == day and b <= bucket
+                ]
+                finding = _finding(
+                    "AGT-008",
+                    "4",
+                    "Unusual volume of sensitive records read over the day",
+                    "medium",
+                    "medium",
+                    key,
+                    reason,
+                    [e for reads in seen for e in reads.events],
                 )
+                # One event per record and hour, so a loop can't use up the evidence list and
+                # hide what comes later in the day. None of the events is learned.
+                finding.evidence_event_ids = [
+                    e["event_id"] for reads in seen for e in reads.point_reads.values()
+                ][:MAX_EVIDENCE]
+                out.append(finding)
     return out
 
 
@@ -871,6 +891,7 @@ def baseline_updates(
                 "{}:{}".format(*tool_of(last)) if clean_execution else "",
                 last["event_time"],
                 json.dumps(kept[-50:]),
+                int(used_other_tools(calls, tool_classes, st)),
             )
         )
     failures = [
