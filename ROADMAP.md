@@ -21,7 +21,8 @@ In order of value:
 1. **Wider live coverage.** More models; working-day pace over several days, so AGT-006 and AGT-008 can warm up; an
    agent that names its tasks, for AGT-007 and AGT-008's count of tasks that only read; an expired delegation
    (AGT-003); a planted instruction the model follows. The slow-harvest fix needs this check most. This would also
-   give the first time to detect on live traffic.
+   give the first time to detect on live traffic. The tool is built ([how to run it](docs/writeup.md#other-models));
+   the paid runs are not done.
 2. **Live AWS check of the finished pipeline.** Catching up after downtime, and how often the cloud rules fire on
    normal traffic: the CLD-001 limit is a guess until then. An interrupted fetch loses nothing in tests against a
    stand-in, not yet against AWS.

@@ -72,7 +72,7 @@ def handle(msg: dict, name: str, version: str, tools: list[Tool]) -> dict | None
         else:
             try:
                 reply = {"result": _text(tool.fn(**(params.get("arguments") or {})))}
-            except (KeyError, TypeError, ValueError) as exc:
+            except (AttributeError, KeyError, TypeError, ValueError) as exc:
                 reply = {"result": _text({"error": str(exc)}, is_error=True)}
     elif method == "ping":
         reply = {"result": {}}

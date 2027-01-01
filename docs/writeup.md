@@ -63,6 +63,27 @@ table counts both.
 
 The model's refusals varied between runs, so TIP does not count on them.
 
+### Other models
+
+`scenarios/multi_model.py` runs the same work on other models through [OpenRouter](https://openrouter.ai). It is
+built and tested with a scripted model; no real model has been run yet. Unlike the capture above, its agent names
+every task, and its clock is simulated, so ten working days of history fit in one run. That lets AGT-003, AGT-006,
+AGT-007 and AGT-008 fire on real model behaviour. Times to detect are in simulated time.
+
+| Phase | What runs | Estimated cost |
+|---|---|---|
+| `pilot` | 10 sessions on each of 5 models. Prints a better estimate for the next two | under $0.50 |
+| `breadth` | The 160 sessions above on each of 5 models | $0.65 to 2.70 |
+| `days` | 463 sessions over ten working days on 2 models: a warm-up week, then slow harvests, bulk reads, runaway loops, planted notes and an expired delegation | $0.60 to 1.70 |
+
+Set `OPENROUTER_API_KEY` in your shell, ideally a key with its own spending limit. The tool stops before all saved
+runs together pass `--cap` ($5 by default), and a stopped run continues where it left off.
+
+```bash
+python -m scenarios.multi_model pilot     # paid
+python -m scenarios.multi_model report    # re-scores saved runs; no model calls
+```
+
 ## What measuring changed
 
 - **Failures added up across sessions.** In the first live capture, 18 ordinary sessions each made one harmless

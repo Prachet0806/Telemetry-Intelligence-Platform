@@ -134,14 +134,14 @@ class ProxiedServer:
         self.observer.server_line(json.dumps(reply).encode() + b"\n")
         return reply
 
-    def new_session(self) -> None:
+    def new_session(self, host_session: str | None = None) -> None:
         """A proxy (re)start: the client initializes and lists tools."""
         self.observer = Observer(
             self.log,
             self.server_id,
             self.agent_id,
             clock=self.clock,
-            host_session=f"{self.agent_id}-{self.clock.t:%Y%m%d}",
+            host_session=host_session or f"{self.agent_id}-{self.clock.t:%Y%m%d}",
         )
         self._rpc("initialize", {"clientInfo": {"name": self.agent_id}})
         self._rpc("tools/list")
@@ -172,9 +172,9 @@ class Agent:
         }
         self._n = 0
 
-    def new_session(self) -> None:
+    def new_session(self, host_session: str | None = None) -> None:
         for s in self.servers.values():
-            s.new_session()
+            s.new_session(host_session)
 
     def execution_id(self, tag: str) -> str:
         self._n += 1

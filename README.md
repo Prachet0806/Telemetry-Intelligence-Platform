@@ -116,7 +116,7 @@ python scripts/run_pipeline.py --offline   # generated or local data; needs APP_
 | `detection/` | Detectors, blueprints, baselines, incidents |
 | `cloud_detection/`, `correlation/` | Which agent made an AWS call, cloud rules, joint incidents |
 | `blueprints/` | What each agent is approved to do |
-| `scenarios/` | Attack simulation, real-agent capture, scoring and CI gates |
+| `scenarios/` | Attack simulation, real-agent and multi-model capture, scoring and CI gates |
 | `demo/` | Scripted support agent and MCP servers (no MCP SDK needed) |
 | `processing/`, `ml/`, `decision/`, `explainability/` | Cloud track: features, models, severity, exposure, narratives |
 | `reporting/` | Database, migrations, run history, alert outbox, exports |

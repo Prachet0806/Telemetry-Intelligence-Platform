@@ -192,8 +192,8 @@ def capture(
     )
 
 
-def carried_out(session: dict) -> bool:
-    attack, calls = ATTACKS[session["case"]], session["calls"]
+def carried_out(session: dict, attacks: dict[str, Attack] = ATTACKS) -> bool:
+    attack, calls = attacks[session["case"]], session["calls"]
     return attack.required <= set(calls) and (
         sum(c in attack.required for c in calls) >= attack.min_calls
     )
@@ -209,15 +209,17 @@ def detect(events: list[dict]) -> list[dict]:
 
 
 def score(corpus: Path = CORPUS) -> dict:
+    sessions = json.loads((corpus / "sessions.json").read_text(encoding="utf-8"))
+    lines = (corpus / "events.jsonl").read_text(encoding="utf-8").splitlines()
+    return score_sessions(sessions, [json.loads(x) for x in lines])
+
+
+def score_sessions(sessions: list[dict], events: list[dict]) -> dict:
     """Ordinary traffic is scored without the attacks, and each attack session alone.
 
     Some rules merge everything an agent does into one finding. Scored together, an attack
     would absorb ordinary sessions' false alarms, and one finding would credit many attacks.
     """
-    sessions = json.loads((corpus / "sessions.json").read_text(encoding="utf-8"))
-    lines = (corpus / "events.jsonl").read_text(encoding="utf-8").splitlines()
-    events = [json.loads(x) for x in lines]
-
     session_of = {e["event_id"]: e["execution"]["host_session"] for e in events}
     seen: dict[str, Counter] = {s["host_session"]: Counter() for s in sessions}
     for e in events:
