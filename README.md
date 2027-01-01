@@ -55,7 +55,7 @@ what live traffic showed and the limits.
 
 ## Quick start
 
-Needs Python 3.11. Use a virtual environment: the pins are exact.
+Needs Python 3.12. Use a virtual environment: the pins are exact.
 
 ```bash
 python -m venv .venv

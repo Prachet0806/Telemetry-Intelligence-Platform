@@ -8,7 +8,7 @@
 .pytest_cache/
 .mypy_cache/
 .ruff_cache/
-.venv/
+.venv*/
 venv/
 env/
 data/raw/

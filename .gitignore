@@ -3,7 +3,7 @@ __pycache__/
 build/
 
 # Virtual environments
-.venv/
+.venv*/
 venv/
 env/
 
